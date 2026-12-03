@@ -1,0 +1,350 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Plus, Send, Sparkles, X } from 'lucide-react'
+import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
+import { POST_SELECT, type PostWithAuthor, type Profile, type StoryWithAuthor } from '../types/database'
+import Avatar from '../components/Avatar'
+import PostComposer from '../components/PostComposer'
+import PostCard, { PostCardSkeleton } from '../components/PostCard'
+
+const PAGE_SIZE = 10
+const MOODS = ['😊', '😌', '🤩', '😴', '🥰', '🤔', '😎', '🌧️']
+
+function VibesStrip() {
+  const { user, profile } = useAuth()
+  const queryClient = useQueryClient()
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [viewing, setViewing] = useState<StoryWithAuthor | null>(null)
+  const [textVibe, setTextVibe] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  const { data: stories } = useQuery({
+    queryKey: ['stories'],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data, error: err } = await supabase
+        .from('stories')
+        .select('*, author:profiles!stories_author_id_fkey(*)')
+        .gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false })
+        .limit(30)
+      if (err) throw err
+      return (data ?? []) as unknown as StoryWithAuthor[]
+    },
+  })
+
+  async function addImageVibe(file: File) {
+    if (!user) return
+    try {
+      const prepared = await compressImage(file)
+      const { url } = await uploadToBucket('stories', user.id, prepared, 'jpg')
+      const { error: err } = await supabase.from('stories').insert({
+        author_id: user.id, media_type: 'image', media_url: url,
+      })
+      if (err) throw err
+      void queryClient.invalidateQueries({ queryKey: ['stories'] })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not post your Vibe.')
+    }
+  }
+
+  async function addTextVibe(e: FormEvent) {
+    e.preventDefault()
+    if (!user || !textVibe.trim()) return
+    const { error: err } = await supabase.from('stories').insert({
+      author_id: user.id, media_type: 'text', text_content: textVibe.trim(),
+    })
+    if (err) { setError(err.message); return }
+    setTextVibe('')
+    void queryClient.invalidateQueries({ queryKey: ['stories'] })
+  }
+
+  async function openStory(story: StoryWithAuthor) {
+    setViewing(story)
+    if (user && story.author_id !== user.id) {
+      await supabase.from('story_views').upsert({ story_id: story.id, viewer_id: user.id })
+    }
+  }
+
+  return (
+    <section aria-label="Vibes — 24 hour stories" className="card p-4">
+      <div className="flex gap-3 overflow-x-auto pb-1">
+        <div className="flex w-16 shrink-0 flex-col items-center gap-1">
+          <button type="button" className="relative" onClick={() => fileRef.current?.click()} aria-label="Add a photo Vibe">
+            <Avatar profile={profile} size="lg" ring />
+            <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-brand-gradient text-white">
+              <Plus className="h-3.5 w-3.5" />
+            </span>
+          </button>
+          <span className="text-[11px] text-zinc-500">Your Vibe</span>
+          <input ref={fileRef} type="file" accept="image/*" hidden
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void addImageVibe(f) }} />
+        </div>
+        {stories?.map((story) => (
+          <button key={story.id} type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
+            onClick={() => void openStory(story)} aria-label={`View ${story.author.display_name}'s Vibe`}>
+            <span className="rounded-full bg-brand-gradient p-[2.5px]">
+              <Avatar profile={story.author} size="lg" />
+            </span>
+            <span className="w-16 truncate text-center text-[11px] text-zinc-500">{story.author.display_name.split(' ')[0]}</span>
+          </button>
+        ))}
+        {stories?.length === 0 && (
+          <p className="self-center text-sm text-zinc-500">No Vibes yet today — be the first to share one!</p>
+        )}
+      </div>
+      <form onSubmit={addTextVibe} className="mt-3 flex gap-2">
+        <label className="sr-only" htmlFor="text-vibe">Write a text Vibe</label>
+        <input id="text-vibe" className="input flex-1" placeholder="…or post a text Vibe for 24 hours"
+          value={textVibe} onChange={(e) => setTextVibe(e.target.value)} maxLength={120} />
+        <button type="submit" className="btn-brand !px-4 !py-2 text-sm" disabled={!textVibe.trim()}>Share</button>
+      </form>
+      {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
+
+      {viewing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Vibe viewer">
+          <div className="relative w-full max-w-sm overflow-hidden rounded-3xl shadow-soft" style={{ background: viewing.background }}>
+            <button type="button" className="absolute right-3 top-3 z-10 rounded-full bg-black/40 p-1.5 text-white"
+              onClick={() => setViewing(null)} aria-label="Close Vibe">
+              <X className="h-5 w-5" />
+            </button>
+            <div className="flex items-center gap-2 p-4 text-white">
+              <Avatar profile={viewing.author} size="sm" />
+              <span className="font-semibold">{viewing.author.display_name}</span>
+              <span className="text-xs text-white/70">{viewing.view_count} views</span>
+            </div>
+            {viewing.media_type === 'image' && viewing.media_url
+              ? <img src={viewing.media_url} alt="" className="max-h-[70vh] w-full object-cover" />
+              : <p className="flex min-h-64 items-center justify-center p-8 text-center text-2xl font-bold text-white">{viewing.text_content}</p>}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function MoodSetter() {
+  const { user, profile } = useAuth()
+  const queryClient = useQueryClient()
+  const [emoji, setEmoji] = useState('😊')
+  const [text, setText] = useState('')
+  const { data: mood } = useQuery({
+    queryKey: ['my-mood', user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('mood_statuses').select('*')
+        .eq('user_id', user!.id).gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false }).limit(1).maybeSingle()
+      return data
+    },
+  })
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!user) return
+      await supabase.from('mood_statuses').delete().eq('user_id', user.id)
+      const { error } = await supabase.from('mood_statuses').insert({ user_id: user.id, emoji, text: text.trim() })
+      if (error) throw error
+    },
+    onSuccess: () => { setText(''); void queryClient.invalidateQueries({ queryKey: ['my-mood'] }) },
+  })
+  if (!profile) return null
+  return (
+    <section className="card flex flex-wrap items-center gap-2 p-4" aria-label="Set your mood status">
+      <span className="text-2xl" aria-hidden>{mood?.emoji ?? emoji}</span>
+      <div className="min-w-40 flex-1">
+        <p className="text-sm font-medium">
+          {mood ? <>Feeling {mood.emoji} {mood.text && `— ${mood.text}`}</> : 'Set your mood for today'}
+        </p>
+        <div className="mt-1 flex flex-wrap items-center gap-1">
+          {MOODS.map((m) => (
+            <button key={m} type="button" aria-label={`Mood ${m}`} aria-pressed={emoji === m}
+              className={`rounded-full p-1 text-lg transition hover:scale-125 ${emoji === m ? 'bg-brand-gradient-soft' : ''}`}
+              onClick={() => setEmoji(m)}>{m}</button>
+          ))}
+          <input className="input ml-1 !w-44 !py-1.5" placeholder="Short mood text" maxLength={60}
+            value={text} onChange={(e) => setText(e.target.value)} aria-label="Mood text" />
+          <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => mutation.mutate()}>
+            Set mood
+          </button>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function DailyPromptCard() {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const [answer, setAnswer] = useState('')
+  const { data: prompt } = useQuery({
+    queryKey: ['daily-prompt'],
+    queryFn: async () => {
+      const { data } = await supabase.from('daily_prompts').select('*')
+        .eq('prompt_date', new Date().toISOString().slice(0, 10)).maybeSingle()
+      return data
+    },
+  })
+  const { data: answers } = useQuery({
+    queryKey: ['prompt-answers', prompt?.id],
+    enabled: !!prompt,
+    queryFn: async () => {
+      const { data } = await supabase.from('prompt_answers')
+        .select('*, author:profiles!prompt_answers_user_id_fkey(*)')
+        .eq('prompt_id', prompt!.id).order('created_at', { ascending: false }).limit(10)
+      return (data ?? []) as unknown as { id: string; content: string; author: Profile }[]
+    },
+  })
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!user || !prompt) return
+      const { error } = await supabase.from('prompt_answers')
+        .insert({ prompt_id: prompt.id, user_id: user.id, content: answer.trim() })
+      if (error) throw error
+    },
+    onSuccess: () => { setAnswer(''); void queryClient.invalidateQueries({ queryKey: ['prompt-answers'] }) },
+  })
+  if (!prompt) return null
+  return (
+    <section className="card bg-brand-gradient-soft p-4" aria-label="Daily prompt">
+      <p className="flex items-center gap-2 font-semibold"><Sparkles className="h-5 w-5 text-brand-pink" /> Daily Prompt</p>
+      <p className="mt-1 text-lg font-medium">{prompt.question}</p>
+      <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); mutation.mutate() }}>
+        <label className="sr-only" htmlFor="prompt-answer">Your answer</label>
+        <input id="prompt-answer" className="input flex-1" placeholder="Share your answer…"
+          value={answer} onChange={(e) => setAnswer(e.target.value)} maxLength={500} />
+        <button type="submit" className="btn-brand !p-2.5" aria-label="Post answer" disabled={!answer.trim()}>
+          <Send className="h-4 w-4" />
+        </button>
+      </form>
+      <ul className="mt-3 space-y-2">
+        {answers?.map((a) => (
+          <li key={a.id} className="flex items-start gap-2 text-sm">
+            <Avatar profile={a.author} size="sm" />
+            <p><span className="font-semibold">{a.author.display_name}</span> {a.content}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function Suggestions() {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const { data: people } = useQuery({
+    queryKey: ['suggestions', user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data: following } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
+      const exclude = new Set([user!.id, ...(following ?? []).map((f) => f.following_id as string)])
+      const { data } = await supabase.from('profiles').select('*')
+        .order('followers_count', { ascending: false }).limit(12)
+      return ((data ?? []) as unknown as Profile[]).filter((p) => !exclude.has(p.id)).slice(0, 5)
+    },
+  })
+  async function follow(person: Profile) {
+    if (!user) return
+    if (person.is_private) {
+      await supabase.from('follow_requests').insert({ requester_id: user.id, target_id: person.id })
+    } else {
+      await supabase.from('follows').insert({ follower_id: user.id, following_id: person.id })
+    }
+    void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
+  }
+  if (!people?.length) return null
+  return (
+    <aside className="card sticky top-4 hidden w-72 shrink-0 p-4 xl:block" aria-label="Suggested people">
+      <h2 className="mb-3 font-semibold">Suggested for you</h2>
+      <ul className="space-y-3">
+        {people.map((person) => (
+          <li key={person.id} className="flex items-center gap-2">
+            <Link to={`/profile/${person.username}`} className="flex min-w-0 flex-1 items-center gap-2">
+              <Avatar profile={person} size="sm" />
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold">{person.display_name}</span>
+                <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
+              </span>
+            </Link>
+            <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => void follow(person)}>
+              {person.is_private ? 'Request' : 'Follow'}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  )
+}
+
+export default function Feed() {
+  const { user } = useAuth()
+  const sentinelRef = useRef<HTMLDivElement>(null)
+
+  const feed = useInfiniteQuery({
+    queryKey: ['feed', user?.id],
+    enabled: !!user,
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      const { data: following } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
+      const authorIds = [user!.id, ...(following ?? []).map((f) => f.following_id as string)]
+      const { data, error } = await supabase
+        .from('posts')
+        .select(POST_SELECT)
+        .in('author_id', authorIds)
+        .is('group_id', null)
+        .order('published_at', { ascending: false })
+        .range(pageParam * PAGE_SIZE, pageParam * PAGE_SIZE + PAGE_SIZE - 1)
+      if (error) throw error
+      return (data ?? []) as unknown as PostWithAuthor[]
+    },
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length === PAGE_SIZE ? allPages.length : undefined,
+  })
+
+  useEffect(() => {
+    const el = sentinelRef.current
+    if (!el) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries[0].isIntersecting && feed.hasNextPage && !feed.isFetchingNextPage) void feed.fetchNextPage()
+    }, { rootMargin: '400px' })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [feed])
+
+  const posts = feed.data?.pages.flat() ?? []
+
+  return (
+    <div className="flex items-start gap-5">
+      <div className="mx-auto w-full max-w-2xl space-y-4">
+        <h1 className="sr-only">Your feed</h1>
+        <VibesStrip />
+        <MoodSetter />
+        <PostComposer />
+        <DailyPromptCard />
+        {feed.isLoading && (
+          <div className="space-y-4" aria-label="Loading posts">
+            <PostCardSkeleton /><PostCardSkeleton />
+          </div>
+        )}
+        {feed.isError && (
+          <div className="card p-6 text-center">
+            <p className="font-medium">We couldn't load your feed.</p>
+            <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
+          </div>
+        )}
+        {feed.isSuccess && posts.length === 0 && (
+          <div className="card p-8 text-center">
+            <p className="text-lg font-semibold">Your feed is quiet… for now 🌱</p>
+            <p className="mt-1 text-sm text-zinc-500">Follow people or share your first post to get things moving.</p>
+            <Link to="/discover" className="btn-brand mt-4">Explore Discover</Link>
+          </div>
+        )}
+        {posts.map((post) => <PostCard key={post.id} post={post} />)}
+        <div ref={sentinelRef} aria-hidden />
+        {feed.isFetchingNextPage && <PostCardSkeleton />}
+      </div>
+      <Suggestions />
+    </div>
+  )
+}

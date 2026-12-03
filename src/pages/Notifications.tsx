@@ -1,0 +1,148 @@
+import { useEffect } from 'react'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Bell, CheckCheck } from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
+import type { NotificationWithActor } from '../types/database'
+import Avatar from '../components/Avatar'
+
+const TEXT: Record<string, (name: string) => string> = {
+  like: (n) => `${n} liked your post`,
+  comment: (n) => `${n} commented on your post`,
+  reply: (n) => `${n} replied to your comment`,
+  follow: (n) => `${n} started following you`,
+  follow_request: (n) => `${n} wants to follow you`,
+  mention: (n) => `${n} mentioned you`,
+  repost: (n) => `${n} reposted your post`,
+  group_invite: (n) => `${n} invited you to a group`,
+  message: (n) => `${n} sent you a message`,
+  badge: () => 'You earned a new badge! 🎉',
+}
+
+function timeAgo(iso: string): string {
+  const s = Math.max(1, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
+  if (s < 60) return 'just now'
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ago`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}h ago`
+  return `${Math.floor(h / 24)}d ago`
+}
+
+export default function Notifications() {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+
+  const { data: notifications, isLoading } = useQuery({
+    queryKey: ['notifications', user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('notifications')
+        .select('*, actor:profiles!notifications_actor_id_fkey(*)')
+        .eq('user_id', user!.id).order('created_at', { ascending: false }).limit(60)
+      if (error) throw error
+      return (data ?? []) as unknown as NotificationWithActor[]
+    },
+  })
+
+  const { data: requests } = useQuery({
+    queryKey: ['follow-requests', user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('follow_requests')
+        .select('*, requester:profiles!follow_requests_requester_id_fkey(*)')
+        .eq('target_id', user!.id).eq('status', 'pending')
+      return (data ?? []) as unknown as { requester_id: string; requester: NotificationWithActor['actor'] }[]
+    },
+  })
+
+  // Realtime: refresh the list as notifications arrive.
+  useEffect(() => {
+    if (!user) return
+    const channel = supabase.channel(`notifications-${user.id}`)
+      .on('postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${user.id}` },
+        () => { void queryClient.invalidateQueries({ queryKey: ['notifications'] }) })
+      .subscribe()
+    return () => { void supabase.removeChannel(channel) }
+  }, [user, queryClient])
+
+  async function markAllRead() {
+    if (!user) return
+    await supabase.from('notifications').update({ is_read: true }).eq('user_id', user.id).eq('is_read', false)
+    void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] })
+  }
+
+  async function answerRequest(requesterId: string, accept: boolean) {
+    if (!user) return
+    if (accept) {
+      await supabase.from('follows').insert({ follower_id: requesterId, following_id: user.id })
+      await supabase.from('follow_requests').update({ status: 'accepted' })
+        .eq('requester_id', requesterId).eq('target_id', user.id)
+    } else {
+      await supabase.from('follow_requests').update({ status: 'rejected' })
+        .eq('requester_id', requesterId).eq('target_id', user.id)
+    }
+    void queryClient.invalidateQueries({ queryKey: ['follow-requests'] })
+  }
+
+  function hrefFor(n: NotificationWithActor): string {
+    if (n.type === 'message' && n.conversation_id) return `/messages/${n.conversation_id}`
+    if ((n.type === 'follow' || n.type === 'follow_request') && n.actor) return `/profile/${n.actor.username}`
+    if (n.group_id) return '/groups'
+    return '/discover'
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-2xl space-y-4">
+      <div className="flex items-center justify-between">
+        <h1 className="flex items-center gap-2 text-2xl font-extrabold"><Bell className="h-6 w-6 text-brand-pink" /> Notifications</h1>
+        <button type="button" className="btn-ghost text-sm" onClick={() => void markAllRead()}>
+          <CheckCheck className="h-4 w-4" /> Mark all read
+        </button>
+      </div>
+
+      {requests && requests.length > 0 && (
+        <section className="card p-4" aria-label="Follow requests">
+          <h2 className="mb-3 font-semibold">Follow requests</h2>
+          <ul className="space-y-3">
+            {requests.map((r) => r.requester && (
+              <li key={r.requester_id} className="flex items-center gap-3">
+                <Avatar profile={r.requester} size="sm" />
+                <span className="min-w-0 flex-1 truncate text-sm">
+                  <strong>{r.requester.display_name}</strong> wants to follow you
+                </span>
+                <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => void answerRequest(r.requester_id, true)}>Accept</button>
+                <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => void answerRequest(r.requester_id, false)}>Decline</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {isLoading && <div className="skeleton h-24 w-full" aria-label="Loading notifications" />}
+      {notifications?.length === 0 && (
+        <div className="card p-8 text-center">
+          <p className="font-semibold">All quiet here 🔔</p>
+          <p className="mt-1 text-sm text-zinc-500">Likes, comments, follows and messages will show up here in real time.</p>
+        </div>
+      )}
+      <ul className="card divide-y divide-zinc-200/70 overflow-hidden dark:divide-zinc-800">
+        {notifications?.map((n) => (
+          <li key={n.id}>
+            <Link to={hrefFor(n)} className={`flex items-center gap-3 p-4 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${n.is_read ? '' : 'bg-brand-gradient-soft'}`}>
+              <Avatar profile={n.actor} size="sm" />
+              <span className="min-w-0 flex-1 text-sm">
+                {TEXT[n.type]?.(n.actor?.display_name ?? 'Someone') ?? 'New activity on Rifav'}
+              </span>
+              <span className="shrink-0 text-xs text-zinc-400">{timeAgo(n.created_at)}</span>
+              {!n.is_read && <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-brand-pink" aria-label="Unread" />}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}

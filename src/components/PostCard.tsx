@@ -1,0 +1,429 @@
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { motion } from 'framer-motion'
+import {
+  Bookmark, Heart, Languages, MessageCircle, MoreHorizontal, Repeat2, Send, Share2, Trash2,
+} from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
+import { REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
+import Avatar from './Avatar'
+import VoicePlayer from './VoicePlayer'
+
+function timeAgo(iso: string): string {
+  const s = Math.max(1, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}h`
+  return `${Math.floor(h / 24)}d`
+}
+
+/** Render text with highlighted #hashtags and @mentions. */
+export function RichText({ text }: { text: string }) {
+  const parts = text.split(/(#[\p{L}\p{N}_]+|@[\p{L}\p{N}_.]+)/gu)
+  return (
+    <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
+      {parts.map((part, i) =>
+        part.startsWith('#') ? (
+          <Link key={i} to={`/search?q=${encodeURIComponent(part.slice(1))}`} className="font-medium text-brand-pink hover:underline">
+            {part}
+          </Link>
+        ) : part.startsWith('@') ? (
+          <Link key={i} to={`/profile/${part.slice(1)}`} className="font-medium text-brand-violet hover:underline">
+            {part}
+          </Link>
+        ) : (
+          <span key={i}>{part}</span>
+        ),
+      )}
+    </p>
+  )
+}
+
+function buildThreads(rows: CommentWithAuthor[]): CommentWithAuthor[] {
+  const byId = new Map<string, CommentWithAuthor>()
+  rows.forEach((r) => byId.set(r.id, { ...r, replies: [] }))
+  const roots: CommentWithAuthor[] = []
+  byId.forEach((c) => {
+    if (c.parent_id && byId.has(c.parent_id)) byId.get(c.parent_id)!.replies!.push(c)
+    else roots.push(c)
+  })
+  return roots
+}
+
+export default function PostCard({ post }: { post: PostWithAuthor }) {
+  const { user, profile } = useAuth()
+  const queryClient = useQueryClient()
+  const [showComments, setShowComments] = useState(false)
+  const [commentText, setCommentText] = useState('')
+  const [replyTo, setReplyTo] = useState<string | null>(null)
+  const [showReactions, setShowReactions] = useState(false)
+  const [translated, setTranslated] = useState<string | null>(null)
+  const [likeBurst, setLikeBurst] = useState(false)
+
+  const focusMode = profile?.focus_mode ?? false
+
+  const { data: myLike } = useQuery({
+    queryKey: ['post-like', post.id, user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('likes').select('user_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
+      return !!data
+    },
+  })
+  const { data: myReaction } = useQuery({
+    queryKey: ['post-reaction', post.id, user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('reactions').select('emoji').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
+      return (data?.emoji as string | undefined) ?? null
+    },
+  })
+  const { data: bookmarked } = useQuery({
+    queryKey: ['post-bookmark', post.id, user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('bookmarks').select('post_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
+      return !!data
+    },
+  })
+  const { data: comments } = useQuery({
+    queryKey: ['comments', post.id],
+    enabled: showComments,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('comments')
+        .select('*, author:profiles!comments_author_id_fkey(*)')
+        .eq('post_id', post.id)
+        .order('created_at', { ascending: true })
+      if (error) throw error
+      return buildThreads((data ?? []) as unknown as CommentWithAuthor[])
+    },
+  })
+  const { data: myVote } = useQuery({
+    queryKey: ['poll-vote', post.poll?.id, user?.id],
+    enabled: !!user && !!post.poll,
+    queryFn: async () => {
+      const { data } = await supabase.from('poll_votes').select('option_index').eq('poll_id', post.poll!.id).eq('user_id', user!.id).maybeSingle()
+      return (data?.option_index as number | undefined) ?? null
+    },
+  })
+  const { data: voteCounts } = useQuery({
+    queryKey: ['poll-counts', post.poll?.id],
+    enabled: !!post.poll,
+    queryFn: async () => {
+      const { data } = await supabase.from('poll_votes').select('option_index').eq('poll_id', post.poll!.id)
+      const counts = new Array(post.poll!.options.length).fill(0) as number[]
+      ;(data ?? []).forEach((v) => { counts[v.option_index as number] += 1 })
+      return counts
+    },
+  })
+
+  const invalidatePost = () => {
+    void queryClient.invalidateQueries({ queryKey: ['feed'] })
+    void queryClient.invalidateQueries({ queryKey: ['discover'] })
+    void queryClient.invalidateQueries({ queryKey: ['profile-posts'] })
+  }
+
+  const likeMutation = useMutation({
+    mutationFn: async () => {
+      if (!user) return
+      if (myLike) await supabase.from('likes').delete().eq('post_id', post.id).eq('user_id', user.id)
+      else await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['post-like', post.id] })
+      invalidatePost()
+    },
+  })
+
+  const commentMutation = useMutation({
+    mutationFn: async () => {
+      if (!user || !commentText.trim()) return
+      const { error } = await supabase.from('comments').insert({
+        post_id: post.id,
+        author_id: user.id,
+        parent_id: replyTo,
+        content: commentText.trim(),
+      })
+      if (error) throw error
+    },
+    onSuccess: () => {
+      setCommentText('')
+      setReplyTo(null)
+      void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
+      invalidatePost()
+    },
+  })
+
+  const bookmarkMutation = useMutation({
+    mutationFn: async () => {
+      if (!user) return
+      if (bookmarked) await supabase.from('bookmarks').delete().eq('post_id', post.id).eq('user_id', user.id)
+      else await supabase.from('bookmarks').insert({ post_id: post.id, user_id: user.id })
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['post-bookmark', post.id] })
+      void queryClient.invalidateQueries({ queryKey: ['bookmarks'] })
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: async () => { await supabase.from('posts').delete().eq('id', post.id) },
+    onSuccess: invalidatePost,
+  })
+
+  const media = useMemo(() => [...(post.media ?? [])].sort((a, b) => a.position - b.position), [post.media])
+  const pollTotal = voteCounts?.reduce((a, b) => a + b, 0) ?? post.poll?.total_votes ?? 0
+
+  async function react(emoji: string) {
+    if (!user) return
+    setShowReactions(false)
+    if (myReaction === emoji) await supabase.from('reactions').delete().eq('post_id', post.id).eq('user_id', user.id)
+    else await supabase.from('reactions').upsert({ post_id: post.id, user_id: user.id, emoji })
+    void queryClient.invalidateQueries({ queryKey: ['post-reaction', post.id] })
+  }
+
+  async function vote(index: number) {
+    if (!user || !post.poll) return
+    if (myVote === null || myVote === undefined) {
+      await supabase.from('poll_votes').insert({ poll_id: post.poll.id, user_id: user.id, option_index: index })
+    } else {
+      await supabase.from('poll_votes').update({ option_index: index }).eq('poll_id', post.poll.id).eq('user_id', user.id)
+    }
+    void queryClient.invalidateQueries({ queryKey: ['poll-vote', post.poll.id] })
+    void queryClient.invalidateQueries({ queryKey: ['poll-counts', post.poll.id] })
+  }
+
+  async function translate() {
+    if (translated) { setTranslated(null); return }
+    try {
+      const res = await fetch(
+        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(post.content)}&langpair=autodetect|en`,
+      )
+      const json = (await res.json()) as { responseData?: { translatedText?: string } }
+      setTranslated(json.responseData?.translatedText ?? 'Translation unavailable right now.')
+    } catch {
+      setTranslated('Translation unavailable right now.')
+    }
+  }
+
+  async function share() {
+    const url = `${window.location.origin}/?post=${post.id}`
+    if (navigator.share) await navigator.share({ title: 'Rifav post', url }).catch(() => undefined)
+    else await navigator.clipboard.writeText(url).catch(() => undefined)
+  }
+
+  async function repost() {
+    if (!user) return
+    await supabase.from('posts').insert({
+      author_id: user.id,
+      kind: 'repost',
+      original_post_id: post.id,
+      content: '',
+      visibility: 'public',
+    })
+    invalidatePost()
+  }
+
+  const renderComment = (c: CommentWithAuthor, depth: number) => (
+    <div key={c.id} className={depth > 0 ? 'ml-8 border-l-2 border-zinc-200 pl-3 dark:border-zinc-800' : ''}>
+      <div className="flex gap-2 py-2">
+        <Avatar profile={c.author} size="sm" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm">
+            <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>{' '}
+            <span className="text-xs text-zinc-500">@{c.author.username} · {timeAgo(c.created_at)}</span>
+          </p>
+          <p className="whitespace-pre-wrap break-words text-sm">{c.content}</p>
+          <button
+            type="button"
+            className="mt-0.5 text-xs font-medium text-zinc-500 hover:text-brand-pink"
+            onClick={() => { setReplyTo(c.id); setCommentText('') }}
+          >
+            Reply
+          </button>
+        </div>
+      </div>
+      {c.replies?.map((r) => renderComment(r, depth + 1))}
+    </div>
+  )
+
+  return (
+    <motion.article
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.25 }}
+      className="card p-4"
+      aria-label={`Post by ${post.author.display_name}`}
+    >
+      <header className="mb-2 flex items-start gap-3">
+        <Link to={`/profile/${post.author.username}`}>
+          <Avatar profile={post.is_anonymous ? null : post.author} />
+        </Link>
+        <div className="min-w-0 flex-1">
+          <Link to={`/profile/${post.author.username}`} className="font-semibold hover:underline">
+            {post.is_anonymous ? 'Anonymous' : post.author.display_name}
+          </Link>
+          <p className="truncate text-sm text-zinc-500">
+            {post.is_anonymous ? 'Group confession' : `@${post.author.username}`} · {timeAgo(post.published_at)}
+            {post.kind === 'repost' && ' · reposted'}
+            {post.edited_at && ' · edited'}
+          </p>
+        </div>
+        {user?.id === post.author_id && (
+          <button type="button" className="btn-ghost !px-2" aria-label="Delete post" onClick={() => deleteMutation.mutate()}>
+            <Trash2 className="h-4 w-4" />
+          </button>
+        )}
+        <button type="button" className="btn-ghost !px-2" aria-label="More options">
+          <MoreHorizontal className="h-5 w-5" />
+        </button>
+      </header>
+
+      {post.content && <RichText text={post.content} />}
+      {translated && <p className="mt-2 rounded-2xl bg-brand-gradient-soft p-3 text-sm">{translated}</p>}
+      {post.audio_url && <VoicePlayer src={post.audio_url} durationHint={post.audio_duration_sec} />}
+
+      {media.length > 0 && (
+        <div className={`mt-3 grid gap-2 ${media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+          {media.map((m) =>
+            m.media_type === 'video' ? (
+              <video key={m.id} src={m.url} controls className="max-h-96 w-full rounded-2xl object-cover" />
+            ) : (
+              <img key={m.id} src={m.url} alt="" loading="lazy" className="max-h-96 w-full rounded-2xl object-cover" />
+            ),
+          )}
+        </div>
+      )}
+
+      {post.poll && (
+        <div className="mt-3 space-y-2" role="group" aria-label={`Poll: ${post.poll.question}`}>
+          <p className="font-medium">{post.poll.question}</p>
+          {post.poll.options.map((option, i) => {
+            const count = voteCounts?.[i] ?? 0
+            const pct = pollTotal > 0 ? Math.round((count / pollTotal) * 100) : 0
+            const mine = myVote === i
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => void vote(i)}
+                className={`relative w-full overflow-hidden rounded-2xl border px-4 py-2 text-left text-sm transition ${
+                  mine ? 'border-brand-pink font-semibold' : 'border-zinc-300 dark:border-zinc-700'
+                }`}
+              >
+                <span className="absolute inset-y-0 left-0 bg-brand-gradient opacity-20" style={{ width: `${pct}%` }} />
+                <span className="relative flex justify-between">
+                  <span>{option}{mine ? ' ✓' : ''}</span>
+                  <span>{focusMode ? '' : `${pct}%`}</span>
+                </span>
+              </button>
+            )
+          })}
+          {!focusMode && <p className="text-xs text-zinc-500">{pollTotal} votes</p>}
+        </div>
+      )}
+
+      <footer className="relative mt-3 flex items-center gap-1 border-t border-zinc-200/70 pt-2 dark:border-zinc-800">
+        <button
+          type="button"
+          aria-label={myLike ? 'Unlike this post' : 'Like this post'}
+          aria-pressed={!!myLike}
+          className={`btn-ghost !px-3 ${myLike ? 'text-brand-pink' : ''}`}
+          onClick={() => { setLikeBurst(true); likeMutation.mutate(); setTimeout(() => setLikeBurst(false), 500) }}
+        >
+          <Heart className={`h-5 w-5 ${myLike ? 'fill-brand-pink' : ''} ${likeBurst ? 'animate-heart-pop' : ''}`} />
+          {!focusMode && <span className="text-sm">{post.like_count}</span>}
+        </button>
+        <div className="relative">
+          <button type="button" className="btn-ghost !px-3" aria-label="React with an emoji" onClick={() => setShowReactions(!showReactions)}>
+            <span aria-hidden>{myReaction ?? '😊'}</span>
+          </button>
+          {showReactions && (
+            <div className="glass absolute bottom-11 left-0 z-10 flex gap-1 rounded-full border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+              {REACTION_EMOJIS.map((e) => (
+                <button key={e} type="button" className="rounded-full p-1 text-xl transition hover:scale-125" onClick={() => void react(e)} aria-label={`React ${e}`}>
+                  {e}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <button type="button" className="btn-ghost !px-3" aria-label="View comments" aria-expanded={showComments} onClick={() => setShowComments(!showComments)}>
+          <MessageCircle className="h-5 w-5" />
+          {!focusMode && <span className="text-sm">{post.comment_count}</span>}
+        </button>
+        <button type="button" className="btn-ghost !px-3" aria-label="Repost" onClick={() => void repost()}>
+          <Repeat2 className="h-5 w-5" />
+          {!focusMode && <span className="text-sm">{post.repost_count}</span>}
+        </button>
+        <button type="button" className="btn-ghost !px-3" aria-label="Translate this post" onClick={() => void translate()}>
+          <Languages className="h-5 w-5" />
+        </button>
+        <span className="flex-1" />
+        <button type="button" className="btn-ghost !px-3" aria-label="Share this post" onClick={() => void share()}>
+          <Share2 className="h-5 w-5" />
+        </button>
+        <button
+          type="button"
+          className={`btn-ghost !px-3 ${bookmarked ? 'text-brand-orange' : ''}`}
+          aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this post'}
+          aria-pressed={!!bookmarked}
+          onClick={() => bookmarkMutation.mutate()}
+        >
+          <Bookmark className={`h-5 w-5 ${bookmarked ? 'fill-brand-orange' : ''}`} />
+        </button>
+      </footer>
+
+      {showComments && (
+        <div className="mt-2 border-t border-zinc-200/70 pt-2 dark:border-zinc-800">
+          {comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
+          {comments?.length === 0 && <p className="py-2 text-sm text-zinc-500">No comments yet — start the conversation.</p>}
+          {comments?.map((c) => renderComment(c, 0))}
+          <form
+            className="mt-2 flex items-center gap-2"
+            onSubmit={(e) => { e.preventDefault(); commentMutation.mutate() }}
+          >
+            <Avatar profile={profile} size="sm" />
+            <label className="sr-only" htmlFor={`comment-${post.id}`}>{replyTo ? 'Write a reply' : 'Write a comment'}</label>
+            <input
+              id={`comment-${post.id}`}
+              className="input flex-1"
+              placeholder={replyTo ? 'Write a reply…' : 'Add a comment…'}
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              maxLength={1000}
+            />
+            {replyTo && (
+              <button type="button" className="text-xs font-medium text-zinc-500" onClick={() => setReplyTo(null)}>Cancel reply</button>
+            )}
+            <button type="submit" className="btn-brand !p-2.5" aria-label="Send comment" disabled={!commentText.trim()}>
+              <Send className="h-4 w-4" />
+            </button>
+          </form>
+        </div>
+      )}
+    </motion.article>
+  )
+}
+
+export function PostCardSkeleton() {
+  return (
+    <div className="card space-y-3 p-4" aria-hidden>
+      <div className="flex gap-3">
+        <div className="skeleton h-11 w-11 !rounded-full" />
+        <div className="flex-1 space-y-2">
+          <div className="skeleton h-3 w-1/3" />
+          <div className="skeleton h-3 w-1/4" />
+        </div>
+      </div>
+      <div className="skeleton h-3 w-full" />
+      <div className="skeleton h-3 w-5/6" />
+      <div className="skeleton h-40 w-full" />
+    </div>
+  )
+}

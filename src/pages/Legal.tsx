@@ -1,0 +1,141 @@
+import type { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+
+const UPDATED = 'December 3, 2026'
+
+function LegalShell({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
+  return (
+    <div className="min-h-screen bg-brand-gradient-soft px-4 py-10">
+      <div className="card mx-auto w-full max-w-3xl p-6 sm:p-10">
+        <Link to="/" className="flex items-center gap-2" aria-label="Rifav home">
+          <img src="/favicon.svg" alt="" className="h-9 w-9 rounded-xl" />
+          <span className="text-gradient text-2xl font-extrabold tracking-tight">Rifav</span>
+        </Link>
+        <h1 className="mt-6 text-3xl font-extrabold">{title}</h1>
+        <p className="mt-1 text-sm text-zinc-500">Last updated: {UPDATED}</p>
+        <p className="mt-4 leading-relaxed">{intro}</p>
+        <div className="mt-6 space-y-6">{children}</div>
+        <nav className="mt-10 flex flex-wrap gap-x-5 gap-y-2 border-t border-zinc-200 pt-5 text-sm font-medium dark:border-zinc-800" aria-label="Legal">
+          <Link to="/privacy" className="text-brand-violet hover:underline">Privacy Policy</Link>
+          <Link to="/terms" className="text-brand-violet hover:underline">Terms of Service</Link>
+          <Link to="/guidelines" className="text-brand-violet hover:underline">Community Guidelines</Link>
+          <Link to="/login" className="text-brand-violet hover:underline">Log in</Link>
+        </nav>
+      </div>
+    </div>
+  )
+}
+
+function Section({ heading, children }: { heading: string; children: ReactNode }) {
+  return (
+    <section>
+      <h2 className="mb-2 text-lg font-bold">{heading}</h2>
+      <div className="space-y-2 leading-relaxed text-zinc-600 dark:text-zinc-300">{children}</div>
+    </section>
+  )
+}
+
+export function PrivacyPolicy() {
+  return (
+    <LegalShell
+      title="Privacy Policy"
+      intro="Rifav is a free social app built on privacy-respecting defaults: your private content stays private, we never sell your data, and you can download or delete everything you share. This policy explains what we collect, why, and the choices you control."
+    >
+      <Section heading="1. What we collect">
+        <p><strong>Account information:</strong> your email address, username, display name, and — if you add them — avatar, cover photo, bio, website and location.</p>
+        <p><strong>Content you create:</strong> posts, photos, videos, voice posts, comments, likes, reactions, stories (Vibes), messages, group activity, polls, bookmarks and reports.</p>
+        <p><strong>Technical information:</strong> basic device and browser information, log data (such as sign-in times and errors), and, only if you grant permission, a push-notification subscription for your browser.</p>
+        <p>We do not collect precise location, contacts, advertising identifiers, or data from third-party trackers.</p>
+      </Section>
+      <Section heading="2. How we use it">
+        <p>We use your information only to run Rifav: showing your content to the audience you chose, delivering messages and notifications, keeping the community safe (moderation of reported content), preventing spam and abuse, and improving the app. We never sell personal data and never use your content for advertising profiling.</p>
+      </Section>
+      <Section heading="3. Who can see what">
+        <p>Visibility is controlled by you and enforced by database-level security rules. Public posts can be seen by anyone; followers-only posts only by your followers; Close Circle posts only by your circle; private content only by you. Direct messages are visible only to the conversation participants. Group content follows the group's privacy setting. Administrators can view reported content only to review reports.</p>
+      </Section>
+      <Section heading="4. Cookies and local storage">
+        <p>Rifav uses only the storage needed to keep you signed in and remember your preferences (such as theme). We do not use advertising or cross-site tracking cookies.</p>
+      </Section>
+      <Section heading="5. Data retention and deletion">
+        <p>Your content stays until you delete it. Stories disappear after 24 hours. Deleting your account permanently removes your profile, posts, comments and messages from our database. Backups, where they exist, are purged on the provider's normal rotation schedule.</p>
+      </Section>
+      <Section heading="6. Your rights and controls">
+        <p>You can edit your profile at any time, switch to a private account, block or mute anyone, mute words, pause notifications with Quiet Hours, hide counts with Focus Mode, download a copy of your data from Settings, and delete your account from Settings. Depending on where you live, you may also have legal rights to access, correct, export or erase your personal data — the in-app tools cover all of these.</p>
+      </Section>
+      <Section heading="7. Children">
+        <p>Rifav is not intended for children under 13 (or the minimum age in your country, if higher). Accounts found to belong to underage users will be removed.</p>
+      </Section>
+      <Section heading="8. Service providers">
+        <p>Rifav runs on Supabase (database, authentication and file storage) and a static hosting provider (such as Vercel or Cloudflare). These providers process data only to provide their infrastructure services to us.</p>
+      </Section>
+      <Section heading="9. Changes to this policy">
+        <p>If we make material changes, we will announce them in the app before they take effect. Continuing to use Rifav after a change means you accept the updated policy.</p>
+      </Section>
+    </LegalShell>
+  )
+}
+
+export function TermsOfService() {
+  return (
+    <LegalShell
+      title="Terms of Service"
+      intro="These terms are the agreement between you and Rifav. By creating an account or using Rifav, you agree to them and to our Community Guidelines."
+    >
+      <Section heading="1. Your account">
+        <p>You must be at least 13 years old (or the minimum age in your country, if higher). You are responsible for your account, for keeping your password secure, and for everything posted from your account. Choose a username that does not impersonate someone else or infringe a trademark.</p>
+      </Section>
+      <Section heading="2. Your content">
+        <p>You own the content you post. By posting it on Rifav, you grant us a non-exclusive, worldwide, royalty-free licence to store, display and distribute it within Rifav — only as needed to operate the service and only to the audience you selected. You can delete your content at any time, which ends the licence for future display. You are responsible for having the rights to everything you post.</p>
+      </Section>
+      <Section heading="3. Acceptable use">
+        <p>You agree not to: break the law; harass, threaten or impersonate others; post content described in our Community Guidelines as disallowed; spam, scam or phish; upload malware; scrape or bulk-collect data; interfere with the service or its security; or create accounts to evade a ban. Automated access is allowed only where we expressly permit it.</p>
+      </Section>
+      <Section heading="4. Moderation">
+        <p>We may remove content, limit visibility, or suspend or terminate accounts that violate these terms or the Community Guidelines, with or without notice depending on severity. Group owners and moderators may also moderate their own groups. You can report content in the app; administrators review reports and act on them.</p>
+      </Section>
+      <Section heading="5. The service">
+        <p>Rifav is provided free of charge and "as is". Features may change, and the service may be interrupted or discontinued. We work to keep Rifav reliable and secure, but we do not guarantee uninterrupted or error-free operation, and we are not responsible for content posted by users.</p>
+      </Section>
+      <Section heading="6. Liability">
+        <p>To the maximum extent permitted by law, Rifav and its operators are not liable for indirect or consequential damages arising from your use of the service. Nothing in these terms limits liability that cannot legally be limited.</p>
+      </Section>
+      <Section heading="7. Ending your use">
+        <p>You may stop using Rifav and delete your account at any time from Settings. Sections of these terms that by their nature should survive (such as content licences for content already shared by others, and liability) will survive termination.</p>
+      </Section>
+      <Section heading="8. Changes">
+        <p>We may update these terms; material changes will be announced in the app. If you continue using Rifav after a change takes effect, you accept the updated terms.</p>
+      </Section>
+    </LegalShell>
+  )
+}
+
+export function CommunityGuidelines() {
+  return (
+    <LegalShell
+      title="Community Guidelines"
+      intro="Rifav is built to be a friendly place: share your vibe, be kind, and look out for each other. These guidelines explain what is welcome, what is not, and how enforcement works."
+    >
+      <Section heading="Be welcome here">
+        <p>Share your moments, stories, voice and creativity. Celebrate others with likes, kind comments and encouragement. Use features like Focus Mode and Quiet Hours to keep your own experience healthy, and respect that others do the same.</p>
+      </Section>
+      <Section heading="Not allowed">
+        <p><strong>Harassment and hate:</strong> bullying, threats, slurs, or attacks based on race, ethnicity, religion, gender, sexual orientation, disability or other protected characteristics.</p>
+        <p><strong>Violence and dangerous content:</strong> graphic violence, praise of violent acts, instructions for wrongdoing, or content that encourages self-harm. If you are struggling, please reach out to local support services — you matter.</p>
+        <p><strong>Sexual content:</strong> pornography, sexual content involving minors (which is also reported to authorities), or non-consensual intimate imagery.</p>
+        <p><strong>Spam and scams:</strong> repetitive promotional posts, fake engagement, phishing, fraud, or misleading financial schemes.</p>
+        <p><strong>Impersonation and misinformation:</strong> pretending to be someone else, or knowingly spreading false claims that could cause real-world harm.</p>
+        <p><strong>Privacy violations:</strong> posting someone else's private information (addresses, phone numbers, private messages) without consent.</p>
+        <p><strong>Illegal activity and copyright:</strong> content that breaks the law or infringes someone else's intellectual property.</p>
+      </Section>
+      <Section heading="Groups and confessions">
+        <p>Group owners and moderators set additional rules for their spaces and may approve posts, remove members or ban repeat offenders. Anonymous Confessions hide your name from members, not from moderators — the same rules apply.</p>
+      </Section>
+      <Section heading="How enforcement works">
+        <p>Anyone can report a post, comment, profile or group. Administrators review reports and may remove content, issue a warning, or suspend the account depending on severity and history. Repeat or severe violations lead to permanent removal. If you believe a decision was wrong, you may appeal by creating a new report explaining why, and a different review will be made where possible.</p>
+      </Section>
+      <Section heading="A note on kindness">
+        <p>Behind every profile is a person. Disagree with ideas, not people; assume good faith; and remember that a kind comment can make someone's whole day. That's the vibe Rifav is here for.</p>
+      </Section>
+    </LegalShell>
+  )
+}
