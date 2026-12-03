@@ -22,7 +22,7 @@ const CommunityGuidelines = lazy(() => import('./pages/Legal').then((m) => ({ de
 function Splash() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-brand-gradient">
-      <img src="/favicon.svg" alt="Rifav" className="h-20 w-20 rounded-3xl shadow-soft" />
+      <img src="/logo.png" alt="Rifav" className="h-20 w-20 rounded-3xl shadow-soft" />
       <p className="text-xl font-bold text-white">Rifav</p>
       <p className="text-sm text-white/80">Loading your vibe…</p>
     </div>

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, BellRing, Download, Eye, EyeOff, FileText, KeyRound, Moon, Settings as SettingsIcon, Trash2, VolumeX } from 'lucide-react'
+import { Ban, BellRing, Download, Eye, EyeOff, FileText, KeyRound, LogOut, Moon, Settings as SettingsIcon, Trash2, VolumeX } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { disablePush, enablePush, pushPermission, pushSupport } from '../lib/push'
 import { useAuth } from '../context/AuthContext'
@@ -244,6 +244,12 @@ export default function Settings() {
         <button type="button" className="btn-ghost border border-zinc-300 dark:border-zinc-700" onClick={() => void downloadData()}>
           <Download className="h-4 w-4" /> Download my data
         </button>
+        <div>
+          <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-sm font-semibold dark:border-zinc-700" onClick={() => void signOut()}>
+            <LogOut className="h-4 w-4" /> Log out
+          </button>
+          <p className="mt-1.5 text-xs text-zinc-500">You can log back in anytime with your email or Google account.</p>
+        </div>
         <div className="border-t border-zinc-200 pt-3 dark:border-zinc-800">
           {!confirmDelete ? (
             <button type="button" className="flex items-center gap-2 font-medium text-red-500" onClick={() => setConfirmDelete(true)}>

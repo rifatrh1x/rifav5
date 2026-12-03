@@ -43,7 +43,7 @@ export default function Login() {
     <div className="flex min-h-screen items-center justify-center bg-brand-gradient-soft px-4 py-10">
       <div className="card w-full max-w-md p-8">
         <div className="mb-6 text-center">
-          <img src="/favicon.svg" alt="Rifav logo" className="mx-auto h-14 w-14 rounded-2xl" />
+          <img src="/logo.png" alt="Rifav logo" className="mx-auto h-14 w-14 rounded-2xl" />
           <h1 className="text-gradient mt-3 text-3xl font-extrabold">Welcome back</h1>
           <p className="mt-1 text-sm text-zinc-500">Log in to Rifav and catch up with your people.</p>
         </div>

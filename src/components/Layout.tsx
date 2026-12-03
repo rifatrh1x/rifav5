@@ -81,7 +81,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       {/* Desktop / tablet sidebar */}
       <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col gap-1 border-r border-zinc-200/70 p-4 dark:border-zinc-800 md:flex">
         <Link to="/" className="mb-4 flex items-center gap-2 px-2" aria-label="Rifav home">
-          <img src="/favicon.svg" alt="" className="h-9 w-9 rounded-xl" />
+          <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
           <span className="text-gradient text-2xl font-extrabold tracking-tight">Rifav</span>
         </Link>
         <nav className="flex flex-col gap-1" aria-label="Main">

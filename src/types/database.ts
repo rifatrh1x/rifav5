@@ -28,6 +28,7 @@ export interface Profile {
   following_count: number
   posts_count: number
   is_admin: boolean
+  is_verified: boolean
   created_at: string
   updated_at: string
 }

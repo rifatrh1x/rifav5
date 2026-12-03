@@ -6,6 +6,7 @@ import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { POST_SELECT, type PostWithAuthor, type Profile, type StoryWithAuthor } from '../types/database'
 import Avatar from '../components/Avatar'
+import VerifiedBadge from '../components/VerifiedBadge'
 import PostComposer from '../components/PostComposer'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 
@@ -237,8 +238,15 @@ function Suggestions() {
     queryKey: ['suggestions', user?.id],
     enabled: !!user,
     queryFn: async () => {
-      const { data: following } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
-      const exclude = new Set([user!.id, ...(following ?? []).map((f) => f.following_id as string)])
+      const [{ data: following }, { data: requested }] = await Promise.all([
+        supabase.from('follows').select('following_id').eq('follower_id', user!.id),
+        supabase.from('follow_requests').select('target_id').eq('requester_id', user!.id).eq('status', 'pending'),
+      ])
+      const exclude = new Set([
+        user!.id,
+        ...(following ?? []).map((f) => f.following_id as string),
+        ...(requested ?? []).map((r) => r.target_id as string),
+      ])
       const { data } = await supabase.from('profiles').select('*')
         .order('followers_count', { ascending: false }).limit(12)
       return ((data ?? []) as unknown as Profile[]).filter((p) => !exclude.has(p.id)).slice(0, 5)
@@ -247,6 +255,9 @@ function Suggestions() {
   async function follow(person: Profile) {
     if (!user) return
     if (person.is_private) {
+      // Clear any earlier request row first (e.g. a declined one) so the
+      // insert cannot fail on the (requester, target) primary key.
+      await supabase.from('follow_requests').delete().eq('requester_id', user.id).eq('target_id', person.id)
       await supabase.from('follow_requests').insert({ requester_id: user.id, target_id: person.id })
     } else {
       await supabase.from('follows').insert({ follower_id: user.id, following_id: person.id })
@@ -263,7 +274,7 @@ function Suggestions() {
             <Link to={`/profile/${person.username}`} className="flex min-w-0 flex-1 items-center gap-2">
               <Avatar profile={person} size="sm" />
               <span className="min-w-0">
-                <span className="block truncate text-sm font-semibold">{person.display_name}</span>
+                <span className="flex items-center gap-1 truncate text-sm font-semibold">{person.display_name}<VerifiedBadge profile={person} className="h-3.5 w-3.5" /></span>
                 <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
               </span>
             </Link>

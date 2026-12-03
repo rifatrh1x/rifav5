@@ -1,1 +1,51 @@
-{"background_color":"#0b0b12","categories":["social","entertainment"],"description":"Rifav is a free, friendly social media app: posts, vibes, groups, messages and more.","display":"standalone","icons":[{"purpose":"any","sizes":"192x192","src":"/icons/icon-192.png","type":"image/png"},{"purpose":"any","sizes":"512x512","src":"/icons/icon-512.png","type":"image/png"},{"purpose":"maskable","sizes":"512x512","src":"/icons/icon-maskable-512.png","type":"image/png"}],"id":"/","lang":"en","name":"Rifav — Share your vibe","orientation":"portrait","scope":"/","short_name":"Rifav","shortcuts":[{"name":"New post","url":"/?compose=1"},{"name":"Messages","url":"/messages"},{"name":"Discover","url":"/discover"}],"start_url":"/","theme_color":"#7c3aed"}
+{
+  "background_color": "#000c3f",
+  "categories": [
+    "social",
+    "entertainment"
+  ],
+  "description": "Rifav is a free, friendly social media app: posts, vibes, groups, messages and more.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "/icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "/icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "/icons/icon-maskable-512.png",
+      "type": "image/png"
+    }
+  ],
+  "id": "/",
+  "lang": "en",
+  "name": "Rifav \u2014 Share your vibe",
+  "orientation": "portrait",
+  "scope": "/",
+  "short_name": "Rifav",
+  "shortcuts": [
+    {
+      "name": "New post",
+      "url": "/?compose=1"
+    },
+    {
+      "name": "Messages",
+      "url": "/messages"
+    },
+    {
+      "name": "Discover",
+      "url": "/discover"
+    }
+  ],
+  "start_url": "/",
+  "theme_color": "#000c3f"
+}

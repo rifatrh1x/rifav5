@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarDays, Download, Link2, MapPin, Pencil, Share2, ShieldCheck } from 'lucide-react'
+import { Bell, CalendarDays, Download, Link2, MapPin, Pencil, Settings as SettingsIcon, Share2, ShieldCheck } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
 import { POST_SELECT, type Badge, type PostWithAuthor, type Profile as ProfileType } from '../types/database'
 import Avatar from '../components/Avatar'
+import VerifiedBadge from '../components/VerifiedBadge'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 
 export default function ProfilePage() {
@@ -15,6 +16,7 @@ export default function ProfilePage() {
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [followError, setFollowError] = useState<string | null>(null)
 
   const { data: profile, isLoading } = useQuery({
     queryKey: ['profile', username],
@@ -77,19 +79,29 @@ export default function ProfilePage() {
     mutationFn: async () => {
       if (!user || !profile) return
       if (relation?.following) {
-        await supabase.from('follows').delete().eq('follower_id', user.id).eq('following_id', profile.id)
+        const { error } = await supabase.from('follows').delete().eq('follower_id', user.id).eq('following_id', profile.id)
+        if (error) throw error
       } else if (relation?.requested) {
-        await supabase.from('follow_requests').delete().eq('requester_id', user.id).eq('target_id', profile.id)
+        const { error } = await supabase.from('follow_requests').delete().eq('requester_id', user.id).eq('target_id', profile.id)
+        if (error) throw error
       } else if (profile.is_private) {
-        await supabase.from('follow_requests').insert({ requester_id: user.id, target_id: profile.id })
+        // Remove any earlier request row first (e.g. a declined one) — the
+        // (requester, target) primary key would otherwise reject the insert
+        // and re-requesting after a decline would silently fail.
+        await supabase.from('follow_requests').delete().eq('requester_id', user.id).eq('target_id', profile.id)
+        const { error } = await supabase.from('follow_requests').insert({ requester_id: user.id, target_id: profile.id })
+        if (error) throw error
       } else {
-        await supabase.from('follows').insert({ follower_id: user.id, following_id: profile.id })
+        const { error } = await supabase.from('follows').insert({ follower_id: user.id, following_id: profile.id })
+        if (error) throw error
       }
     },
+    onMutate: () => setFollowError(null),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['relation'] })
       void queryClient.invalidateQueries({ queryKey: ['profile', username] })
     },
+    onError: (err: Error) => setFollowError(err.message),
   })
 
   async function shareCard() {
@@ -124,6 +136,24 @@ export default function ProfilePage() {
           <div className="-mt-14 mb-3 flex items-end justify-between sm:-mt-16">
             <Avatar profile={profile} size="xl" ring />
             <div className="flex gap-2 pb-1">
+              {isOwn && (
+                <>
+                  <Link
+                    to="/notifications"
+                    className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700 md:hidden"
+                    aria-label="Notifications"
+                  >
+                    <Bell className="h-4 w-4" />
+                  </Link>
+                  <Link
+                    to="/settings"
+                    className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700 md:hidden"
+                    aria-label="Settings"
+                  >
+                    <SettingsIcon className="h-4 w-4" />
+                  </Link>
+                </>
+              )}
               <button type="button" className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700" onClick={() => void shareCard()}>
                 <Share2 className="h-4 w-4" /> {copied ? 'Copied!' : 'Share card'}
               </button>
@@ -148,8 +178,10 @@ export default function ProfilePage() {
           </div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold">
             {profile.display_name}
+            <VerifiedBadge profile={profile} className="h-6 w-6" />
             {profile.is_private && <ShieldCheck className="h-5 w-5 text-zinc-400" aria-label="Private account" />}
           </h1>
+          {followError && <p role="alert" className="mt-2 text-sm text-red-500">{followError}</p>}
           <p className="text-zinc-500">@{profile.username}</p>
           {mood && (
             <p className="mt-2 inline-flex items-center gap-2 rounded-full bg-brand-gradient-soft px-3 py-1 text-sm">
@@ -200,7 +232,10 @@ export default function ProfilePage() {
 }
 
 function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: () => void }) {
-  const { user } = useAuth()
+  const { user, refreshProfile } = useAuth()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const [username, setUsername] = useState(profile.username)
   const [displayName, setDisplayName] = useState(profile.display_name)
   const [bio, setBio] = useState(profile.bio)
   const [website, setWebsite] = useState(profile.website ?? '')
@@ -219,8 +254,35 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
     if (!user) return
+    setError(null)
+    const nextUsername = username.trim().toLowerCase()
+    const usernameChanged = nextUsername !== profile.username
+    if (usernameChanged) {
+      if (nextUsername.length < 3 || nextUsername.length > 24) {
+        setError('Your username must be 3–24 characters long.')
+        return
+      }
+      if (!/^[a-z0-9_.]+$/.test(nextUsername)) {
+        setError('Usernames can only use lowercase letters, numbers, underscores and dots.')
+        return
+      }
+      setBusy(true)
+      const { data: taken, error: checkErr } = await supabase
+        .from('profiles').select('id').eq('username', nextUsername).neq('id', user.id).maybeSingle()
+      if (checkErr) {
+        setBusy(false)
+        setError('Could not check that username just now — please try again.')
+        return
+      }
+      if (taken) {
+        setBusy(false)
+        setError(`@${nextUsername} is already taken — try a different username.`)
+        return
+      }
+    }
     setBusy(true)
     const { error: err } = await supabase.from('profiles').update({
+      ...(usernameChanged ? { username: nextUsername } : {}),
       display_name: displayName.trim(),
       bio: bio.trim(),
       website: website.trim() || null,
@@ -228,8 +290,23 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
       is_private: isPrivate,
     }).eq('id', user.id)
     setBusy(false)
-    if (err) setError(err.message)
-    else onDone()
+    if (err) {
+      // 23505 = unique violation: someone claimed the name between check and save.
+      if ((err as { code?: string }).code === '23505') {
+        setError(`@${nextUsername} is already taken — try a different username.`)
+      } else {
+        setError(err.message)
+      }
+      return
+    }
+    if (usernameChanged) {
+      await refreshProfile()
+      void queryClient.invalidateQueries({ queryKey: ['profile'] })
+      onDone()
+      navigate(`/profile/${nextUsername}`, { replace: true })
+    } else {
+      onDone()
+    }
   }
 
   return (
@@ -243,6 +320,26 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
           Change cover
           <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadImage(f, 'covers', 'cover_url').then(onDone) }} />
         </label>
+      </div>
+      <div>
+        <label className="mb-1 block text-sm font-medium" htmlFor="ep-username">Username</label>
+        <div className="flex items-center gap-1.5">
+          <span className="text-sm text-zinc-500">@</span>
+          <input
+            id="ep-username"
+            className="input flex-1"
+            value={username}
+            onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s/g, ''))}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            maxLength={24}
+            aria-describedby="ep-username-hint"
+          />
+        </div>
+        <p id="ep-username-hint" className="mt-1 text-xs text-zinc-500">
+          3–24 characters: lowercase letters, numbers, underscores and dots. Changing it also changes your profile link.
+        </p>
       </div>
       <div>
         <label className="mb-1 block text-sm font-medium" htmlFor="ep-name">Display name</label>

@@ -8,7 +8,7 @@ function LegalShell({ title, intro, children }: { title: string; intro: string; 
     <div className="min-h-screen bg-brand-gradient-soft px-4 py-10">
       <div className="card mx-auto w-full max-w-3xl p-6 sm:p-10">
         <Link to="/" className="flex items-center gap-2" aria-label="Rifav home">
-          <img src="/favicon.svg" alt="" className="h-9 w-9 rounded-xl" />
+          <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
           <span className="text-gradient text-2xl font-extrabold tracking-tight">Rifav</span>
         </Link>
         <h1 className="mt-6 text-3xl font-extrabold">{title}</h1>

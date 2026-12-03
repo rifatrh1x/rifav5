@@ -66,7 +66,7 @@ export default function Signup() {
     <div className="flex min-h-screen items-center justify-center bg-brand-gradient-soft px-4 py-10">
       <div className="card w-full max-w-md p-8">
         <div className="mb-6 text-center">
-          <img src="/favicon.svg" alt="Rifav logo" className="mx-auto h-14 w-14 rounded-2xl" />
+          <img src="/logo.png" alt="Rifav logo" className="mx-auto h-14 w-14 rounded-2xl" />
           <h1 className="text-gradient mt-3 text-3xl font-extrabold">Join Rifav</h1>
           <p className="mt-1 text-sm text-zinc-500">Free forever. Your people, your vibe.</p>
         </div>

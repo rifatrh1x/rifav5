@@ -5,6 +5,7 @@ import { Hash, Search as SearchIcon, Users } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { POST_SELECT, type Group, type PostWithAuthor, type Profile } from '../types/database'
 import Avatar from '../components/Avatar'
+import VerifiedBadge from '../components/VerifiedBadge'
 import PostCard from '../components/PostCard'
 
 export default function Search() {
@@ -107,7 +108,7 @@ export default function Search() {
                 <Link to={`/profile/${person.username}`} className="flex items-center gap-3">
                   <Avatar profile={person} />
                   <span className="min-w-0">
-                    <span className="block truncate font-semibold">{person.display_name}</span>
+                    <span className="flex items-center gap-1 truncate font-semibold">{person.display_name}<VerifiedBadge profile={person} className="h-4 w-4" /></span>
                     <span className="block truncate text-sm text-zinc-500">@{person.username} · {person.followers_count} followers</span>
                   </span>
                 </Link>

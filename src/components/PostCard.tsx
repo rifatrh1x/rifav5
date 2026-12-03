@@ -9,6 +9,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
 import Avatar from './Avatar'
+import VerifiedBadge from './VerifiedBadge'
 import VoicePlayer from './VoicePlayer'
 
 function timeAgo(iso: string): string {
@@ -235,7 +236,8 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
         <Avatar profile={c.author} size="sm" />
         <div className="min-w-0 flex-1">
           <p className="text-sm">
-            <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>{' '}
+            <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>
+            <VerifiedBadge profile={c.author} className="ml-1 h-3.5 w-3.5" />{' '}
             <span className="text-xs text-zinc-500">@{c.author.username} · {timeAgo(c.created_at)}</span>
           </p>
           <p className="whitespace-pre-wrap break-words text-sm">{c.content}</p>
@@ -265,9 +267,12 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           <Avatar profile={post.is_anonymous ? null : post.author} />
         </Link>
         <div className="min-w-0 flex-1">
-          <Link to={`/profile/${post.author.username}`} className="font-semibold hover:underline">
-            {post.is_anonymous ? 'Anonymous' : post.author.display_name}
-          </Link>
+          <span className="inline-flex items-center gap-1">
+            <Link to={`/profile/${post.author.username}`} className="font-semibold hover:underline">
+              {post.is_anonymous ? 'Anonymous' : post.author.display_name}
+            </Link>
+            {!post.is_anonymous && <VerifiedBadge profile={post.author} className="h-4 w-4" />}
+          </span>
           <p className="truncate text-sm text-zinc-500">
             {post.is_anonymous ? 'Group confession' : `@${post.author.username}`} · {timeAgo(post.published_at)}
             {post.kind === 'repost' && ' · reposted'}

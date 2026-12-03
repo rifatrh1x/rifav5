@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Flag, ShieldAlert, Trash2, XCircle } from 'lucide-react'
+import { BadgeCheck, CheckCircle2, Flag, Search, ShieldAlert, Trash2, XCircle } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { Profile, Report, ReportStatus } from '../types/database'
 import Avatar from '../components/Avatar'
+import VerifiedBadge from '../components/VerifiedBadge'
 
 interface ReportRow extends Report {
   reporter: Profile | null
@@ -35,8 +36,37 @@ export default function Admin() {
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<ReportStatus | 'all'>('open')
   const [error, setError] = useState<string | null>(null)
+  const [userSearch, setUserSearch] = useState('')
 
   const isAdmin = !!profile?.is_admin
+
+  const userQuery = userSearch.trim()
+  const { data: userMatches, isLoading: usersLoading } = useQuery({
+    queryKey: ['admin-users', userQuery],
+    enabled: isAdmin && userQuery.length >= 2,
+    queryFn: async () => {
+      const { data, error: err } = await supabase
+        .from('profiles')
+        .select('*')
+        .or(`username.ilike.%${userQuery}%,display_name.ilike.%${userQuery}%`)
+        .order('followers_count', { ascending: false })
+        .limit(20)
+      if (err) throw err
+      return (data ?? []) as unknown as Profile[]
+    },
+  })
+
+  const toggleVerified = useMutation({
+    mutationFn: async (target: Profile) => {
+      const { error: err } = await supabase
+        .from('profiles')
+        .update({ is_verified: !target.is_verified })
+        .eq('id', target.id)
+      if (err) throw err
+    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['admin-users'] }),
+    onError: (err: Error) => setError(err.message),
+  })
 
   const { data: reports, isLoading } = useQuery({
     queryKey: ['admin-reports', filter],
@@ -114,6 +144,62 @@ export default function Admin() {
         Review reports from the community. Deleting reported content removes the report with it;
         dismissing keeps the content and closes the report.
       </p>
+
+      <section className="card space-y-3 p-4" aria-label="User verification">
+        <h2 className="flex items-center gap-2 font-semibold">
+          <BadgeCheck className="h-5 w-5 text-brand-pink" /> User verification
+        </h2>
+        <p className="text-sm text-zinc-500">
+          Verified accounts show a pink check badge next to their name across Rifav.
+          Search for a person, then grant or remove their badge.
+        </p>
+        <div>
+          <label className="sr-only" htmlFor="admin-user-search">Search users by name or username</label>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+            <input
+              id="admin-user-search"
+              className="input !pl-9"
+              placeholder="Search by name or @username…"
+              value={userSearch}
+              onChange={(e) => setUserSearch(e.target.value)}
+              autoComplete="off"
+            />
+          </div>
+        </div>
+        {userQuery.length >= 2 && usersLoading && <div className="skeleton h-14 w-full" aria-hidden />}
+        {userQuery.length >= 2 && !usersLoading && userMatches?.length === 0 && (
+          <p className="text-sm text-zinc-500">No users match “{userQuery}”.</p>
+        )}
+        {userMatches && userMatches.length > 0 && (
+          <ul className="divide-y divide-zinc-200/70 dark:divide-zinc-800">
+            {userMatches.map((person) => (
+              <li key={person.id} className="flex items-center gap-3 py-3">
+                <Avatar profile={person} size="sm" />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1 truncate text-sm font-semibold">
+                    {person.display_name}
+                    <VerifiedBadge profile={person} className="h-4 w-4" />
+                  </span>
+                  <span className="block truncate text-xs text-zinc-500">
+                    @{person.username} · {person.followers_count} followers
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  disabled={toggleVerified.isPending}
+                  onClick={() => toggleVerified.mutate(person)}
+                  className={person.is_verified
+                    ? 'btn-ghost border border-zinc-300 !px-3 !py-1.5 text-xs dark:border-zinc-700'
+                    : 'btn-brand !px-3 !py-1.5 text-xs'}
+                >
+                  {person.is_verified ? 'Remove verification' : 'Verify'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter reports by status">
         {FILTERS.map((f) => (

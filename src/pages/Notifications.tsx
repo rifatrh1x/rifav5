@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CheckCheck } from 'lucide-react'
@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { NotificationWithActor } from '../types/database'
 import Avatar from '../components/Avatar'
+import VerifiedBadge from '../components/VerifiedBadge'
 
 const TEXT: Record<string, (name: string) => string> = {
   like: (n) => `${n} liked your post`,
@@ -33,6 +34,7 @@ function timeAgo(iso: string): string {
 export default function Notifications() {
   const { user } = useAuth()
   const queryClient = useQueryClient()
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const { data: notifications, isLoading } = useQuery({
     queryKey: ['notifications', user?.id],
@@ -77,15 +79,27 @@ export default function Notifications() {
 
   async function answerRequest(requesterId: string, accept: boolean) {
     if (!user) return
+    setActionError(null)
     if (accept) {
-      await supabase.from('follows').insert({ follower_id: requesterId, following_id: user.id })
-      await supabase.from('follow_requests').update({ status: 'accepted' })
+      // Create the follow row for the requester. A dedicated RLS policy
+      // (follows_insert_for_request_accept) allows the request target to do
+      // this; ignoreDuplicates makes a double-tap harmless.
+      const { error: followErr } = await supabase.from('follows')
+        .upsert(
+          { follower_id: requesterId, following_id: user.id },
+          { onConflict: 'follower_id,following_id', ignoreDuplicates: true },
+        )
+      if (followErr) { setActionError(`Could not accept the request: ${followErr.message}`); return }
+      const { error: reqErr } = await supabase.from('follow_requests').update({ status: 'accepted' })
         .eq('requester_id', requesterId).eq('target_id', user.id)
+      if (reqErr) { setActionError(reqErr.message); return }
     } else {
-      await supabase.from('follow_requests').update({ status: 'rejected' })
+      const { error: reqErr } = await supabase.from('follow_requests').update({ status: 'rejected' })
         .eq('requester_id', requesterId).eq('target_id', user.id)
+      if (reqErr) { setActionError(reqErr.message); return }
     }
     void queryClient.invalidateQueries({ queryKey: ['follow-requests'] })
+    void queryClient.invalidateQueries({ queryKey: ['notifications'] })
   }
 
   function hrefFor(n: NotificationWithActor): string {
@@ -104,6 +118,10 @@ export default function Notifications() {
         </button>
       </div>
 
+      {actionError && (
+        <p role="alert" className="rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">{actionError}</p>
+      )}
+
       {requests && requests.length > 0 && (
         <section className="card p-4" aria-label="Follow requests">
           <h2 className="mb-3 font-semibold">Follow requests</h2>
@@ -112,7 +130,7 @@ export default function Notifications() {
               <li key={r.requester_id} className="flex items-center gap-3">
                 <Avatar profile={r.requester} size="sm" />
                 <span className="min-w-0 flex-1 truncate text-sm">
-                  <strong>{r.requester.display_name}</strong> wants to follow you
+                  <strong>{r.requester.display_name}</strong><VerifiedBadge profile={r.requester} className="ml-1 h-3.5 w-3.5" /> wants to follow you
                 </span>
                 <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => void answerRequest(r.requester_id, true)}>Accept</button>
                 <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => void answerRequest(r.requester_id, false)}>Decline</button>

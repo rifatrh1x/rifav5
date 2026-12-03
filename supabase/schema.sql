@@ -37,6 +37,7 @@ create table public.profiles (
   following_count integer not null default 0,
   posts_count integer not null default 0,
   is_admin boolean not null default false,            -- moderation dashboard
+  is_verified boolean not null default false,         -- verified badge (granted by admins)
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -816,11 +817,25 @@ alter table public.push_subscriptions   enable row level security;
 create policy profiles_select on public.profiles for select using (true);
 create policy profiles_insert on public.profiles for insert with check (id = auth.uid());
 create policy profiles_update on public.profiles for update using (id = auth.uid()) with check (id = auth.uid());
+create policy profiles_admin_update on public.profiles for update
+  using (public.is_admin_user(auth.uid())) with check (public.is_admin_user(auth.uid()));
 create policy profiles_delete on public.profiles for delete using (id = auth.uid());
 
 -- ---- follows / requests / blocks / mutes / close circle ---------------------
 create policy follows_select on public.follows for select using (true);
 create policy follows_insert on public.follows for insert with check (follower_id = auth.uid());
+-- Accepting a follow request creates the follow row on the requester's
+-- behalf, so the request target needs an insert path of their own.
+create policy follows_insert_for_request_accept on public.follows for insert
+  with check (
+    exists (
+      select 1 from public.follow_requests fr
+      where fr.requester_id = follower_id
+        and fr.target_id = following_id
+        and fr.target_id = auth.uid()
+        and fr.status in ('pending', 'accepted')
+    )
+  );
 create policy follows_delete on public.follows for delete using (follower_id = auth.uid());
 
 create policy follow_requests_select on public.follow_requests for select
@@ -856,18 +871,28 @@ create policy badges_select on public.badges for select using (true);
 create policy user_badges_select on public.user_badges for select using (true);
 
 -- ---- posts & media -----------------------------------------------------------
-create policy posts_select on public.posts for select using (public.can_view_post(id));
+create policy posts_select on public.posts for select
+  using (author_id = auth.uid() or public.can_view_post(id));
 create policy posts_insert on public.posts for insert with check (author_id = auth.uid());
 create policy posts_update on public.posts for update using (author_id = auth.uid()) with check (author_id = auth.uid());
 create policy posts_delete on public.posts for delete using (author_id = auth.uid() or public.is_admin_user(auth.uid()));
 
-create policy post_media_select on public.post_media for select using (public.can_view_post(post_id));
+create policy post_media_select on public.post_media for select
+  using (
+    exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid())
+    or public.can_view_post(post_id)
+  );
 create policy post_media_write on public.post_media for all
   using (exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid()))
   with check (exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid()));
 
 -- ---- comments, likes, reactions ----------------------------------------------
-create policy comments_select on public.comments for select using (public.can_view_post(post_id));
+create policy comments_select on public.comments for select
+  using (
+    author_id = auth.uid()
+    or exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid())
+    or public.can_view_post(post_id)
+  );
 create policy comments_insert on public.comments for insert
   with check (author_id = auth.uid() and public.can_view_post(post_id));
 create policy comments_update on public.comments for update using (author_id = auth.uid()) with check (author_id = auth.uid());
@@ -889,7 +914,11 @@ create policy bookmarks_all on public.bookmarks for all
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 -- ---- polls ---------------------------------------------------------------------
-create policy polls_select on public.polls for select using (public.can_view_post(post_id));
+create policy polls_select on public.polls for select
+  using (
+    exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid())
+    or public.can_view_post(post_id)
+  );
 create policy polls_insert on public.polls for insert
   with check (exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid()));
 create policy polls_delete on public.polls for delete
@@ -1034,3 +1063,28 @@ alter publication supabase_realtime add table public.conversation_members;
 
 -- Done. Next: enable Google provider in Dashboard -> Authentication -> Providers,
 -- and set your Site URL / redirect URLs in Authentication -> URL Configuration.
+
+
+-- ============================================================================
+-- API ROLE GRANTS (required: without these the Data API returns
+-- "permission denied for table" even though RLS policies exist)
+-- ============================================================================
+grant usage on schema public to anon, authenticated, service_role;
+
+grant select, insert, update, delete on all tables in schema public to anon, authenticated;
+grant all privileges on all tables in schema public to service_role;
+
+grant usage, select on all sequences in schema public to anon, authenticated;
+grant all privileges on all sequences in schema public to service_role;
+
+grant execute on all functions in schema public to anon, authenticated, service_role;
+
+-- Apply the same grants automatically to any tables created later.
+alter default privileges in schema public
+  grant select, insert, update, delete on tables to anon, authenticated;
+alter default privileges in schema public
+  grant all privileges on tables to service_role;
+alter default privileges in schema public
+  grant usage, select on sequences to anon, authenticated;
+alter default privileges in schema public
+  grant execute on functions to anon, authenticated, service_role;
