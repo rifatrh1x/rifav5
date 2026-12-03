@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, CalendarDays, Check, Download, Link2, MapPin, Pencil, Settings as SettingsIcon, Share2, ShieldCheck } from 'lucide-react'
+import { Bell, CalendarDays, Check, Download, Link2, MapPin, Pencil, Settings as SettingsIcon, Share2, ShieldCheck, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
@@ -19,6 +19,7 @@ export default function ProfilePage() {
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [followError, setFollowError] = useState<string | null>(null)
+  const [listKind, setListKind] = useState<'followers' | 'following' | null>(null)
 
   const { data: profile, isLoading } = useQuery({
     queryKey: ['profile', username],
@@ -215,8 +216,21 @@ export default function ProfilePage() {
           </div>
           <div className="mt-4 flex gap-6 text-sm">
             <span><strong>{profile.posts_count}</strong> posts</span>
-            <span>{hideCounts ? <strong>·</strong> : <strong>{profile.followers_count}</strong>} followers</span>
-            <span>{hideCounts ? <strong>·</strong> : <strong>{profile.following_count}</strong>} following</span>
+            {hideCounts ? (
+              <>
+                <span><strong>·</strong> followers</span>
+                <span><strong>·</strong> following</span>
+              </>
+            ) : (
+              <>
+                <button type="button" className="hover:underline" onClick={() => setListKind('followers')} aria-label={`View all ${profile.followers_count} followers`}>
+                  <strong>{profile.followers_count}</strong> followers
+                </button>
+                <button type="button" className="hover:underline" onClick={() => setListKind('following')} aria-label={`View the ${profile.following_count} accounts followed`}>
+                  <strong>{profile.following_count}</strong> following
+                </button>
+              </>
+            )}
           </div>
           {badges && badges.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2" aria-label="Badges">
@@ -230,6 +244,10 @@ export default function ProfilePage() {
         </div>
         {editing && isOwn && <EditProfileForm profile={profile} onDone={() => { setEditing(false); void refreshProfile(); void queryClient.invalidateQueries({ queryKey: ['profile', username] }) }} />}
       </section>
+
+      {listKind && !hideCounts && (
+        <FollowListModal profile={profile} kind={listKind} onClose={() => setListKind(null)} />
+      )}
 
       {posts?.map((post) => <PostCard key={post.id} post={post} />)}
       {posts?.length === 0 && (
@@ -378,5 +396,204 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       <button type="submit" className="btn-brand" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
     </form>
+  )
+}
+
+/**
+ * Followers / Following list (Facebook/TikTok style): opened by tapping the
+ * counts on the profile header. Only rendered when the counts are visible —
+ * if the owner hides their counts (hide_follow_counts / Focus Mode) other
+ * viewers never get this far, so the lists can't leak through here; the
+ * owner always sees their own lists.
+ */
+function FollowListModal({
+  profile,
+  kind,
+  onClose,
+}: {
+  profile: ProfileType
+  kind: 'followers' | 'following'
+  onClose: () => void
+}) {
+  const { user } = useAuth()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const { data: people, isLoading } = useQuery({
+    queryKey: ['follow-list', kind, profile.id],
+    queryFn: async () => {
+      // Two-step fetch (ids from `follows`, then the profiles) so the row
+      // order stays "most recent follow first" without relying on an
+      // embedded-join ordering.
+      const idColumn = kind === 'followers' ? 'follower_id' : 'following_id'
+      const matchColumn = kind === 'followers' ? 'following_id' : 'follower_id'
+      const { data: rows, error } = await supabase.from('follows')
+        .select(`${idColumn}, created_at`)
+        .eq(matchColumn, profile.id)
+        .order('created_at', { ascending: false })
+        .limit(200)
+      if (error) throw error
+      const ids = ((rows ?? []) as unknown as Record<string, string>[]).map((r) => r[idColumn])
+      if (ids.length === 0) return [] as ProfileType[]
+      const { data: profiles, error: pErr } = await supabase.from('profiles').select('*').in('id', ids)
+      if (pErr) throw pErr
+      const byId = new Map(((profiles ?? []) as unknown as ProfileType[]).map((p) => [p.id, p]))
+      return ids.map((id) => byId.get(id)).filter((p): p is ProfileType => !!p)
+    },
+  })
+
+  // The signed-in viewer's relationship to each listed person, so every row
+  // can show the right Follow / Following / Requested button state.
+  const { data: myRelations } = useQuery({
+    queryKey: ['follow-list-relations', user?.id, kind, profile.id, (people ?? []).map((p) => p.id).join(',')],
+    enabled: !!user && !!people && people.length > 0,
+    queryFn: async () => {
+      const ids = people!.map((p) => p.id)
+      const [{ data: follows }, { data: requests }] = await Promise.all([
+        supabase.from('follows').select('following_id').eq('follower_id', user!.id).in('following_id', ids),
+        supabase.from('follow_requests').select('target_id').eq('requester_id', user!.id).eq('status', 'pending').in('target_id', ids),
+      ])
+      return {
+        following: new Set((follows ?? []).map((r) => r.following_id)),
+        requested: new Set((requests ?? []).map((r) => r.target_id)),
+      }
+    },
+  })
+
+  const title = kind === 'followers' ? 'Followers' : 'Following'
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-4 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${title} of ${profile.display_name}`}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
+    >
+      <div className="card w-full max-w-md overflow-hidden p-0">
+        <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <h2 className="font-bold">{title}</h2>
+          <button type="button" className="btn-ghost !px-2" onClick={onClose} aria-label="Close list">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <div className="max-h-[60vh] overflow-y-auto">
+          {isLoading ? (
+            <div className="space-y-3 p-4" aria-label="Loading">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="flex animate-pulse items-center gap-3">
+                  <div className="h-11 w-11 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3 w-1/2 rounded bg-zinc-200 dark:bg-zinc-800" />
+                    <div className="h-3 w-1/3 rounded bg-zinc-200 dark:bg-zinc-800" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : !people || people.length === 0 ? (
+            <p className="p-8 text-center text-sm text-zinc-500">
+              {kind === 'followers' ? 'No followers yet.' : 'Not following anyone yet.'}
+            </p>
+          ) : (
+            <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {people.map((person) => (
+                <li key={person.id} className="flex items-center gap-3 px-4 py-3">
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    onClick={() => { onClose(); navigate(`/profile/${person.username}`) }}
+                  >
+                    <Avatar profile={person} size="md" />
+                    <span className="min-w-0">
+                      <span className="flex items-center gap-1.5 font-semibold">
+                        <span className="truncate">{person.display_name}</span>
+                        <VerifiedBadge profile={person} className="h-4 w-4" />
+                      </span>
+                      <span className="block truncate text-sm text-zinc-500">@{person.username}</span>
+                    </span>
+                  </button>
+                  {user?.id !== person.id && (
+                    <RowFollowButton
+                      target={person}
+                      following={!!myRelations?.following.has(person.id)}
+                      requested={!!myRelations?.requested.has(person.id)}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The Follow button inside a followers/following list row. Mirrors the
+ *  profile header's follow logic exactly, including the private-account
+ *  follow-request flow. */
+function RowFollowButton({
+  target,
+  following,
+  requested,
+}: {
+  target: ProfileType
+  following: boolean
+  requested: boolean
+}) {
+  const { user } = useAuth()
+  const { requireAuth } = useGuestGate()
+  const queryClient = useQueryClient()
+  const [error, setError] = useState<string | null>(null)
+
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!user) return
+      if (following) {
+        const { error: err } = await supabase.from('follows').delete().eq('follower_id', user.id).eq('following_id', target.id)
+        if (err) throw err
+      } else if (requested) {
+        const { error: err } = await supabase.from('follow_requests').delete().eq('requester_id', user.id).eq('target_id', target.id)
+        if (err) throw err
+      } else if (target.is_private) {
+        // Same re-request guard as the profile header: clear any declined
+        // request row first so the insert can't collide with the PK.
+        await supabase.from('follow_requests').delete().eq('requester_id', user.id).eq('target_id', target.id)
+        const { error: err } = await supabase.from('follow_requests').insert({ requester_id: user.id, target_id: target.id })
+        if (err) throw err
+      } else {
+        const { error: err } = await supabase.from('follows').insert({ follower_id: user.id, following_id: target.id })
+        if (err) throw err
+      }
+    },
+    onMutate: () => setError(null),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['follow-list-relations'] })
+      void queryClient.invalidateQueries({ queryKey: ['follow-list'] })
+      void queryClient.invalidateQueries({ queryKey: ['relation'] })
+      void queryClient.invalidateQueries({ queryKey: ['profile'] })
+    },
+    onError: (err: Error) => setError(err.message),
+  })
+
+  return (
+    <span className="flex shrink-0 flex-col items-end gap-1">
+      <button
+        type="button"
+        disabled={mutation.isPending}
+        className={following || requested
+          ? 'btn-ghost border border-zinc-300 !px-3 !py-1.5 text-xs dark:border-zinc-700'
+          : 'btn-brand !px-3 !py-1.5 text-xs'}
+        onClick={() => { if (!requireAuth()) return; mutation.mutate() }}
+      >
+        {following ? 'Following' : requested ? 'Requested' : 'Follow'}
+      </button>
+      {error && <span role="alert" className="max-w-[10rem] text-right text-[11px] text-red-500">{error}</span>}
+    </span>
   )
 }

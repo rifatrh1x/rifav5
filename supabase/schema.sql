@@ -73,6 +73,7 @@ create table public.blocks (
 );
 
 create table public.mutes (
+  id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles (id) on delete cascade,
   muted_user_id uuid references public.profiles (id) on delete cascade,
   muted_word text,
@@ -189,6 +190,13 @@ create table public.likes (
 );
 create unique index likes_post_unique on public.likes (user_id, post_id) where post_id is not null;
 create unique index likes_comment_unique on public.likes (user_id, comment_id) where comment_id is not null;
+-- No primary key is possible here (post_id / comment_id are mutually
+-- exclusive and nullable), but `likes` is in the supabase_realtime
+-- publication, which publishes DELETEs — without a PK Postgres then refuses
+-- every delete touching a likes row ("does not have a replica identity and
+-- publishes deletes"), which also breaks deleting liked posts/comments.
+-- REPLICA IDENTITY FULL makes Postgres log the whole old row instead.
+alter table public.likes replica identity full;
 
 -- Emoji reactions on posts: ❤️ 😂 😮 😢 🔥 👏
 create table public.reactions (
