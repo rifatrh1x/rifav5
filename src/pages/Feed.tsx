@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Send, Sparkles, X } from 'lucide-react'
+import { Heart, MessageCircle, Plus, Send, Sparkles, Trash2, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
-import { POST_SELECT, type PostWithAuthor, type Profile, type StoryWithAuthor } from '../types/database'
+import { POST_SELECT, type PostWithAuthor, type Profile, type StoryCommentWithAuthor, type StoryWithAuthor } from '../types/database'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostComposer from '../components/PostComposer'
@@ -20,6 +20,60 @@ function VibesStrip() {
   const [viewing, setViewing] = useState<StoryWithAuthor | null>(null)
   const [textVibe, setTextVibe] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [showVibeComments, setShowVibeComments] = useState(false)
+  const [vibeCommentText, setVibeCommentText] = useState('')
+
+  const { data: vibeLikes } = useQuery({
+    queryKey: ['story-likes', viewing?.id, user?.id],
+    enabled: !!viewing && !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('story_likes').select('user_id').eq('story_id', viewing!.id)
+      const rows = (data ?? []) as unknown as { user_id: string }[]
+      return { count: rows.length, mine: rows.some((r) => r.user_id === user!.id) }
+    },
+  })
+
+  const { data: vibeComments } = useQuery({
+    queryKey: ['story-comments', viewing?.id],
+    enabled: !!viewing,
+    queryFn: async () => {
+      const { data, error: err } = await supabase
+        .from('story_comments')
+        .select('*, author:profiles!story_comments_user_id_fkey(*)')
+        .eq('story_id', viewing!.id)
+        .order('created_at', { ascending: true })
+        .limit(100)
+      if (err) throw err
+      return (data ?? []) as unknown as StoryCommentWithAuthor[]
+    },
+  })
+
+  async function toggleVibeLike() {
+    if (!user || !viewing) return
+    if (vibeLikes?.mine) {
+      await supabase.from('story_likes').delete().eq('story_id', viewing.id).eq('user_id', user.id)
+    } else {
+      await supabase.from('story_likes').insert({ story_id: viewing.id, user_id: user.id })
+    }
+    void queryClient.invalidateQueries({ queryKey: ['story-likes', viewing.id] })
+  }
+
+  async function addVibeComment(e: FormEvent) {
+    e.preventDefault()
+    if (!user || !viewing || !vibeCommentText.trim()) return
+    const { error: err } = await supabase.from('story_comments').insert({
+      story_id: viewing.id, user_id: user.id, content: vibeCommentText.trim(),
+    })
+    if (err) { setError(err.message); return }
+    setVibeCommentText('')
+    void queryClient.invalidateQueries({ queryKey: ['story-comments', viewing.id] })
+  }
+
+  async function deleteVibeComment(commentId: string) {
+    if (!viewing) return
+    await supabase.from('story_comments').delete().eq('id', commentId)
+    void queryClient.invalidateQueries({ queryKey: ['story-comments', viewing.id] })
+  }
 
   const { data: stories } = useQuery({
     queryKey: ['stories'],
@@ -63,6 +117,8 @@ function VibesStrip() {
   }
 
   async function openStory(story: StoryWithAuthor) {
+    setShowVibeComments(false)
+    setVibeCommentText('')
     setViewing(story)
     if (user && story.author_id !== user.id) {
       await supabase.from('story_views').upsert({ story_id: story.id, viewer_id: user.id })
@@ -117,8 +173,71 @@ function VibesStrip() {
               <span className="text-xs text-white/70">{viewing.view_count} views</span>
             </div>
             {viewing.media_type === 'image' && viewing.media_url
-              ? <img src={viewing.media_url} alt="" className="max-h-[70vh] w-full object-cover" />
+              ? <img src={viewing.media_url} alt="" className="max-h-[55vh] w-full object-cover" />
               : <p className="flex min-h-64 items-center justify-center p-8 text-center text-2xl font-bold text-white">{viewing.text_content}</p>}
+            <div className="space-y-2 bg-black/30 p-3 text-white">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-medium transition hover:bg-white/25"
+                  aria-label={vibeLikes?.mine ? 'Unlike this Vibe' : 'Like this Vibe'}
+                  aria-pressed={!!vibeLikes?.mine}
+                  onClick={() => void toggleVibeLike()}
+                >
+                  <Heart className={`h-5 w-5 ${vibeLikes?.mine ? 'fill-red-400 text-red-400' : ''}`} />
+                  {vibeLikes?.count ?? 0}
+                </button>
+                <button
+                  type="button"
+                  className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-medium transition hover:bg-white/25"
+                  aria-label="View comments on this Vibe"
+                  aria-expanded={showVibeComments}
+                  onClick={() => setShowVibeComments(!showVibeComments)}
+                >
+                  <MessageCircle className="h-5 w-5" />
+                  {vibeComments?.length ?? 0}
+                </button>
+                <span className="ml-auto text-xs text-white/70">{viewing.view_count} views</span>
+              </div>
+              {showVibeComments && (
+                <div className="space-y-2">
+                  <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
+                    {vibeComments?.length === 0 && (
+                      <p className="text-sm text-white/70">No comments yet — say something kind.</p>
+                    )}
+                    {vibeComments?.map((c) => (
+                      <div key={c.id} className="flex items-start gap-2">
+                        <Avatar profile={c.author} size="xs" />
+                        <p className="min-w-0 flex-1 text-sm leading-snug">
+                          <strong>{c.author.display_name}</strong>{' '}
+                          <span className="text-white/85">{c.content}</span>
+                        </p>
+                        {(user?.id === c.user_id || user?.id === viewing.author_id) && (
+                          <button type="button" className="shrink-0 rounded-full bg-white/10 p-1" aria-label="Delete comment"
+                            onClick={() => void deleteVibeComment(c.id)}>
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <form onSubmit={addVibeComment} className="flex items-center gap-2">
+                    <label className="sr-only" htmlFor="vibe-comment">Comment on this Vibe</label>
+                    <input
+                      id="vibe-comment"
+                      className="min-w-0 flex-1 rounded-full bg-white/15 px-3.5 py-2 text-sm text-white placeholder:text-white/60 focus:outline-none"
+                      placeholder="Reply to this Vibe…"
+                      value={vibeCommentText}
+                      onChange={(e) => setVibeCommentText(e.target.value)}
+                      maxLength={500}
+                    />
+                    <button type="submit" className="btn-brand !p-2.5" aria-label="Send comment" disabled={!vibeCommentText.trim()}>
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

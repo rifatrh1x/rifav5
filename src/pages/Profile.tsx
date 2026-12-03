@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, CalendarDays, Download, Link2, MapPin, Pencil, Settings as SettingsIcon, Share2, ShieldCheck } from 'lucide-react'
+import { Bell, CalendarDays, Check, Download, Link2, MapPin, Pencil, Settings as SettingsIcon, Share2, ShieldCheck } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
@@ -124,7 +124,7 @@ export default function ProfilePage() {
     )
   }
 
-  const hideCounts = profile.focus_mode && !isOwn
+  const hideCounts = (profile.focus_mode || profile.hide_follow_counts) && !isOwn
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
@@ -154,8 +154,14 @@ export default function ProfilePage() {
                   </Link>
                 </>
               )}
-              <button type="button" className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700" onClick={() => void shareCard()}>
-                <Share2 className="h-4 w-4" /> {copied ? 'Copied!' : 'Share card'}
+              <button
+                type="button"
+                className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700"
+                onClick={() => void shareCard()}
+                aria-label={copied ? 'Profile link copied' : 'Share profile'}
+                title={copied ? 'Copied!' : 'Share profile'}
+              >
+                {copied ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
               </button>
               <button
                 type="button"
@@ -166,8 +172,8 @@ export default function ProfilePage() {
                 <Download className="h-4 w-4" /> <span className="hidden sm:inline">Download card</span>
               </button>
               {isOwn ? (
-                <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => setEditing(!editing)}>
-                  <Pencil className="h-4 w-4" /> Edit profile
+                <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => setEditing(!editing)}>
+                  <Pencil className="h-3.5 w-3.5" /> Edit profile
                 </button>
               ) : (
                 <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => followMutation.mutate()}>

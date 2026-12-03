@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import {
-  Bookmark, Heart, Languages, MessageCircle, MoreHorizontal, Repeat2, Send, Share2, Trash2,
+  Bookmark, Eye, Heart, Languages, MessageCircle, MoreHorizontal, Pencil, Repeat2, Send, Share2, Trash2,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -44,6 +44,15 @@ export function RichText({ text }: { text: string }) {
   )
 }
 
+/** Posts whose view has already been counted in this browser session. */
+const countedViewPosts = new Set<string>()
+
+export function formatCount(n: number): string {
+  if (n < 1000) return String(n)
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+}
+
 function buildThreads(rows: CommentWithAuthor[]): CommentWithAuthor[] {
   const byId = new Map<string, CommentWithAuthor>()
   rows.forEach((r) => byId.set(r.id, { ...r, replies: [] }))
@@ -64,6 +73,11 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const [showReactions, setShowReactions] = useState(false)
   const [translated, setTranslated] = useState<string | null>(null)
   const [likeBurst, setLikeBurst] = useState(false)
+  const [showMenu, setShowMenu] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [editingPost, setEditingPost] = useState(false)
+  const [editText, setEditText] = useState(post.content)
+  const [viewCount, setViewCount] = useState(post.view_count)
 
   const focusMode = profile?.focus_mode ?? false
 
@@ -173,9 +187,37 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: async () => { await supabase.from('posts').delete().eq('id', post.id) },
+    mutationFn: async () => {
+      const { error } = await supabase.from('posts').delete().eq('id', post.id)
+      if (error) throw error
+    },
     onSuccess: invalidatePost,
   })
+
+  const editMutation = useMutation({
+    mutationFn: async () => {
+      const { error } = await supabase.from('posts')
+        .update({ content: editText.trim(), edited_at: new Date().toISOString() })
+        .eq('id', post.id)
+      if (error) throw error
+    },
+    onSuccess: () => {
+      setEditingPost(false)
+      invalidatePost()
+    },
+  })
+
+  const isAuthor = !!user && user.id === post.author_id
+  const hasVideo = (post.media ?? []).some((m) => m.media_type === 'video')
+
+  /** Count a video view once per session per post (the RPC skips the author). */
+  function recordVideoView() {
+    if (countedViewPosts.has(post.id)) return
+    countedViewPosts.add(post.id)
+    void supabase.rpc('increment_post_view', { p_post_id: post.id }).then(({ error }) => {
+      if (!error && !isAuthor) setViewCount((n) => n + 1)
+    })
+  }
 
   const media = useMemo(() => [...(post.media ?? [])].sort((a, b) => a.position - b.position), [post.media])
   const pollTotal = voteCounts?.reduce((a, b) => a + b, 0) ?? post.poll?.total_votes ?? 0
@@ -279,17 +321,111 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             {post.edited_at && ' · edited'}
           </p>
         </div>
-        {user?.id === post.author_id && (
-          <button type="button" className="btn-ghost !px-2" aria-label="Delete post" onClick={() => deleteMutation.mutate()}>
-            <Trash2 className="h-4 w-4" />
+        <div className="relative">
+          <button
+            type="button"
+            className="btn-ghost !px-2"
+            aria-label="More options for this post"
+            aria-haspopup="menu"
+            aria-expanded={showMenu}
+            onClick={() => { setShowMenu(!showMenu); setConfirmingDelete(false) }}
+          >
+            <MoreHorizontal className="h-5 w-5" />
           </button>
-        )}
-        <button type="button" className="btn-ghost !px-2" aria-label="More options">
-          <MoreHorizontal className="h-5 w-5" />
-        </button>
+          {showMenu && (
+            <>
+              <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
+                onClick={() => setShowMenu(false)} />
+              <div role="menu" className="glass absolute right-0 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+                {confirmingDelete ? (
+                  <div className="p-2">
+                    <p className="text-sm font-medium">Delete this post?</p>
+                    <p className="mt-0.5 text-xs text-zinc-500">This can't be undone.</p>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        className="rounded-full bg-red-500 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                        disabled={deleteMutation.isPending}
+                        onClick={() => deleteMutation.mutate()}
+                      >
+                        {deleteMutation.isPending ? 'Deleting…' : 'Delete'}
+                      </button>
+                      <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => setConfirmingDelete(false)}>
+                        Cancel
+                      </button>
+                    </div>
+                    {deleteMutation.isError && <p role="alert" className="mt-1 text-xs text-red-500">Could not delete — please try again.</p>}
+                  </div>
+                ) : isAuthor ? (
+                  <>
+                    <button
+                      type="button" role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      onClick={() => { setShowMenu(false); setEditText(post.content); setEditingPost(true) }}
+                    >
+                      <Pencil className="h-4 w-4" /> Edit post
+                    </button>
+                    <button
+                      type="button" role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      onClick={() => setConfirmingDelete(true)}
+                    >
+                      <Trash2 className="h-4 w-4" /> Delete post
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button" role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      onClick={() => { setShowMenu(false); bookmarkMutation.mutate() }}
+                    >
+                      <Bookmark className="h-4 w-4" /> {bookmarked ? 'Remove bookmark' : 'Bookmark post'}
+                    </button>
+                    <button
+                      type="button" role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      onClick={() => { setShowMenu(false); void share() }}
+                    >
+                      <Share2 className="h-4 w-4" /> Share post
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </header>
 
-      {post.content && <RichText text={post.content} />}
+      {editingPost ? (
+        <div className="space-y-2">
+          <label className="sr-only" htmlFor={`edit-post-${post.id}`}>Edit your post</label>
+          <textarea
+            id={`edit-post-${post.id}`}
+            className="input w-full"
+            rows={4}
+            maxLength={2000}
+            value={editText}
+            onChange={(e) => setEditText(e.target.value)}
+          />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-brand !px-4 !py-1.5 text-xs"
+              disabled={editMutation.isPending || !editText.trim()}
+              onClick={() => editMutation.mutate()}
+            >
+              {editMutation.isPending ? 'Saving…' : 'Save'}
+            </button>
+            <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => setEditingPost(false)}>
+              Cancel
+            </button>
+            {editMutation.isError && <span role="alert" className="text-xs text-red-500">Could not save — please try again.</span>}
+          </div>
+        </div>
+      ) : (
+        post.content && <RichText text={post.content} />
+      )}
       {translated && <p className="mt-2 rounded-2xl bg-brand-gradient-soft p-3 text-sm">{translated}</p>}
       {post.audio_url && <VoicePlayer src={post.audio_url} durationHint={post.audio_duration_sec} />}
 
@@ -297,7 +433,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
         <div className={`mt-3 grid gap-2 ${media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
           {media.map((m) =>
             m.media_type === 'video' ? (
-              <video key={m.id} src={m.url} controls className="max-h-96 w-full rounded-2xl object-cover" />
+              <video key={m.id} src={m.url} controls className="max-h-96 w-full rounded-2xl object-cover" onPlay={recordVideoView} />
             ) : (
               <img key={m.id} src={m.url} alt="" loading="lazy" className="max-h-96 w-full rounded-2xl object-cover" />
             ),
@@ -366,6 +502,12 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           <Repeat2 className="h-5 w-5" />
           {!focusMode && <span className="text-sm">{post.repost_count}</span>}
         </button>
+        {hasVideo && (
+          <span className="flex items-center gap-1.5 px-2 text-zinc-500" title={`${viewCount} views`}>
+            <Eye className="h-5 w-5" />
+            <span className="text-sm">{formatCount(viewCount)} views</span>
+          </span>
+        )}
         <button type="button" className="btn-ghost !px-3" aria-label="Translate this post" onClick={() => void translate()}>
           <Languages className="h-5 w-5" />
         </button>

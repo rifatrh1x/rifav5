@@ -21,6 +21,7 @@ export interface Profile {
   location: string | null
   is_private: boolean
   focus_mode: boolean
+  hide_follow_counts: boolean
   quiet_hours_enabled: boolean
   quiet_hours_start: string | null
   quiet_hours_end: string | null
@@ -110,6 +111,24 @@ export interface Story {
 }
 
 export interface StoryWithAuthor extends Story {
+  author: Profile
+}
+
+export interface StoryLike {
+  story_id: string
+  user_id: string
+  created_at: string
+}
+
+export interface StoryComment {
+  id: string
+  story_id: string
+  user_id: string
+  content: string
+  created_at: string
+}
+
+export interface StoryCommentWithAuthor extends StoryComment {
   author: Profile
 }
 

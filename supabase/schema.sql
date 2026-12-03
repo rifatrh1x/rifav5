@@ -30,6 +30,7 @@ create table public.profiles (
   location text,
   is_private boolean not null default false,
   focus_mode boolean not null default false,          -- hide like/follower counts
+  hide_follow_counts boolean not null default false,  -- only the owner sees follower/following counts
   quiet_hours_enabled boolean not null default false, -- pause notifications
   quiet_hours_start time,
   quiet_hours_end time,
@@ -259,6 +260,23 @@ create table public.story_views (
   primary key (story_id, viewer_id)
 );
 
+-- Likes on Vibes (heart button in the story viewer)
+create table public.story_likes (
+  story_id uuid not null references public.stories (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (story_id, user_id)
+);
+
+-- Comments / replies on Vibes
+create table public.story_comments (
+  id uuid primary key default gen_random_uuid(),
+  story_id uuid not null references public.stories (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  content text not null check (char_length(content) between 1 and 500),
+  created_at timestamptz not null default now()
+);
+
 -- ============================================================================
 -- DAILY PROMPT — one community question per day
 -- ============================================================================
@@ -438,6 +456,7 @@ create index follows_follower_idx    on public.follows (follower_id);
 create index follows_following_idx   on public.follows (following_id);
 create index bookmarks_user_idx      on public.bookmarks (user_id, created_at desc);
 create index stories_author_idx      on public.stories (author_id, expires_at);
+create index story_comments_story_idx on public.story_comments (story_id, created_at);
 create index group_members_user_idx  on public.group_members (user_id);
 create index group_posts_group_idx   on public.group_posts (group_id, status);
 create index messages_conv_idx       on public.messages (conversation_id, created_at desc);
@@ -482,6 +501,11 @@ returns boolean language sql security definer set search_path = public as $$
                  where cm.conversation_id = cid and cm.user_id = uid);
 $$;
 
+create or replace function public.conversation_member_count(cid uuid)
+returns integer language sql security definer set search_path = public as $$
+  select count(*)::integer from public.conversation_members where conversation_id = cid;
+$$;
+
 create or replace function public.is_admin_user(uid uuid)
 returns boolean language sql security definer set search_path = public as $$
   select coalesce((select is_admin from public.profiles where id = uid), false);
@@ -515,6 +539,21 @@ begin
   end if;
   return false; -- 'private'
 end $$;
+
+-- Same visibility rule as the stories_select policy, as a reusable check.
+create or replace function public.can_view_story(s_id uuid)
+returns boolean language sql security definer set search_path = public as $$
+  select exists (
+    select 1 from public.stories s
+    where s.id = s_id
+      and (
+        s.author_id = auth.uid()
+        or (s.expires_at > now() and (
+             exists (select 1 from public.profiles pr where pr.id = s.author_id and pr.is_private = false)
+             or public.is_following(auth.uid(), s.author_id)))
+      )
+  );
+$$;
 
 -- ============================================================================
 -- AUTO-CREATE PROFILE ON SIGNUP
@@ -754,6 +793,19 @@ create trigger story_views_counter after insert on public.story_views
 --   select cron.schedule('rifav-time-capsule', '* * * * *',
 --                        $$ select public.publish_due_posts(); $$);
 -- ============================================================================
+-- Video view counter. Clients call this once per session when a video post
+-- starts playing. Never counts the author, and only counts posts the caller
+-- is allowed to see.
+create or replace function public.increment_post_view(p_post_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  update public.posts
+     set view_count = view_count + 1
+   where id = p_post_id
+     and author_id <> coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000'::uuid)
+     and public.can_view_post(p_post_id);
+end $$;
+
 create or replace function public.publish_due_posts()
 returns integer language plpgsql security definer set search_path = public as $$
 declare n integer;
@@ -800,6 +852,8 @@ alter table public.polls                enable row level security;
 alter table public.poll_votes           enable row level security;
 alter table public.stories              enable row level security;
 alter table public.story_views          enable row level security;
+alter table public.story_likes          enable row level security;
+alter table public.story_comments       enable row level security;
 alter table public.daily_prompts        enable row level security;
 alter table public.prompt_answers       enable row level security;
 alter table public.groups               enable row level security;
@@ -946,6 +1000,31 @@ create policy story_views_select on public.story_views for select
     select 1 from public.stories s where s.id = story_id and s.author_id = auth.uid()));
 create policy story_views_insert on public.story_views for insert with check (viewer_id = auth.uid());
 
+create policy story_likes_select on public.story_likes for select
+  using (
+    user_id = auth.uid()
+    or public.can_view_story(story_id)
+    or exists (select 1 from public.stories s where s.id = story_id and s.author_id = auth.uid())
+  );
+create policy story_likes_insert on public.story_likes for insert
+  with check (user_id = auth.uid() and public.can_view_story(story_id));
+create policy story_likes_delete on public.story_likes for delete
+  using (user_id = auth.uid());
+
+create policy story_comments_select on public.story_comments for select
+  using (
+    user_id = auth.uid()
+    or public.can_view_story(story_id)
+    or exists (select 1 from public.stories s where s.id = story_id and s.author_id = auth.uid())
+  );
+create policy story_comments_insert on public.story_comments for insert
+  with check (user_id = auth.uid() and public.can_view_story(story_id));
+create policy story_comments_delete on public.story_comments for delete
+  using (
+    user_id = auth.uid()
+    or exists (select 1 from public.stories s where s.id = story_id and s.author_id = auth.uid())
+  );
+
 -- ---- daily prompt -----------------------------------------------------------------
 create policy daily_prompts_select on public.daily_prompts for select using (true);
 create policy daily_prompts_admin on public.daily_prompts for all
@@ -971,7 +1050,11 @@ create policy group_members_select on public.group_members for select using (
   or exists (select 1 from public.groups g where g.id = group_id and g.privacy = 'public')
 );
 create policy group_members_insert on public.group_members for insert
-  with check (user_id = auth.uid() or public.group_role(group_id, auth.uid()) in ('owner', 'admin'));
+  with check (
+    user_id = auth.uid()
+    or public.group_role(group_id, auth.uid()) in ('owner', 'admin')
+    or public.is_group_member(group_id, auth.uid())  -- any member may invite others
+  );
 create policy group_members_update on public.group_members for update
   using (user_id = auth.uid() or public.group_role(group_id, auth.uid()) in ('owner', 'admin', 'moderator'))
   with check (user_id = auth.uid() or public.group_role(group_id, auth.uid()) in ('owner', 'admin', 'moderator'));
@@ -994,12 +1077,21 @@ create policy group_invites_write on public.group_invites for all
 
 -- ---- messaging -------------------------------------------------------------------------
 create policy conversations_select on public.conversations for select
-  using (public.is_conversation_member(id, auth.uid()));
+  using (created_by = auth.uid() or public.is_conversation_member(id, auth.uid()));
 create policy conversations_insert on public.conversations for insert
   with check (created_by = auth.uid());
 create policy conversations_update on public.conversations for update
   using (public.is_conversation_member(id, auth.uid()))
   with check (public.is_conversation_member(id, auth.uid()));
+-- A conversation row may be removed by its creator, or once no members
+-- remain (orphan cleanup after the last member leaves). The count uses a
+-- security-definer helper because RLS hides other members' rows from a
+-- user who has just left.
+create policy conversations_delete on public.conversations for delete
+  using (
+    created_by = auth.uid()
+    or public.conversation_member_count(id) = 0
+  );
 
 create policy conversation_members_select on public.conversation_members for select
   using (public.is_conversation_member(conversation_id, auth.uid()));

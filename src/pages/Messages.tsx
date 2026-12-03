@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CheckCheck, ImagePlus, PenSquare, Send, Trash2 } from 'lucide-react'
+import { ArrowLeft, Check, CheckCheck, ImagePlus, MoreHorizontal, PenSquare, Send, Trash2, Users, X } from 'lucide-react'
 import { compressImage, supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { ConversationWithPeers, Message, Profile } from '../types/database'
@@ -22,6 +22,11 @@ export default function Messages() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [showNew, setShowNew] = useState(false)
+  const [newMode, setNewMode] = useState<'direct' | 'group'>('direct')
+  const [selectedPeople, setSelectedPeople] = useState<Profile[]>([])
+  const [groupTitle, setGroupTitle] = useState('')
+  const [creatingGroup, setCreatingGroup] = useState(false)
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const [peopleQuery, setPeopleQuery] = useState('')
   const [draft, setDraft] = useState('')
   const [replyTo, setReplyTo] = useState<Message | null>(null)
@@ -140,17 +145,62 @@ export default function Messages() {
     if (existing) { setShowNew(false); navigate(`/messages/${existing.id}`); return }
     const { data: followsBack } = await supabase.from('follows')
       .select('follower_id').eq('follower_id', person.id).eq('following_id', user.id).maybeSingle()
-    const { data: conv, error } = await supabase.from('conversations')
-      .insert({ kind: 'direct', created_by: user.id, is_request: !followsBack })
-      .select('*').single()
-    if (error || !conv) return
+    const convId = crypto.randomUUID()
+    const { error } = await supabase.from('conversations')
+      .insert({ id: convId, kind: 'direct', created_by: user.id, is_request: !followsBack })
+    if (error) return
     await supabase.from('conversation_members').insert([
-      { conversation_id: conv.id, user_id: user.id },
-      { conversation_id: conv.id, user_id: person.id },
+      { conversation_id: convId, user_id: user.id },
+      { conversation_id: convId, user_id: person.id },
     ])
     await queryClient.invalidateQueries({ queryKey: ['conversations'] })
     setShowNew(false)
-    navigate(`/messages/${conv.id}`)
+    navigate(`/messages/${convId}`)
+  }
+
+  function togglePerson(person: Profile) {
+    setSelectedPeople((prev) =>
+      prev.some((p) => p.id === person.id) ? prev.filter((p) => p.id !== person.id) : [...prev, person],
+    )
+  }
+
+  async function createGroupChat() {
+    if (!user || selectedPeople.length < 2 || creatingGroup) return
+    setCreatingGroup(true)
+    const convId = crypto.randomUUID()
+    const title = groupTitle.trim()
+      || selectedPeople.map((p) => p.display_name.split(' ')[0]).join(', ')
+    const { error } = await supabase.from('conversations')
+      .insert({ id: convId, kind: 'group', title, created_by: user.id, is_request: false })
+    if (error) { setCreatingGroup(false); return }
+    const { error: memberError } = await supabase.from('conversation_members').insert([
+      { conversation_id: convId, user_id: user.id },
+      ...selectedPeople.map((p) => ({ conversation_id: convId, user_id: p.id })),
+    ])
+    setCreatingGroup(false)
+    if (memberError) return
+    await queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    setShowNew(false)
+    setSelectedPeople([])
+    setGroupTitle('')
+    setPeopleQuery('')
+    navigate(`/messages/${convId}`)
+  }
+
+  async function deleteConversation(conv: ConversationWithPeers) {
+    if (!user) return
+    setOpenMenuId(null)
+    const wasLastMember = conv.members.length <= 1
+    const { error } = await supabase.from('conversation_members').delete()
+      .eq('conversation_id', conv.id).eq('user_id', user.id)
+    if (error) return
+    // Remove the conversation row itself when nobody is left in it, or when
+    // I created this 1:1 chat — the conversations_delete policy allows both.
+    if (wasLastMember || (conv.kind === 'direct' && conv.created_by === user.id)) {
+      await supabase.from('conversations').delete().eq('id', conv.id)
+    }
+    if (conversationId === conv.id) navigate('/messages')
+    void queryClient.invalidateQueries({ queryKey: ['conversations'] })
   }
 
   async function broadcastTyping() {
@@ -217,18 +267,69 @@ export default function Messages() {
         </div>
         {showNew && (
           <div className="mb-3 space-y-2 px-1">
-            <input className="input" placeholder="Search people to message…" value={peopleQuery}
-              onChange={(e) => setPeopleQuery(e.target.value)} aria-label="Search people" />
-            {people?.map((person) => (
-              <button key={person.id} type="button" className="flex w-full items-center gap-2 rounded-2xl p-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                onClick={() => void startChat(person)}>
-                <Avatar profile={person} size="sm" />
-                <span className="min-w-0">
-                  <span className="block truncate text-sm font-semibold">{person.display_name}</span>
-                  <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
-                </span>
+            <div className="flex gap-2" role="tablist" aria-label="New conversation type">
+              <button
+                type="button" role="tab" aria-selected={newMode === 'direct'}
+                className={`rounded-full px-3 py-1.5 text-xs font-medium ${newMode === 'direct' ? 'bg-brand-gradient text-white' : 'bg-zinc-100 dark:bg-zinc-800'}`}
+                onClick={() => setNewMode('direct')}
+              >
+                Direct message
               </button>
-            ))}
+              <button
+                type="button" role="tab" aria-selected={newMode === 'group'}
+                className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium ${newMode === 'group' ? 'bg-brand-gradient text-white' : 'bg-zinc-100 dark:bg-zinc-800'}`}
+                onClick={() => setNewMode('group')}
+              >
+                <Users className="h-3.5 w-3.5" /> New group chat
+              </button>
+            </div>
+            <input className="input" placeholder={newMode === 'group' ? 'Search people to add…' : 'Search people to message…'} value={peopleQuery}
+              onChange={(e) => setPeopleQuery(e.target.value)} aria-label="Search people" />
+            {newMode === 'group' && selectedPeople.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {selectedPeople.map((p) => (
+                  <button key={p.id} type="button" title="Tap to remove"
+                    className="flex items-center gap-1 rounded-full bg-brand-gradient-soft px-2.5 py-1 text-xs font-medium"
+                    onClick={() => togglePerson(p)}>
+                    {p.display_name.split(' ')[0]} <X className="h-3 w-3" />
+                  </button>
+                ))}
+              </div>
+            )}
+            {people?.map((person) => {
+              const picked = selectedPeople.some((p) => p.id === person.id)
+              return (
+                <button key={person.id} type="button" className="flex w-full items-center gap-2 rounded-2xl p-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  onClick={() => (newMode === 'group' ? togglePerson(person) : void startChat(person))}>
+                  <Avatar profile={person} size="sm" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">{person.display_name}</span>
+                    <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
+                  </span>
+                  {newMode === 'group' && (
+                    <span className={`flex h-5 w-5 items-center justify-center rounded-full border ${picked ? 'border-transparent bg-brand-gradient text-white' : 'border-zinc-300 dark:border-zinc-600'}`}>
+                      {picked && <Check className="h-3.5 w-3.5" />}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+            {newMode === 'group' && (
+              <div className="space-y-2 pt-1">
+                <input className="input" placeholder="Group name (optional)" value={groupTitle} maxLength={60}
+                  onChange={(e) => setGroupTitle(e.target.value)} aria-label="Group chat name" />
+                <button
+                  type="button"
+                  className="btn-brand w-full !py-2 text-sm"
+                  disabled={selectedPeople.length < 2 || creatingGroup}
+                  onClick={() => void createGroupChat()}
+                >
+                  {creatingGroup ? 'Creating…' : selectedPeople.length < 2
+                    ? `Pick at least 2 people (${selectedPeople.length}/2)`
+                    : `Create group chat (${selectedPeople.length} people)`}
+                </button>
+              </div>
+            )}
           </div>
         )}
         {conversations?.length === 0 && (
@@ -238,9 +339,9 @@ export default function Messages() {
           {conversations?.map((conv) => {
             const peer = peerOf(conv, user.id)
             return (
-              <li key={conv.id}>
+              <li key={conv.id} className="relative flex items-center">
                 <Link to={`/messages/${conv.id}`}
-                  className={`flex items-center gap-3 rounded-2xl p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-800 ${conv.id === conversationId ? 'bg-brand-gradient-soft' : ''}`}>
+                  className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-800 ${conv.id === conversationId ? 'bg-brand-gradient-soft' : ''}`}>
                   <Avatar profile={conv.kind === 'group' ? null : peer} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center justify-between">
@@ -257,6 +358,34 @@ export default function Messages() {
                     </span>
                   </span>
                 </Link>
+                <button
+                  type="button"
+                  className="btn-ghost shrink-0 !p-1.5"
+                  aria-label={`Options for ${titleOf(conv, user.id)}`}
+                  aria-haspopup="menu"
+                  aria-expanded={openMenuId === conv.id}
+                  onClick={() => setOpenMenuId(openMenuId === conv.id ? null : conv.id)}
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+                {openMenuId === conv.id && (
+                  <>
+                    <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
+                      onClick={() => setOpenMenuId(null)} />
+                    <div role="menu" className="glass absolute right-1 top-11 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+                      <button
+                        type="button" role="menuitem"
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        onClick={() => void deleteConversation(conv)}
+                      >
+                        <Trash2 className="h-4 w-4" /> Delete conversation
+                      </button>
+                      <p className="px-3 pb-1.5 pt-0.5 text-[11px] leading-snug text-zinc-500">
+                        Removes this chat from your list.
+                      </p>
+                    </div>
+                  </>
+                )}
               </li>
             )
           })}

@@ -133,6 +133,11 @@ export default function Settings() {
             onChange={(e) => void patchProfile({ is_private: e.target.checked }, 'Privacy updated.')} />
         </label>
         <label className="flex items-center justify-between gap-3 text-sm">
+          <span><strong>Hide follower counts (Only me)</strong><br /><span className="text-zinc-500">Only you can see how many followers you have and how many people you follow. Other people visiting your profile won't see these counts.</span></span>
+          <input type="checkbox" className="h-5 w-5 accent-pink-500" checked={profile.hide_follow_counts}
+            onChange={(e) => void patchProfile({ hide_follow_counts: e.target.checked }, 'Follower count privacy updated.')} />
+        </label>
+        <label className="flex items-center justify-between gap-3 text-sm">
           <span><strong>Focus Mode</strong><br /><span className="text-zinc-500">Hide like and follower counts for a calmer Rifav.</span></span>
           <input type="checkbox" className="h-5 w-5 accent-pink-500" checked={profile.focus_mode}
             onChange={(e) => void patchProfile({ focus_mode: e.target.checked }, 'Focus Mode updated.')} />

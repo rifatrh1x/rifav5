@@ -147,11 +147,13 @@ export async function downloadProfileCard(profile: Profile): Promise<void> {
   ctx.fillStyle = '#f4f4f5'
   roundRect(ctx, padX, statsY - 52, cardW - 128, 84, 24)
   ctx.fill()
-  const stats: [string, number][] = [
-    ['Posts', profile.posts_count],
-    ['Followers', profile.followers_count],
-    ['Following', profile.following_count],
-  ]
+  const stats: [string, number][] = profile.hide_follow_counts
+    ? [['Posts', profile.posts_count]]
+    : [
+        ['Posts', profile.posts_count],
+        ['Followers', profile.followers_count],
+        ['Following', profile.following_count],
+      ]
   const colW = (cardW - 128) / stats.length
   stats.forEach(([label, value], i) => {
     const cx = padX + colW * i + colW / 2

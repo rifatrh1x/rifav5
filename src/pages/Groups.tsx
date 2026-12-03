@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Check, MessageCircle, Plus, Shield, UserMinus, Users, X } from 'lucide-react'
+import { Ban, Check, MessageCircle, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { POST_SELECT, type Group, type GroupRole, type PostWithAuthor, type Profile } from '../types/database'
@@ -36,6 +36,9 @@ export default function Groups() {
   const [privacy, setPrivacy] = useState<'public' | 'private'>('public')
   const [confessions, setConfessions] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [inviteQuery, setInviteQuery] = useState('')
+  const [inviteFeedback, setInviteFeedback] = useState<string | null>(null)
+  const [invitingId, setInvitingId] = useState<string | null>(null)
 
   const { data: groups, isLoading } = useQuery({
     queryKey: ['groups'],
@@ -77,6 +80,34 @@ export default function Groups() {
       return ((data ?? []) as unknown as MemberRow[])
     },
   })
+
+  const { data: inviteCandidates } = useQuery({
+    queryKey: ['group-invite-search', selected?.id, inviteQuery],
+    enabled: !!selected && inviteQuery.trim().length >= 2,
+    queryFn: async () => {
+      const q = inviteQuery.trim()
+      const { data } = await supabase.from('profiles').select('*')
+        .or(`display_name.ilike.%${q}%,username.ilike.%${q}%`)
+        .neq('id', user!.id).limit(8)
+      return (data ?? []) as unknown as Profile[]
+    },
+  })
+
+  const memberIds = new Set((members ?? []).map((m) => m.user_id))
+  const invitable = (inviteCandidates ?? []).filter((p) => !memberIds.has(p.id))
+
+  async function inviteToGroup(person: Profile) {
+    if (!selected || invitingId) return
+    setInvitingId(person.id)
+    setInviteFeedback(null)
+    const { error: err } = await supabase.from('group_members').insert({
+      group_id: selected.id, user_id: person.id, role: 'member', status: 'member',
+    })
+    setInvitingId(null)
+    if (err) { setInviteFeedback(`Could not invite ${person.display_name}: ${err.message}`); return }
+    setInviteFeedback(`${person.display_name} was added to ${selected.name} ✓`)
+    invalidateGroup()
+  }
 
   const myRole = selected ? myMemberships?.get(selected.id) : undefined
   const canPost = myRole?.status === 'member'
@@ -224,16 +255,17 @@ export default function Groups() {
     const { data: existing } = await supabase.from('conversations').select('id')
       .eq('group_id', group.id).eq('kind', 'group').maybeSingle()
     if (existing) { window.location.href = `/messages/${existing.id}`; return }
-    const { data: conv } = await supabase.from('conversations').insert({
-      kind: 'group', title: group.name, group_id: group.id, created_by: user.id,
-    }).select('id').single()
-    if (!conv) return
+    const convId = crypto.randomUUID()
+    const { error: convError } = await supabase.from('conversations').insert({
+      id: convId, kind: 'group', title: group.name, group_id: group.id, created_by: user.id,
+    })
+    if (convError) return
     const { data: memberRows } = await supabase.from('group_members')
       .select('user_id').eq('group_id', group.id).eq('status', 'member')
     await supabase.from('conversation_members').insert(
-      ((memberRows ?? []) as { user_id: string }[]).map((m) => ({ conversation_id: conv.id, user_id: m.user_id })),
+      ((memberRows ?? []) as { user_id: string }[]).map((m) => ({ conversation_id: convId, user_id: m.user_id })),
     )
-    window.location.href = `/messages/${conv.id}`
+    window.location.href = `/messages/${convId}`
   }
 
   return (
@@ -357,6 +389,42 @@ export default function Groups() {
               )}
             </div>
           </section>
+          {canPost && (
+            <section className="card space-y-3 p-4" aria-label="Invite people to this group">
+              <h3 className="flex items-center gap-2 font-semibold">
+                <UserPlus className="h-5 w-5 text-brand-violet" /> Invite people
+              </h3>
+              <input
+                className="input"
+                placeholder="Search by name or @username to invite…"
+                value={inviteQuery}
+                onChange={(e) => { setInviteQuery(e.target.value); setInviteFeedback(null) }}
+                aria-label="Search people to invite"
+              />
+              {inviteQuery.trim().length >= 2 && invitable.length === 0 && (
+                <p className="text-sm text-zinc-500">No one new found — they may already be members.</p>
+              )}
+              <div className="space-y-2">
+                {invitable.map((person) => (
+                  <div key={person.id} className="flex items-center gap-3">
+                    <Avatar profile={person} size="sm" />
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                      {person.display_name} <span className="text-zinc-500">@{person.username}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-brand !px-3.5 !py-1.5 text-xs"
+                      disabled={invitingId === person.id}
+                      onClick={() => void inviteToGroup(person)}
+                    >
+                      <UserPlus className="h-3.5 w-3.5" /> {invitingId === person.id ? 'Inviting…' : 'Invite'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {inviteFeedback && <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">{inviteFeedback}</p>}
+            </section>
+          )}
           {canModerate && (
             <section className="card space-y-5 p-4" aria-label="Group admin tools">
               <h3 className="flex items-center gap-2 font-semibold">
