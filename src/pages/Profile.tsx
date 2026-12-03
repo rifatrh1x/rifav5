@@ -5,6 +5,7 @@ import { Bell, CalendarDays, Check, Download, Link2, MapPin, Pencil, Settings as
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
+import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type Badge, type PostWithAuthor, type Profile as ProfileType } from '../types/database'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
@@ -13,6 +14,7 @@ import PostCard, { PostCardSkeleton } from '../components/PostCard'
 export default function ProfilePage() {
   const { username } = useParams<{ username: string }>()
   const { user, refreshProfile } = useAuth()
+  const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -176,7 +178,11 @@ export default function ProfilePage() {
                   <Pencil className="h-3.5 w-3.5" /> Edit profile
                 </button>
               ) : (
-                <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => followMutation.mutate()}>
+                <button
+                  type="button"
+                  className="btn-brand !px-4 !py-2 text-sm"
+                  onClick={() => { if (!requireAuth()) return; followMutation.mutate() }}
+                >
                   {relation?.following ? 'Following' : relation?.requested ? 'Requested' : 'Follow'}
                 </button>
               )}

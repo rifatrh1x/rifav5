@@ -555,6 +555,36 @@ returns boolean language sql security definer set search_path = public as $$
   );
 $$;
 
+-- Guest-mode visibility: what a logged-out visitor (role "anon") may see of
+-- a post. Strictly public content only — not scheduled for the future; group
+-- posts only when the group is public; otherwise only visibility = 'public'
+-- posts whose author runs a public account.
+create or replace function public.can_view_post_anon(p_id uuid)
+returns boolean language plpgsql security definer set search_path = public stable as $$
+declare
+  p public.posts%rowtype;
+begin
+  select * into p from public.posts where id = p_id;
+  if not found then return false; end if;
+  if p.scheduled_for is not null and p.scheduled_for > now() then return false; end if;
+  if p.group_id is not null then
+    return exists (select 1 from public.groups g where g.id = p.group_id and g.privacy = 'public');
+  end if;
+  if p.visibility <> 'public' then return false; end if;
+  return exists (select 1 from public.profiles pr where pr.id = p.author_id and pr.is_private = false);
+end $$;
+
+-- Guest-mode visibility for a Vibe: a live story from a public account.
+create or replace function public.can_view_story_anon(s_id uuid)
+returns boolean language sql security definer set search_path = public stable as $$
+  select exists (
+    select 1 from public.stories s
+    where s.id = s_id
+      and s.expires_at > now()
+      and exists (select 1 from public.profiles pr where pr.id = s.author_id and pr.is_private = false)
+  );
+$$;
+
 -- ============================================================================
 -- AUTO-CREATE PROFILE ON SIGNUP
 -- ============================================================================
@@ -925,28 +955,36 @@ create policy badges_select on public.badges for select using (true);
 create policy user_badges_select on public.user_badges for select using (true);
 
 -- ---- posts & media -----------------------------------------------------------
-create policy posts_select on public.posts for select
+-- The main SELECT policies are scoped to "authenticated"; logged-out guests
+-- (role "anon") get only the strict public-content policies next to them.
+create policy posts_select on public.posts for select to authenticated
   using (author_id = auth.uid() or public.can_view_post(id));
+create policy posts_select_anon on public.posts for select to anon
+  using (public.can_view_post_anon(id));
 create policy posts_insert on public.posts for insert with check (author_id = auth.uid());
 create policy posts_update on public.posts for update using (author_id = auth.uid()) with check (author_id = auth.uid());
 create policy posts_delete on public.posts for delete using (author_id = auth.uid() or public.is_admin_user(auth.uid()));
 
-create policy post_media_select on public.post_media for select
+create policy post_media_select on public.post_media for select to authenticated
   using (
     exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid())
     or public.can_view_post(post_id)
   );
+create policy post_media_select_anon on public.post_media for select to anon
+  using (public.can_view_post_anon(post_id));
 create policy post_media_write on public.post_media for all
   using (exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid()))
   with check (exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid()));
 
 -- ---- comments, likes, reactions ----------------------------------------------
-create policy comments_select on public.comments for select
+create policy comments_select on public.comments for select to authenticated
   using (
     author_id = auth.uid()
     or exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid())
     or public.can_view_post(post_id)
   );
+create policy comments_select_anon on public.comments for select to anon
+  using (public.can_view_post_anon(post_id));
 create policy comments_insert on public.comments for insert
   with check (author_id = auth.uid() and public.can_view_post(post_id));
 create policy comments_update on public.comments for update using (author_id = auth.uid()) with check (author_id = auth.uid());
@@ -968,11 +1006,13 @@ create policy bookmarks_all on public.bookmarks for all
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 -- ---- polls ---------------------------------------------------------------------
-create policy polls_select on public.polls for select
+create policy polls_select on public.polls for select to authenticated
   using (
     exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid())
     or public.can_view_post(post_id)
   );
+create policy polls_select_anon on public.polls for select to anon
+  using (public.can_view_post_anon(post_id));
 create policy polls_insert on public.polls for insert
   with check (exists (select 1 from public.posts p where p.id = post_id and p.author_id = auth.uid()));
 create policy polls_delete on public.polls for delete
@@ -986,11 +1026,15 @@ create policy poll_votes_update on public.poll_votes for update using (user_id =
 create policy poll_votes_delete on public.poll_votes for delete using (user_id = auth.uid());
 
 -- ---- stories (Vibes) ------------------------------------------------------------
-create policy stories_select on public.stories for select using (
+create policy stories_select on public.stories for select to authenticated using (
   author_id = auth.uid()
   or (expires_at > now() and (
        exists (select 1 from public.profiles pr where pr.id = author_id and pr.is_private = false)
        or public.is_following(auth.uid(), author_id)))
+);
+create policy stories_select_anon on public.stories for select to anon using (
+  expires_at > now()
+  and exists (select 1 from public.profiles pr where pr.id = author_id and pr.is_private = false)
 );
 create policy stories_write on public.stories for insert with check (author_id = auth.uid());
 create policy stories_delete on public.stories for delete using (author_id = auth.uid());
@@ -1000,23 +1044,27 @@ create policy story_views_select on public.story_views for select
     select 1 from public.stories s where s.id = story_id and s.author_id = auth.uid()));
 create policy story_views_insert on public.story_views for insert with check (viewer_id = auth.uid());
 
-create policy story_likes_select on public.story_likes for select
+create policy story_likes_select on public.story_likes for select to authenticated
   using (
     user_id = auth.uid()
     or public.can_view_story(story_id)
     or exists (select 1 from public.stories s where s.id = story_id and s.author_id = auth.uid())
   );
+create policy story_likes_select_anon on public.story_likes for select to anon
+  using (public.can_view_story_anon(story_id));
 create policy story_likes_insert on public.story_likes for insert
   with check (user_id = auth.uid() and public.can_view_story(story_id));
 create policy story_likes_delete on public.story_likes for delete
   using (user_id = auth.uid());
 
-create policy story_comments_select on public.story_comments for select
+create policy story_comments_select on public.story_comments for select to authenticated
   using (
     user_id = auth.uid()
     or public.can_view_story(story_id)
     or exists (select 1 from public.stories s where s.id = story_id and s.author_id = auth.uid())
   );
+create policy story_comments_select_anon on public.story_comments for select to anon
+  using (public.can_view_story_anon(story_id));
 create policy story_comments_insert on public.story_comments for insert
   with check (user_id = auth.uid() and public.can_view_story(story_id));
 create policy story_comments_delete on public.story_comments for delete

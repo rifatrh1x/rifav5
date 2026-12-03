@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { useGuestGate } from '../context/GuestGate'
 import { REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
 import Avatar from './Avatar'
 import VerifiedBadge from './VerifiedBadge'
@@ -66,6 +67,7 @@ function buildThreads(rows: CommentWithAuthor[]): CommentWithAuthor[] {
 
 export default function PostCard({ post }: { post: PostWithAuthor }) {
   const { user, profile } = useAuth()
+  const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const [showComments, setShowComments] = useState(false)
   const [commentText, setCommentText] = useState('')
@@ -210,8 +212,10 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const isAuthor = !!user && user.id === post.author_id
   const hasVideo = (post.media ?? []).some((m) => m.media_type === 'video')
 
-  /** Count a video view once per session per post (the RPC skips the author). */
+  /** Count a video view once per session per post (the RPC skips the author).
+   *  Guests don't call it — view counting is account activity. */
   function recordVideoView() {
+    if (!user) return
     if (countedViewPosts.has(post.id)) return
     countedViewPosts.add(post.id)
     void supabase.rpc('increment_post_view', { p_post_id: post.id }).then(({ error }) => {
@@ -223,6 +227,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const pollTotal = voteCounts?.reduce((a, b) => a + b, 0) ?? post.poll?.total_votes ?? 0
 
   async function react(emoji: string) {
+    if (!requireAuth()) return
     if (!user) return
     setShowReactions(false)
     if (myReaction === emoji) await supabase.from('reactions').delete().eq('post_id', post.id).eq('user_id', user.id)
@@ -231,6 +236,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   }
 
   async function vote(index: number) {
+    if (!requireAuth()) return
     if (!user || !post.poll) return
     if (myVote === null || myVote === undefined) {
       await supabase.from('poll_votes').insert({ poll_id: post.poll.id, user_id: user.id, option_index: index })
@@ -261,6 +267,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   }
 
   async function repost() {
+    if (!requireAuth()) return
     if (!user) return
     await supabase.from('posts').insert({
       author_id: user.id,
@@ -286,7 +293,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           <button
             type="button"
             className="mt-0.5 text-xs font-medium text-zinc-500 hover:text-brand-pink"
-            onClick={() => { setReplyTo(c.id); setCommentText('') }}
+            onClick={() => { if (!requireAuth()) return; setReplyTo(c.id); setCommentText('') }}
           >
             Reply
           </button>
@@ -354,7 +361,11 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
                         Cancel
                       </button>
                     </div>
-                    {deleteMutation.isError && <p role="alert" className="mt-1 text-xs text-red-500">Could not delete — please try again.</p>}
+                    {deleteMutation.isError && (
+                      <p role="alert" className="mt-1 text-xs text-red-500">
+                        Could not delete — {deleteMutation.error?.message ?? 'please try again.'}
+                      </p>
+                    )}
                   </div>
                 ) : isAuthor ? (
                   <>
@@ -378,7 +389,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
                     <button
                       type="button" role="menuitem"
                       className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                      onClick={() => { setShowMenu(false); bookmarkMutation.mutate() }}
+                      onClick={() => { setShowMenu(false); if (!requireAuth()) return; bookmarkMutation.mutate() }}
                     >
                       <Bookmark className="h-4 w-4" /> {bookmarked ? 'Remove bookmark' : 'Bookmark post'}
                     </button>
@@ -475,7 +486,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           aria-label={myLike ? 'Unlike this post' : 'Like this post'}
           aria-pressed={!!myLike}
           className={`btn-ghost !px-3 ${myLike ? 'text-brand-pink' : ''}`}
-          onClick={() => { setLikeBurst(true); likeMutation.mutate(); setTimeout(() => setLikeBurst(false), 500) }}
+          onClick={() => { if (!requireAuth()) return; setLikeBurst(true); likeMutation.mutate(); setTimeout(() => setLikeBurst(false), 500) }}
         >
           <Heart className={`h-5 w-5 ${myLike ? 'fill-brand-pink' : ''} ${likeBurst ? 'animate-heart-pop' : ''}`} />
           {!focusMode && <span className="text-sm">{post.like_count}</span>}
@@ -520,7 +531,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           className={`btn-ghost !px-3 ${bookmarked ? 'text-brand-orange' : ''}`}
           aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this post'}
           aria-pressed={!!bookmarked}
-          onClick={() => bookmarkMutation.mutate()}
+          onClick={() => { if (!requireAuth()) return; bookmarkMutation.mutate() }}
         >
           <Bookmark className={`h-5 w-5 ${bookmarked ? 'fill-brand-orange' : ''}`} />
         </button>
@@ -533,7 +544,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           {comments?.map((c) => renderComment(c, 0))}
           <form
             className="mt-2 flex items-center gap-2"
-            onSubmit={(e) => { e.preventDefault(); commentMutation.mutate() }}
+            onSubmit={(e) => { e.preventDefault(); if (!requireAuth()) return; commentMutation.mutate() }}
           >
             <Avatar profile={profile} size="sm" />
             <label className="sr-only" htmlFor={`comment-${post.id}`}>{replyTo ? 'Write a reply' : 'Write a comment'}</label>

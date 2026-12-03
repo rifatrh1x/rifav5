@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Bell, Bookmark, Compass, Home, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, Users,
+  Bell, Bookmark, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, Users,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -36,7 +36,7 @@ const NAV = [
 ]
 
 export default function Layout({ children }: { children: ReactNode }) {
-  const { profile, signOut } = useAuth()
+  const { user, profile, signOut } = useAuth()
   const nav = profile?.is_admin
     ? [...NAV, { to: '/admin', label: 'Moderation', icon: ShieldCheck }]
     : NAV
@@ -109,6 +109,15 @@ export default function Layout({ children }: { children: ReactNode }) {
             {theme === 'dark' ? <Moon className="h-5 w-5" /> : <Sun className="h-5 w-5" />}
             Theme: {theme}
           </button>
+          {!user && (
+            <div className="flex flex-col gap-2">
+              <p className="px-2 text-xs text-zinc-500">You are browsing as a guest.</p>
+              <Link to="/login" className="btn-brand justify-center">Log in</Link>
+              <Link to="/signup" className="btn-ghost justify-center border border-zinc-300 dark:border-zinc-700">
+                Sign up free
+              </Link>
+            </div>
+          )}
           {profile && (
             <div className="flex items-center gap-2 rounded-2xl p-2">
               <Link to={`/profile/${profile.username}`} className="flex min-w-0 flex-1 items-center gap-2">
@@ -154,7 +163,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             )}
           </NavLink>
         ))}
-        {profile && (
+        {profile ? (
           <Link
             to={`/profile/${profile.username}`}
             className="flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-medium text-zinc-500 dark:text-zinc-400"
@@ -162,6 +171,16 @@ export default function Layout({ children }: { children: ReactNode }) {
             <Avatar profile={profile} size="xs" />
             You
           </Link>
+        ) : (
+          !user && (
+            <Link
+              to="/login"
+              className="flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-medium text-zinc-500 dark:text-zinc-400"
+            >
+              <LogIn className="h-6 w-6" />
+              Log in
+            </Link>
+          )
         )}
       </nav>
     </div>

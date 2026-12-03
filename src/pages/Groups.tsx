@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, Check, MessageCircle, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type Group, type GroupRole, type PostWithAuthor, type Profile } from '../types/database'
 
 interface MemberRow {
@@ -27,6 +28,7 @@ function slugify(name: string): string {
 
 export default function Groups() {
   const { user } = useAuth()
+  const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<Group | null>(null)
   const [showCreate, setShowCreate] = useState(false)
@@ -83,7 +85,7 @@ export default function Groups() {
 
   const { data: inviteCandidates } = useQuery({
     queryKey: ['group-invite-search', selected?.id, inviteQuery],
-    enabled: !!selected && inviteQuery.trim().length >= 2,
+    enabled: !!user && !!selected && inviteQuery.trim().length >= 2,
     queryFn: async () => {
       const q = inviteQuery.trim()
       const { data } = await supabase.from('profiles').select('*')
@@ -218,6 +220,7 @@ export default function Groups() {
 
   async function createGroup(e: FormEvent) {
     e.preventDefault()
+    if (!requireAuth()) return
     if (!user) return
     setError(null)
     const slug = `${slugify(name)}-${Math.random().toString(36).slice(2, 6)}`
@@ -235,6 +238,7 @@ export default function Groups() {
   }
 
   async function joinLeave(group: Group) {
+    if (!requireAuth()) return
     if (!user) return
     const membership = myMemberships?.get(group.id)
     if (membership?.status === 'member') {
@@ -272,7 +276,11 @@ export default function Groups() {
     <div className="mx-auto w-full max-w-2xl space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="flex items-center gap-2 text-2xl font-extrabold"><Users className="h-6 w-6 text-brand-violet" /> Groups</h1>
-        <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => setShowCreate(!showCreate)}>
+        <button
+          type="button"
+          className="btn-brand !px-4 !py-2 text-sm"
+          onClick={() => { if (!requireAuth()) return; setShowCreate(!showCreate) }}
+        >
           <Plus className="h-4 w-4" /> Create group
         </button>
       </div>
@@ -551,7 +559,13 @@ export default function Groups() {
 
           {canPost
             ? <PostComposer groupId={selected.id} />
-            : <p className="card p-4 text-center text-sm text-zinc-500">Join this group to post and chat.</p>}
+            : user
+              ? <p className="card p-4 text-center text-sm text-zinc-500">Join this group to post and chat.</p>
+              : (
+                <button type="button" className="card w-full p-4 text-center text-sm text-zinc-500" onClick={() => requireAuth()}>
+                  Log in and join this group to post and chat.
+                </button>
+              )}
           {visibleGroupPosts.map((post) => <PostCard key={post.id} post={post} />)}
           {visibleGroupPosts.length === 0 && <p className="card p-6 text-center text-sm text-zinc-500">No group posts yet.</p>}
         </div>

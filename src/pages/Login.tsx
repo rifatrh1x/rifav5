@@ -1,9 +1,13 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 
 export default function Login() {
   const navigate = useNavigate()
+  const location = useLocation()
+  // Guests who were prompted to log in mid-browse come back to where they were.
+  const rawFrom = (location.state as { from?: string } | null)?.from
+  const from = rawFrom && rawFrom.startsWith('/') && rawFrom !== '/login' && rawFrom !== '/signup' ? rawFrom : '/'
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -17,14 +21,14 @@ export default function Login() {
     const { error: err } = await supabase.auth.signInWithPassword({ email, password })
     setBusy(false)
     if (err) setError(err.message)
-    else navigate('/')
+    else navigate(from, { replace: true })
   }
 
   async function google() {
     setError(null)
     const { error: err } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: window.location.origin },
+      options: { redirectTo: `${window.location.origin}${from}` },
     })
     if (err) setError(err.message)
   }
@@ -71,9 +75,12 @@ export default function Login() {
           </button>
           <p className="text-zinc-500">
             New here?{' '}
-            <Link to="/signup" className="font-semibold text-brand-violet hover:underline">Sign up free</Link>
+            <Link to="/signup" state={{ from }} className="font-semibold text-brand-violet hover:underline">Sign up free</Link>
           </p>
         </div>
+        <p className="mt-4 text-center text-sm">
+          <Link to="/" className="font-medium text-zinc-500 hover:underline">← Continue browsing as a guest</Link>
+        </p>
         <p className="mt-6 text-center text-xs text-zinc-400">
           <Link to="/privacy" className="hover:underline">Privacy Policy</Link>
           {' · '}

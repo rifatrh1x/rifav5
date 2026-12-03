@@ -14,8 +14,7 @@ export default function Discover() {
   const sentinelRef = useRef<HTMLDivElement>(null)
 
   const feed = useInfiniteQuery({
-    queryKey: ['discover', user?.id],
-    enabled: !!user,
+    queryKey: ['discover', user?.id ?? 'guest'],
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
       const { data, error } = await supabase

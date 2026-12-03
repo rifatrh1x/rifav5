@@ -1,6 +1,7 @@
 import { lazy, Suspense, type ReactNode } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
+import { GuestGateProvider } from './context/GuestGate'
 import Layout from './components/Layout'
 
 const Login = lazy(() => import('./pages/Login'))
@@ -29,42 +30,96 @@ function Splash() {
   )
 }
 
-function Protected({ children }: { children: ReactNode }) {
+/** Pages anyone may browse — guests included. Content-level write actions
+ *  are gated inside the pages/components themselves. */
+function PublicShell({ children }: { children: ReactNode }) {
+  const { loading } = useAuth()
+  if (loading) return <Splash />
+  return <Layout>{children}</Layout>
+}
+
+function LoginGatePanel() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const from = location.pathname + location.search
+  return (
+    <div className="card mx-auto max-w-md p-8 text-center">
+      <img src="/logo.png" alt="" className="mx-auto h-14 w-14 rounded-2xl" />
+      <h1 className="mt-3 text-xl font-extrabold">Log in to see this page</h1>
+      <p className="mt-1 text-sm text-zinc-500">
+        Messages, notifications, bookmarks and settings live inside your account.
+        Log in to open them — or keep browsing the public feed as a guest.
+      </p>
+      <div className="mt-5 space-y-2">
+        <button type="button" className="btn-brand w-full" onClick={() => navigate('/login', { state: { from } })}>
+          Log in
+        </button>
+        <button
+          type="button"
+          className="btn-ghost w-full border border-zinc-300 dark:border-zinc-700"
+          onClick={() => navigate('/signup', { state: { from } })}
+        >
+          Sign up free
+        </button>
+        <Link to="/" className="block pt-1 text-sm font-medium text-zinc-500 hover:underline">
+          Continue browsing
+        </Link>
+      </div>
+    </div>
+  )
+}
+
+/** Pages that inherently need an account. Guests see the login gate in
+ *  place of the content instead of being bounced to /login. */
+function AccountOnly({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
   if (loading) return <Splash />
-  if (!user) return <Navigate to="/login" replace />
+  if (!user) {
+    return (
+      <Layout>
+        <LoginGatePanel />
+      </Layout>
+    )
+  }
   return <Layout>{children}</Layout>
 }
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
+  const location = useLocation()
   if (loading) return <Splash />
-  if (user) return <Navigate to="/" replace />
+  if (user) {
+    const from = (location.state as { from?: string } | null)?.from
+    const target = from && from !== '/login' && from !== '/signup' ? from : '/'
+    return <Navigate to={target} replace />
+  }
   return <>{children}</>
 }
 
 export default function App() {
   return (
-    <Suspense fallback={<Splash />}>
-      <Routes>
-        <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
-        <Route path="/signup" element={<GuestOnly><Signup /></GuestOnly>} />
-        <Route path="/" element={<Protected><Feed /></Protected>} />
-        <Route path="/discover" element={<Protected><Discover /></Protected>} />
-        <Route path="/profile/:username" element={<Protected><ProfilePage /></Protected>} />
-        <Route path="/messages" element={<Protected><Messages /></Protected>} />
-        <Route path="/messages/:conversationId" element={<Protected><Messages /></Protected>} />
-        <Route path="/groups" element={<Protected><Groups /></Protected>} />
-        <Route path="/notifications" element={<Protected><Notifications /></Protected>} />
-        <Route path="/search" element={<Protected><Search /></Protected>} />
-        <Route path="/bookmarks" element={<Protected><Bookmarks /></Protected>} />
-        <Route path="/settings" element={<Protected><Settings /></Protected>} />
-        <Route path="/admin" element={<Protected><Admin /></Protected>} />
-        <Route path="/privacy" element={<PrivacyPolicy />} />
-        <Route path="/terms" element={<TermsOfService />} />
-        <Route path="/guidelines" element={<CommunityGuidelines />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </Suspense>
+    <GuestGateProvider>
+      <Suspense fallback={<Splash />}>
+        <Routes>
+          <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
+          <Route path="/signup" element={<GuestOnly><Signup /></GuestOnly>} />
+          <Route path="/" element={<PublicShell><Feed /></PublicShell>} />
+          <Route path="/discover" element={<PublicShell><Discover /></PublicShell>} />
+          <Route path="/profile/:username" element={<PublicShell><ProfilePage /></PublicShell>} />
+          <Route path="/messages" element={<AccountOnly><Messages /></AccountOnly>} />
+          <Route path="/messages/:conversationId" element={<AccountOnly><Messages /></AccountOnly>} />
+          <Route path="/groups" element={<PublicShell><Groups /></PublicShell>} />
+          <Route path="/notifications" element={<AccountOnly><Notifications /></AccountOnly>} />
+          <Route path="/search" element={<PublicShell><Search /></PublicShell>} />
+          <Route path="/bookmarks" element={<AccountOnly><Bookmarks /></AccountOnly>} />
+          <Route path="/settings" element={<AccountOnly><Settings /></AccountOnly>} />
+          <Route path="/admin" element={<AccountOnly><Admin /></AccountOnly>} />
+          <Route path="/privacy" element={<PrivacyPolicy />} />
+          <Route path="/terms" element={<TermsOfService />} />
+          <Route path="/guidelines" element={<CommunityGuidelines />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+    </GuestGateProvider>
   )
 }

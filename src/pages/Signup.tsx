@@ -1,11 +1,15 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 
 const INTERESTS = ['Music', 'Travel', 'Food', 'Sports', 'Tech', 'Art', 'Books', 'Gaming', 'Fashion', 'Nature', 'Movies', 'Fitness']
 
 export default function Signup() {
   const navigate = useNavigate()
+  const location = useLocation()
+  // Guests who were prompted to sign up mid-browse come back to where they were.
+  const rawFrom = (location.state as { from?: string } | null)?.from
+  const from = rawFrom && rawFrom.startsWith('/') && rawFrom !== '/login' && rawFrom !== '/signup' ? rawFrom : '/'
   const [step, setStep] = useState(1)
   const [displayName, setDisplayName] = useState('')
   const [username, setUsername] = useState('')
@@ -46,7 +50,7 @@ export default function Signup() {
         bio: interests.length ? `Into: ${interests.join(' · ')}` : '',
       }).eq('id', data.user.id)
       setBusy(false)
-      navigate('/')
+      navigate(from, { replace: true })
       return
     }
     setBusy(false)
@@ -57,7 +61,7 @@ export default function Signup() {
     setError(null)
     const { error: err } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: window.location.origin },
+      options: { redirectTo: `${window.location.origin}${from}` },
     })
     if (err) setError(err.message)
   }
@@ -92,9 +96,12 @@ export default function Signup() {
               ))}
             </div>
             <button type="button" className="btn-brand mt-5 w-full" onClick={() => setStep(2)}>Continue</button>
+            <p className="mt-3 text-center text-sm">
+              <Link to="/" className="font-medium text-zinc-500 hover:underline">← Continue browsing as a guest</Link>
+            </p>
             <p className="mt-4 text-center text-sm text-zinc-500">
               Already have an account?{' '}
-              <Link to="/login" className="font-semibold text-brand-violet hover:underline">Log in</Link>
+              <Link to="/login" state={{ from }} className="font-semibold text-brand-violet hover:underline">Log in</Link>
             </p>
           </div>
         )}

@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, CalendarClock, Globe2, ImagePlus, Lock, Mic, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { useGuestGate } from '../context/GuestGate'
 import type { PostVisibility } from '../types/database'
 import Avatar from './Avatar'
 import VoiceRecorder, { type RecordedVoice } from './VoiceRecorder'
@@ -16,6 +17,7 @@ const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[
 
 export default function PostComposer({ groupId, onPosted }: { groupId?: string; onPosted?: () => void }) {
   const { user, profile } = useAuth()
+  const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
   const [content, setContent] = useState('')
@@ -122,6 +124,26 @@ export default function PostComposer({ groupId, onPosted }: { groupId?: string; 
   })
 
   const canPost = (content.trim().length > 0 || files.length > 0 || !!voice) && !mutation.isPending
+
+  // Guests see a teaser instead of the editor — tapping it opens the
+  // "Log in to continue" prompt rather than a dead form.
+  if (!user) {
+    return (
+      <section className="card p-4" aria-label="Create a post">
+        <button
+          type="button"
+          className="flex w-full items-center gap-3 text-left"
+          onClick={() => requireAuth()}
+        >
+          <Avatar profile={null} />
+          <span className="flex-1 rounded-full bg-zinc-100 px-4 py-2.5 text-[15px] text-zinc-400 dark:bg-zinc-800">
+            Share your vibe…
+          </span>
+          <span className="btn-brand !px-5 !py-2 text-sm">Post</span>
+        </button>
+      </section>
+    )
+  }
 
   return (
     <section className="card p-4" aria-label="Create a post">

@@ -4,6 +4,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { Heart, MessageCircle, Plus, Send, Sparkles, Trash2, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type PostWithAuthor, type Profile, type StoryCommentWithAuthor, type StoryWithAuthor } from '../types/database'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
@@ -15,6 +16,7 @@ const MOODS = ['😊', '😌', '🤩', '😴', '🥰', '🤔', '😎', '🌧️'
 
 function VibesStrip() {
   const { user, profile } = useAuth()
+  const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
   const [viewing, setViewing] = useState<StoryWithAuthor | null>(null)
@@ -25,11 +27,11 @@ function VibesStrip() {
 
   const { data: vibeLikes } = useQuery({
     queryKey: ['story-likes', viewing?.id, user?.id],
-    enabled: !!viewing && !!user,
+    enabled: !!viewing,
     queryFn: async () => {
       const { data } = await supabase.from('story_likes').select('user_id').eq('story_id', viewing!.id)
       const rows = (data ?? []) as unknown as { user_id: string }[]
-      return { count: rows.length, mine: rows.some((r) => r.user_id === user!.id) }
+      return { count: rows.length, mine: !!user && rows.some((r) => r.user_id === user.id) }
     },
   })
 
@@ -49,6 +51,7 @@ function VibesStrip() {
   })
 
   async function toggleVibeLike() {
+    if (!requireAuth()) return
     if (!user || !viewing) return
     if (vibeLikes?.mine) {
       await supabase.from('story_likes').delete().eq('story_id', viewing.id).eq('user_id', user.id)
@@ -60,6 +63,7 @@ function VibesStrip() {
 
   async function addVibeComment(e: FormEvent) {
     e.preventDefault()
+    if (!requireAuth()) return
     if (!user || !viewing || !vibeCommentText.trim()) return
     const { error: err } = await supabase.from('story_comments').insert({
       story_id: viewing.id, user_id: user.id, content: vibeCommentText.trim(),
@@ -77,7 +81,6 @@ function VibesStrip() {
 
   const { data: stories } = useQuery({
     queryKey: ['stories'],
-    enabled: !!user,
     queryFn: async () => {
       const { data, error: err } = await supabase
         .from('stories')
@@ -91,6 +94,7 @@ function VibesStrip() {
   })
 
   async function addImageVibe(file: File) {
+    if (!requireAuth()) return
     if (!user) return
     try {
       const prepared = await compressImage(file)
@@ -107,6 +111,7 @@ function VibesStrip() {
 
   async function addTextVibe(e: FormEvent) {
     e.preventDefault()
+    if (!requireAuth()) return
     if (!user || !textVibe.trim()) return
     const { error: err } = await supabase.from('stories').insert({
       author_id: user.id, media_type: 'text', text_content: textVibe.trim(),
@@ -129,7 +134,7 @@ function VibesStrip() {
     <section aria-label="Vibes — 24 hour stories" className="card p-4">
       <div className="flex gap-3 overflow-x-auto pb-1">
         <div className="flex w-16 shrink-0 flex-col items-center gap-1">
-          <button type="button" className="relative" onClick={() => fileRef.current?.click()} aria-label="Add a photo Vibe">
+          <button type="button" className="relative" onClick={() => { if (requireAuth()) fileRef.current?.click() }} aria-label="Add a photo Vibe">
             <Avatar profile={profile} size="lg" ring />
             <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-brand-gradient text-white">
               <Plus className="h-3.5 w-3.5" />
@@ -296,6 +301,7 @@ function MoodSetter() {
 
 function DailyPromptCard() {
   const { user } = useAuth()
+  const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const [answer, setAnswer] = useState('')
   const { data: prompt } = useQuery({
@@ -330,7 +336,7 @@ function DailyPromptCard() {
     <section className="card bg-brand-gradient-soft p-4" aria-label="Daily prompt">
       <p className="flex items-center gap-2 font-semibold"><Sparkles className="h-5 w-5 text-brand-pink" /> Daily Prompt</p>
       <p className="mt-1 text-lg font-medium">{prompt.question}</p>
-      <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); mutation.mutate() }}>
+      <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (!requireAuth()) return; mutation.mutate() }}>
         <label className="sr-only" htmlFor="prompt-answer">Your answer</label>
         <input id="prompt-answer" className="input flex-1" placeholder="Share your answer…"
           value={answer} onChange={(e) => setAnswer(e.target.value)} maxLength={500} />
@@ -352,6 +358,7 @@ function DailyPromptCard() {
 
 function Suggestions() {
   const { user } = useAuth()
+  const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const { data: people } = useQuery({
     queryKey: ['suggestions', user?.id],
@@ -372,6 +379,7 @@ function Suggestions() {
     },
   })
   async function follow(person: Profile) {
+    if (!requireAuth()) return
     if (!user) return
     if (person.is_private) {
       // Clear any earlier request row first (e.g. a declined one) so the
@@ -412,17 +420,21 @@ export default function Feed() {
   const sentinelRef = useRef<HTMLDivElement>(null)
 
   const feed = useInfiniteQuery({
-    queryKey: ['feed', user?.id],
-    enabled: !!user,
+    queryKey: ['feed', user?.id ?? 'guest'],
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
-      const { data: following } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
-      const authorIds = [user!.id, ...(following ?? []).map((f) => f.following_id as string)]
-      const { data, error } = await supabase
-        .from('posts')
-        .select(POST_SELECT)
-        .in('author_id', authorIds)
-        .is('group_id', null)
+      // Logged in: posts from you and the people you follow.
+      // Guests: the public stream (RLS additionally restricts guests to
+      // public posts from public accounts).
+      let query = supabase.from('posts').select(POST_SELECT).is('group_id', null)
+      if (user) {
+        const { data: following } = await supabase.from('follows').select('following_id').eq('follower_id', user.id)
+        const authorIds = [user.id, ...(following ?? []).map((f) => f.following_id as string)]
+        query = query.in('author_id', authorIds)
+      } else {
+        query = query.eq('visibility', 'public')
+      }
+      const { data, error } = await query
         .order('published_at', { ascending: false })
         .range(pageParam * PAGE_SIZE, pageParam * PAGE_SIZE + PAGE_SIZE - 1)
       if (error) throw error
@@ -466,7 +478,11 @@ export default function Feed() {
         {feed.isSuccess && posts.length === 0 && (
           <div className="card p-8 text-center">
             <p className="text-lg font-semibold">Your feed is quiet… for now 🌱</p>
-            <p className="mt-1 text-sm text-zinc-500">Follow people or share your first post to get things moving.</p>
+            <p className="mt-1 text-sm text-zinc-500">
+              {user
+                ? 'Follow people or share your first post to get things moving.'
+                : 'No public posts yet — log in and be the first to share something.'}
+            </p>
             <Link to="/discover" className="btn-brand mt-4">Explore Discover</Link>
           </div>
         )}
