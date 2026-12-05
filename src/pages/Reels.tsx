@@ -1,0 +1,335 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Clapperboard, Eye, Heart, MessageCircle, Send, Volume2, VolumeX, X } from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
+import { useGuestGate } from '../context/GuestGate'
+import { POST_SELECT, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
+import { followPerson } from '../lib/follow'
+import { formatCount, RichText } from '../components/PostCard'
+import Avatar from '../components/Avatar'
+import VerifiedBadge from '../components/VerifiedBadge'
+
+/** Posts whose view was already counted this session (module-level, same
+ *  pattern as PostCard's video view counting). */
+const countedReelViews = new Set<string>()
+
+/**
+ * Reels (round 8): a full-screen vertical video feed built from existing
+ * published video posts. Visibility is enforced by the same posts RLS
+ * policies as the feed/discover queries — guests only ever receive
+ * public posts from public accounts. Likes, comments and view counts all
+ * reuse the existing tables/RPC, so a like in Reels is the same like in
+ * the feed.
+ */
+export default function Reels() {
+  const { user } = useAuth()
+  const [muted, setMuted] = useState(true)
+
+  const { data: posts, isLoading, isError, refetch } = useQuery({
+    queryKey: ['reels', user?.id ?? 'guest'],
+    queryFn: async () => {
+      let query = supabase.from('posts').select(POST_SELECT).is('group_id', null)
+      if (!user) query = query.eq('visibility', 'public')
+      const { data, error } = await query
+        .order('published_at', { ascending: false })
+        .limit(60)
+      if (error) throw error
+      return ((data ?? []) as unknown as PostWithAuthor[]).filter((p) =>
+        (p.media ?? []).some((m) => m.media_type === 'video'),
+      )
+    },
+  })
+
+  const { data: followingIds } = useQuery({
+    queryKey: ['my-following', user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
+      return new Set(((data ?? []) as { following_id: string }[]).map((r) => r.following_id))
+    },
+  })
+
+  return (
+    <div className="mx-auto w-full max-w-md">
+      <h1 className="sr-only">Reels</h1>
+      {isLoading && <div className="skeleton h-[70vh] w-full rounded-4xl" aria-label="Loading reels" />}
+      {isError && (
+        <div className="card p-6 text-center">
+          <p className="font-medium">Reels couldn't load.</p>
+          <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
+        </div>
+      )}
+      {posts?.length === 0 && (
+        <div className="card p-8 text-center">
+          <Clapperboard className="mx-auto h-10 w-10 text-brand-pink" />
+          <p className="mt-2 font-semibold">No video posts yet 🎬</p>
+          <p className="mt-1 text-sm text-zinc-500">When someone posts a video, it will play here as a Reel.</p>
+          <Link to="/discover" className="btn-brand mt-4">Explore Discover</Link>
+        </div>
+      )}
+      {posts && posts.length > 0 && (
+        <div
+          className="h-[calc(100dvh-9.5rem)] snap-y snap-mandatory overflow-y-auto rounded-4xl bg-black shadow-soft lg:h-[calc(100dvh-4rem)]"
+          aria-label="Video reels"
+        >
+          {posts.map((post) => (
+            <ReelItem
+              key={post.id}
+              post={post}
+              muted={muted}
+              onToggleMute={() => setMuted((m) => !m)}
+              alreadyFollowing={!!followingIds?.has(post.author_id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReelItem({
+  post,
+  muted,
+  onToggleMute,
+  alreadyFollowing,
+}: {
+  post: PostWithAuthor
+  muted: boolean
+  onToggleMute: () => void
+  alreadyFollowing: boolean
+}) {
+  const { user, profile } = useAuth()
+  const { requireAuth } = useGuestGate()
+  const queryClient = useQueryClient()
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const itemRef = useRef<HTMLElement>(null)
+  const [showComments, setShowComments] = useState(false)
+  const [commentText, setCommentText] = useState('')
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [followState, setFollowState] = useState<'none' | 'following' | 'requested'>('none')
+  const [viewCount, setViewCount] = useState(post.view_count)
+
+  const video = (post.media ?? []).filter((m) => m.media_type === 'video')
+    .sort((a, b) => a.position - b.position)[0]
+  const isOwn = !!user && user.id === post.author_id
+  const following = alreadyFollowing || followState !== 'none'
+
+  const { data: myLike } = useQuery({
+    queryKey: ['post-like', post.id, user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('likes').select('user_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
+      return !!data
+    },
+  })
+
+  const { data: comments } = useQuery({
+    queryKey: ['comments', post.id],
+    enabled: showComments,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('comments')
+        .select('*, author:profiles!comments_author_id_fkey(*)')
+        .eq('post_id', post.id)
+        .order('created_at', { ascending: true })
+      if (error) throw error
+      return (data ?? []) as unknown as CommentWithAuthor[]
+    },
+  })
+
+  // Autoplay the reel that is (mostly) on screen; pause all others.
+  // The first in-view play also counts the view, once per session.
+  useEffect(() => {
+    const item = itemRef.current
+    const vid = videoRef.current
+    if (!item || !vid) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            void vid.play().catch(() => undefined)
+            if (user && !countedReelViews.has(post.id)) {
+              countedReelViews.add(post.id)
+              void supabase.rpc('increment_post_view', { p_post_id: post.id }).then(({ error }) => {
+                if (!error && !isOwn) setViewCount((n) => n + 1)
+              })
+            }
+          } else {
+            vid.pause()
+          }
+        }
+      },
+      { threshold: 0.6 },
+    )
+    observer.observe(item)
+    return () => observer.disconnect()
+  }, [post.id, user, isOwn])
+
+  async function toggleLike() {
+    if (!requireAuth()) return
+    if (!user) return
+    const { error } = myLike
+      ? await supabase.from('likes').delete().eq('post_id', post.id).eq('user_id', user.id)
+      : await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
+    if (error) { setActionError(error.message); return }
+    setActionError(null)
+    void queryClient.invalidateQueries({ queryKey: ['post-like', post.id] })
+    void queryClient.invalidateQueries({ queryKey: ['reels'] })
+  }
+
+  async function followAuthor() {
+    if (!requireAuth()) return
+    if (!user || !post.author) return
+    const err = await followPerson(user.id, post.author)
+    if (err) { setActionError(err); return }
+    setActionError(null)
+    setFollowState(post.author.is_private ? 'requested' : 'following')
+    void queryClient.invalidateQueries({ queryKey: ['my-following'] })
+  }
+
+  async function addComment(e: FormEvent) {
+    e.preventDefault()
+    if (!requireAuth()) return
+    if (!user || !commentText.trim()) return
+    const { error } = await supabase.from('comments').insert({
+      post_id: post.id, author_id: user.id, parent_id: null, content: commentText.trim(),
+    })
+    if (error) { setActionError(error.message); return }
+    setActionError(null)
+    setCommentText('')
+    void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
+    void queryClient.invalidateQueries({ queryKey: ['reels'] })
+  }
+
+  if (!video || !post.author) return null
+
+  return (
+    <section ref={itemRef} className="relative h-full snap-start snap-always overflow-hidden bg-black" aria-label={`Reel by ${post.author.display_name}`}>
+      <video
+        ref={videoRef}
+        src={video.url}
+        className="h-full w-full object-cover"
+        loop
+        muted={muted}
+        playsInline
+        preload="metadata"
+        onClick={(e) => {
+          const v = e.currentTarget
+          if (v.paused) void v.play().catch(() => undefined)
+          else v.pause()
+        }}
+      />
+
+      <button
+        type="button"
+        className="absolute right-3 top-3 rounded-full bg-black/50 p-2.5 text-white backdrop-blur transition hover:bg-black/70"
+        onClick={onToggleMute}
+        aria-label={muted ? 'Unmute reels' : 'Mute reels'}
+      >
+        {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+      </button>
+
+      {/* Right action rail */}
+      <div className="absolute bottom-24 right-3 flex flex-col items-center gap-4 text-white">
+        <button type="button" className="flex flex-col items-center gap-1" onClick={() => void toggleLike()} aria-label={myLike ? 'Unlike this reel' : 'Like this reel'} aria-pressed={!!myLike}>
+          <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
+            <Heart className={`h-6 w-6 ${myLike ? 'fill-brand-pink text-brand-pink' : ''}`} />
+          </span>
+          <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(post.like_count)}</span>
+        </button>
+        <button type="button" className="flex flex-col items-center gap-1" onClick={() => setShowComments(true)} aria-label="View comments">
+          <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
+            <MessageCircle className="h-6 w-6" />
+          </span>
+          <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(post.comment_count)}</span>
+        </button>
+        <span className="flex flex-col items-center gap-1" title={`${viewCount} views`}>
+          <span className="rounded-full bg-black/50 p-3 backdrop-blur">
+            <Eye className="h-6 w-6" />
+          </span>
+          <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(viewCount)}</span>
+        </span>
+      </div>
+
+      {/* Author + caption */}
+      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-4 pb-5 pr-20 text-white">
+        <div className="flex items-center gap-2">
+          <Link to={`/profile/${post.author.username}`} className="flex min-w-0 items-center gap-2">
+            <Avatar profile={post.author} size="sm" />
+            <span className="flex min-w-0 items-center gap-1 font-semibold">
+              <span className="truncate">{post.author.display_name}</span>
+              <VerifiedBadge profile={post.author} className="h-4 w-4 shrink-0" />
+            </span>
+            <span className="shrink-0 text-sm text-white/70">@{post.author.username}</span>
+          </Link>
+          {!isOwn && !following && (
+            <button type="button" className="btn-brand ml-1 shrink-0 !px-3 !py-1 text-xs" onClick={() => void followAuthor()}>
+              {post.author.is_private ? 'Request' : 'Follow'}
+            </button>
+          )}
+          {!isOwn && following && (
+            <span className="ml-1 shrink-0 rounded-full bg-white/20 px-3 py-1 text-xs font-medium">
+              {followState === 'requested' ? 'Requested' : 'Following'}
+            </span>
+          )}
+        </div>
+        {post.content && (
+          <div className="mt-2 line-clamp-3 text-white [&_p]:text-white">
+            <RichText text={post.content} />
+          </div>
+        )}
+        {actionError && <p role="alert" className="mt-2 text-xs font-medium text-red-300">{actionError}</p>}
+      </div>
+
+      {/* Comments sheet */}
+      {showComments && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/60"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Comments"
+          onClick={(e) => { if (e.target === e.currentTarget) setShowComments(false) }}
+        >
+          <div className="flex max-h-[72vh] w-full max-w-md flex-col rounded-t-4xl bg-white p-4 dark:bg-zinc-900">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="font-bold">Comments</h2>
+              <button type="button" className="btn-ghost !px-2" onClick={() => setShowComments(false)} aria-label="Close comments">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
+              {comments?.length === 0 && <p className="py-4 text-center text-sm text-zinc-500">No comments yet — start the conversation.</p>}
+              {comments?.map((c) => (
+                <div key={c.id} className={`flex gap-2 py-2 ${c.parent_id ? 'ml-8' : ''}`}>
+                  <Avatar profile={c.author} size="sm" />
+                  <p className="min-w-0 flex-1 text-sm">
+                    <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>{' '}
+                    <span className="whitespace-pre-wrap break-words">{c.content}</span>
+                  </p>
+                </div>
+              ))}
+            </div>
+            <form className="mt-2 flex items-center gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800" onSubmit={addComment}>
+              <Avatar profile={profile} size="sm" />
+              <label className="sr-only" htmlFor={`reel-comment-${post.id}`}>Add a comment</label>
+              <input
+                id={`reel-comment-${post.id}`}
+                className="input flex-1"
+                placeholder="Add a comment…"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                maxLength={1000}
+              />
+              <button type="submit" className="btn-brand !p-2.5" aria-label="Post comment" disabled={!commentText.trim()}>
+                <Send className="h-4 w-4" />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}

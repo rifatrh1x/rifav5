@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Flame } from 'lucide-react'
+import { Flame, Search } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { POST_SELECT, type PostWithAuthor } from '../types/database'
@@ -56,12 +56,20 @@ export default function Discover() {
       <h1 className="flex items-center gap-2 text-2xl font-extrabold">
         <Flame className="h-6 w-6 text-brand-orange" /> Discover
       </h1>
+      {/* Search lives in the sidebar on desktop; on mobile it drops off the
+          bottom bar (Reels took its slot in round 8), so link it here. */}
+      <Link to="/search" className="card flex items-center gap-2 p-3 text-sm text-zinc-500 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 lg:hidden">
+        <Search className="h-4 w-4" /> Search people and posts…
+      </Link>
       {trending.length > 0 && (
         <section className="card p-4" aria-label="Trending hashtags">
-          <h2 className="mb-2 text-sm font-semibold text-zinc-500">Trending now</h2>
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-zinc-500">Trending now</h2>
+            <Link to="/trending" className="text-sm font-medium text-brand-violet hover:underline">See all</Link>
+          </div>
           <div className="flex flex-wrap gap-2">
             {trending.map(([tag, count]) => (
-              <Link key={tag} to={`/search?q=${encodeURIComponent(tag)}`}
+              <Link key={tag} to={`/tag/${encodeURIComponent(tag)}`}
                 className="rounded-full bg-brand-gradient-soft px-3 py-1.5 text-sm font-medium hover:underline">
                 #{tag} <span className="text-xs text-zinc-500">· {count}</span>
               </Link>

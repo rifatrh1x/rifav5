@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, BellRing, Download, Eye, EyeOff, FileText, KeyRound, LogOut, Moon, Settings as SettingsIcon, Trash2, VolumeX } from 'lucide-react'
+import { Ban, BellRing, Download, Eye, EyeOff, FileText, KeyRound, LogOut, Moon, Settings as SettingsIcon, Trash2, UserPlus, VolumeX } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { disablePush, enablePush, pushPermission, pushSupport } from '../lib/push'
 import { useAuth } from '../context/AuthContext'
@@ -111,6 +111,15 @@ export default function Settings() {
       <h1 className="flex items-center gap-2 text-2xl font-extrabold"><SettingsIcon className="h-6 w-6 text-brand-violet" /> Settings</h1>
       {message && <p role="status" className="rounded-2xl bg-emerald-100 px-4 py-2 text-sm text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200">{message}</p>}
       {error && <p role="alert" className="rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">{error}</p>}
+
+      <section className="card space-y-3 p-5" aria-label="Invite friends">
+        <h2 className="flex items-center gap-2 font-semibold"><UserPlus className="h-5 w-5" /> Invite friends</h2>
+        <p className="text-sm text-zinc-500">
+          Your personal invite link is <span className="font-medium text-zinc-700 dark:text-zinc-200">{window.location.origin}/join?ref={profile.username}</span>.
+          Friends who sign up through it see you first in their follow suggestions.
+        </p>
+        <Link to="/invite" className="btn-brand !px-4 !py-2 text-sm">Get my invite link</Link>
+      </section>
 
       <section className="card space-y-4 p-5" aria-label="Appearance">
         <h2 className="flex items-center gap-2 font-semibold"><Moon className="h-5 w-5" /> Appearance</h2>

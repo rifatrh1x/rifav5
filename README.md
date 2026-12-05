@@ -216,26 +216,35 @@ database.
   enable the `pg_cron` extension you can also run
   `select public.publish_due_posts();` every minute (see the end of schema.sql).
 
-### 10. Push notifications (optional, owner setup)
+### 10. Push notifications (round 8 — code complete, one owner step left)
 
 In-app notifications work out of the box. **Browser push** (alerts when Rifav
-is closed) needs one free setup step by the owner, because push requires a
-VAPID key pair that only the owner should hold:
+is closed) is fully wired in code:
 
-1. Generate keys: `npx web-push generate-vapid-keys`
-2. Put the **public** key in `.env` as `VITE_VAPID_PUBLIC_KEY=...` and rebuild.
-   Users can then enable push in **Settings → Push notifications**; their
-   subscriptions are stored in the `push_subscriptions` table, and the service
-   worker already ships push/notification-click handlers
-   (`public/push-handler.js`).
-3. Run a sender that reads `push_subscriptions` with the service-role key and
-   sends with the **private** key — for example a Supabase Edge Function using
-   the `web-push` npm library, triggered from a database webhook on the
-   `notifications` table. Payload format:
-   `{ "title": "Rifav", "body": "…", "url": "/notifications" }`.
+- A VAPID key pair has been generated. The **public** key ships in the app
+  config (`.env` / `.env.example` as `VITE_VAPID_PUBLIC_KEY`, and it must
+  also be set in Vercel → Settings → Environment Variables). The **private**
+  key is NOT in this repo — the owner keeps it in `rifav-vapid-keys.txt`
+  (outside the repo) and pastes it into the Edge Function's secrets.
+- Users enable push in **Settings → Push notifications**; subscriptions are
+  stored in the `push_subscriptions` table (owner-only RLS), and the service
+  worker ships push/notification-click handlers (`public/push-handler.js`).
+- Sending: an `AFTER INSERT` trigger on `notifications`
+  (`supabase/fix-round-8.sql`, folded into `schema.sql`) calls the
+  `send-push` Edge Function (`supabase/functions/send-push/`) via pg_net.
+  The call is async and exception-guarded — a push failure can never break
+  a notification insert. The function re-reads the notification row with
+  the service role before sending (anti-spoof), composes the same text as
+  the in-app notification, and deletes dead subscriptions (404/410).
 
-Until step 2 is done, the Settings page honestly reports “Server keys not
-configured yet” after granting permission — no fake subscriptions are created.
+**The one remaining owner step:** deploy the function once —
+Supabase → Edge Functions → *Deploy a new function* → name it `send-push`,
+paste `supabase/functions/send-push/index.ts`, turn **Verify JWT OFF**
+(the database trigger has no user JWT; the function's row check keeps it
+safe), then add two secrets in the same screen: `VAPID_PUBLIC_KEY` and
+`VAPID_PRIVATE_KEY` from `rifav-vapid-keys.txt`. Also confirm
+`VITE_VAPID_PUBLIC_KEY` exists in Vercel's environment variables and
+redeploy. After that, push works end to end with nothing else to run.
 
 ---
 

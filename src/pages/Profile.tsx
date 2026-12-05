@@ -424,8 +424,13 @@ function FollowListModal({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const { data: people, isLoading } = useQuery({
+  const { data: people, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['follow-list', kind, profile.id],
+    // Always refetch when the modal opens: previously a failed or stale
+    // cached result rendered the exact same "No followers yet." text as a
+    // genuinely empty list, which is what made the list look "broken" on
+    // other people's profiles. Errors now surface with a Retry button.
+    refetchOnMount: 'always',
     queryFn: async () => {
       // Two-step fetch (ids from `follows`, then the profiles) so the row
       // order stays "most recent follow first" without relying on an
@@ -494,6 +499,15 @@ function FollowListModal({
                   </div>
                 </div>
               ))}
+            </div>
+          ) : isError ? (
+            <div className="p-8 text-center">
+              <p role="alert" className="text-sm text-red-500">
+                Could not load this list{error instanceof Error ? `: ${error.message}` : ''}.
+              </p>
+              <button type="button" className="btn-brand mt-3 !px-4 !py-1.5 text-sm" onClick={() => void refetch()}>
+                Retry
+              </button>
             </div>
           ) : !people || people.length === 0 ? (
             <p className="p-8 text-center text-sm text-zinc-500">

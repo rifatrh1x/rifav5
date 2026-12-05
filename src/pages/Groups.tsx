@@ -172,42 +172,54 @@ export default function Groups() {
     void queryClient.invalidateQueries({ queryKey: ['groups'] })
   }
 
+  // Round 8: moderation/member actions used to ignore Supabase errors, so
+  // a failed approve/remove/ban looked exactly like a successful one. They
+  // now report through the page-level error banner and only refresh on
+  // success.
   async function reviewPost(groupPostId: string, status: 'approved' | 'rejected') {
     if (!user || !selected) return
-    await supabase.from('group_posts').update({ status, reviewed_by: user.id }).eq('id', groupPostId)
+    const { error: err } = await supabase.from('group_posts').update({ status, reviewed_by: user.id }).eq('id', groupPostId)
+    if (err) { setError(`Could not ${status === 'approved' ? 'approve' : 'reject'} the post: ${err.message}`); return }
+    setError(null)
     invalidateGroup()
   }
 
   async function answerJoinRequest(member: MemberRow, approve: boolean) {
     if (!selected) return
-    if (approve) {
-      await supabase.from('group_members').update({ status: 'member' })
-        .eq('group_id', selected.id).eq('user_id', member.user_id)
-    } else {
-      await supabase.from('group_members').delete()
-        .eq('group_id', selected.id).eq('user_id', member.user_id)
-    }
+    const { error: err } = approve
+      ? await supabase.from('group_members').update({ status: 'member' })
+          .eq('group_id', selected.id).eq('user_id', member.user_id)
+      : await supabase.from('group_members').delete()
+          .eq('group_id', selected.id).eq('user_id', member.user_id)
+    if (err) { setError(`Could not answer the join request: ${err.message}`); return }
+    setError(null)
     invalidateGroup()
   }
 
   async function setMemberRole(member: MemberRow, role: GroupRole) {
     if (!selected) return
-    await supabase.from('group_members').update({ role })
+    const { error: err } = await supabase.from('group_members').update({ role })
       .eq('group_id', selected.id).eq('user_id', member.user_id)
+    if (err) { setError(`Could not change the role: ${err.message}`); return }
+    setError(null)
     invalidateGroup()
   }
 
   async function removeMember(member: MemberRow) {
     if (!selected) return
-    await supabase.from('group_members').delete()
+    const { error: err } = await supabase.from('group_members').delete()
       .eq('group_id', selected.id).eq('user_id', member.user_id)
+    if (err) { setError(`Could not remove the member: ${err.message}`); return }
+    setError(null)
     invalidateGroup()
   }
 
   async function setBanned(member: MemberRow, banned: boolean) {
     if (!selected) return
-    await supabase.from('group_members').update({ status: banned ? 'banned' : 'member' })
+    const { error: err } = await supabase.from('group_members').update({ status: banned ? 'banned' : 'member' })
       .eq('group_id', selected.id).eq('user_id', member.user_id)
+    if (err) { setError(`Could not ${banned ? 'ban' : 'unban'} the member: ${err.message}`); return }
+    setError(null)
     invalidateGroup()
   }
 
@@ -229,7 +241,8 @@ export default function Groups() {
       privacy, owner_id: user.id, allow_confessions: confessions,
     }).select('*').single()
     if (err) { setError(err.message); return }
-    await supabase.from('group_members').insert({ group_id: group.id, user_id: user.id, role: 'owner', status: 'member' })
+    const { error: memberErr } = await supabase.from('group_members').insert({ group_id: group.id, user_id: user.id, role: 'owner', status: 'member' })
+    if (memberErr) { setError(`The group was created, but adding you as its owner failed: ${memberErr.message}`); return }
     setShowCreate(false)
     setName(''); setDescription(''); setRules('')
     void queryClient.invalidateQueries({ queryKey: ['groups'] })
@@ -241,15 +254,15 @@ export default function Groups() {
     if (!requireAuth()) return
     if (!user) return
     const membership = myMemberships?.get(group.id)
-    if (membership?.status === 'member') {
-      await supabase.from('group_members').delete().eq('group_id', group.id).eq('user_id', user.id)
-      if (selected?.id === group.id) setSelected(null)
-    } else {
-      await supabase.from('group_members').insert({
-        group_id: group.id, user_id: user.id, role: 'member',
-        status: group.privacy === 'public' ? 'member' : 'pending',
-      })
-    }
+    const { error: err } = membership?.status === 'member'
+      ? await supabase.from('group_members').delete().eq('group_id', group.id).eq('user_id', user.id)
+      : await supabase.from('group_members').insert({
+          group_id: group.id, user_id: user.id, role: 'member',
+          status: group.privacy === 'public' ? 'member' : 'pending',
+        })
+    if (err) { setError(`Could not update your membership: ${err.message}`); return }
+    setError(null)
+    if (membership?.status === 'member' && selected?.id === group.id) setSelected(null)
     void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
     void queryClient.invalidateQueries({ queryKey: ['groups'] })
   }
@@ -263,12 +276,13 @@ export default function Groups() {
     const { error: convError } = await supabase.from('conversations').insert({
       id: convId, kind: 'group', title: group.name, group_id: group.id, created_by: user.id,
     })
-    if (convError) return
+    if (convError) { setError(`Could not open the group chat: ${convError.message}`); return }
     const { data: memberRows } = await supabase.from('group_members')
       .select('user_id').eq('group_id', group.id).eq('status', 'member')
-    await supabase.from('conversation_members').insert(
+    const { error: memberErr } = await supabase.from('conversation_members').insert(
       ((memberRows ?? []) as { user_id: string }[]).map((m) => ({ conversation_id: convId, user_id: m.user_id })),
     )
+    if (memberErr) { setError(`Could not open the group chat: ${memberErr.message}`); return }
     window.location.href = `/messages/${convId}`
   }
 
@@ -284,6 +298,10 @@ export default function Groups() {
           <Plus className="h-4 w-4" /> Create group
         </button>
       </div>
+
+      {error && !showCreate && (
+        <p role="alert" className="rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">{error}</p>
+      )}
 
       {showCreate && (
         <form onSubmit={createGroup} className="card space-y-3 p-4" aria-label="Create a group">

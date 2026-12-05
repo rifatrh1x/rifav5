@@ -690,6 +690,35 @@ end $$;
 create trigger follow_request_notify after insert on public.follow_requests
   for each row execute function public.tg_follow_request_notify();
 
+-- Round 8 — Web Push: every new notification also asks the `send-push`
+-- Edge Function (via pg_net) to deliver a browser push to the recipient's
+-- subscribed devices. The call is async and fully exception-guarded: a
+-- push problem can NEVER block or roll back a notification insert.
+-- The URL carries this project's ref (jkihhncmgsnxkvvpqhug); update it in
+-- tg_send_push() if the app moves to another Supabase project. The
+-- function itself lives in supabase/functions/send-push/ and is deployed
+-- once by the owner (see README §10).
+create extension if not exists pg_net;
+
+create or replace function public.tg_send_push()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  begin
+    perform net.http_post(
+      url := 'https://jkihhncmgsnxkvvpqhug.supabase.co/functions/v1/send-push',
+      body := jsonb_build_object('record', to_jsonb(new)),
+      headers := '{"Content-Type": "application/json"}'::jsonb,
+      timeout_milliseconds := 3000
+    );
+  exception when others then
+    null; -- push is best-effort only
+  end;
+  return new;
+end $$;
+
+create trigger notifications_send_push after insert on public.notifications
+  for each row execute function public.tg_send_push();
+
 create or replace function public.tg_posts_counter()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare cnt integer;

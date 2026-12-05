@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Bell, Bookmark, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, Users,
+  Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, TrendingUp, UserPlus, Users,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -27,12 +27,26 @@ export function useTheme() {
 const NAV = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/discover', label: 'Discover', icon: Compass },
+  { to: '/reels', label: 'Reels', icon: Clapperboard },
   { to: '/search', label: 'Search', icon: Search },
   { to: '/messages', label: 'Messages', icon: MessageCircle },
   { to: '/groups', label: 'Groups', icon: Users },
   { to: '/notifications', label: 'Notifications', icon: Bell },
   { to: '/bookmarks', label: 'Bookmarks', icon: Bookmark },
+  { to: '/trending', label: 'Trending', icon: TrendingUp },
+  { to: '/invite', label: 'Invite', icon: UserPlus },
   { to: '/settings', label: 'Settings', icon: Settings },
+]
+
+/** Mobile bottom bar (round 8): five slots + profile. Reels takes the
+ *  slot Search used to have; Search stays one tap away from the top of
+ *  the Discover page and in the desktop sidebar. */
+const MOBILE_NAV = [
+  { to: '/', label: 'Home', icon: Home },
+  { to: '/discover', label: 'Discover', icon: Compass },
+  { to: '/reels', label: 'Reels', icon: Clapperboard },
+  { to: '/messages', label: 'Messages', icon: MessageCircle },
+  { to: '/groups', label: 'Groups', icon: Users },
 ]
 
 export default function Layout({ children }: { children: ReactNode }) {
@@ -143,7 +157,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         className="glass fixed inset-x-0 bottom-0 z-40 flex items-stretch justify-around border-t border-zinc-200/80 pb-[env(safe-area-inset-bottom)] dark:border-zinc-800 md:hidden"
         aria-label="Mobile"
       >
-        {NAV.slice(0, 5).map(({ to, label, icon: Icon }) => (
+        {MOBILE_NAV.map(({ to, label, icon: Icon }) => (
           <NavLink
             key={to}
             to={to}

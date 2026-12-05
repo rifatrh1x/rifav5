@@ -16,6 +16,11 @@ const Search = lazy(() => import('./pages/Search'))
 const Bookmarks = lazy(() => import('./pages/Bookmarks'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Admin = lazy(() => import('./pages/Admin'))
+const Reels = lazy(() => import('./pages/Reels'))
+const InvitePage = lazy(() => import('./pages/Invite').then((m) => ({ default: m.InvitePage })))
+const JoinPage = lazy(() => import('./pages/Invite').then((m) => ({ default: m.JoinPage })))
+const TrendingPage = lazy(() => import('./pages/Trending').then((m) => ({ default: m.TrendingPage })))
+const TagPage = lazy(() => import('./pages/Trending').then((m) => ({ default: m.TagPage })))
 const PrivacyPolicy = lazy(() => import('./pages/Legal').then((m) => ({ default: m.PrivacyPolicy })))
 const TermsOfService = lazy(() => import('./pages/Legal').then((m) => ({ default: m.TermsOfService })))
 const CommunityGuidelines = lazy(() => import('./pages/Legal').then((m) => ({ default: m.CommunityGuidelines })))
@@ -105,6 +110,11 @@ export default function App() {
           <Route path="/signup" element={<GuestOnly><Signup /></GuestOnly>} />
           <Route path="/" element={<PublicShell><Feed /></PublicShell>} />
           <Route path="/discover" element={<PublicShell><Discover /></PublicShell>} />
+          <Route path="/reels" element={<PublicShell><Reels /></PublicShell>} />
+          <Route path="/trending" element={<PublicShell><TrendingPage /></PublicShell>} />
+          <Route path="/tag/:tag" element={<PublicShell><TagPage /></PublicShell>} />
+          <Route path="/join" element={<PublicShell><JoinPage /></PublicShell>} />
+          <Route path="/invite" element={<AccountOnly><InvitePage /></AccountOnly>} />
           <Route path="/profile/:username" element={<PublicShell><ProfilePage /></PublicShell>} />
           <Route path="/messages" element={<AccountOnly><Messages /></AccountOnly>} />
           <Route path="/messages/:conversationId" element={<AccountOnly><Messages /></AccountOnly>} />

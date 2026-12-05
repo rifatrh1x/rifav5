@@ -30,7 +30,7 @@ export function RichText({ text }: { text: string }) {
     <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
       {parts.map((part, i) =>
         part.startsWith('#') ? (
-          <Link key={i} to={`/search?q=${encodeURIComponent(part.slice(1))}`} className="font-medium text-brand-pink hover:underline">
+          <Link key={i} to={`/tag/${encodeURIComponent(part.slice(1).toLowerCase())}`} className="font-medium text-brand-pink hover:underline">
             {part}
           </Link>
         ) : part.startsWith('@') ? (
@@ -80,6 +80,11 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const [editingPost, setEditingPost] = useState(false)
   const [editText, setEditText] = useState(post.content)
   const [viewCount, setViewCount] = useState(post.view_count)
+  // Round 8: like/bookmark/react/vote/repost used to swallow Supabase
+  // errors, so a failed tap looked identical to a successful one. They now
+  // surface a short message under the action bar instead.
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [shareCopied, setShareCopied] = useState(false)
 
   const focusMode = profile?.focus_mode ?? false
 
@@ -148,13 +153,17 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const likeMutation = useMutation({
     mutationFn: async () => {
       if (!user) return
-      if (myLike) await supabase.from('likes').delete().eq('post_id', post.id).eq('user_id', user.id)
-      else await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
+      const { error } = myLike
+        ? await supabase.from('likes').delete().eq('post_id', post.id).eq('user_id', user.id)
+        : await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
+      if (error) throw error
     },
     onSuccess: () => {
+      setActionError(null)
       void queryClient.invalidateQueries({ queryKey: ['post-like', post.id] })
       invalidatePost()
     },
+    onError: (err: Error) => setActionError(`Could not update your like: ${err.message}`),
   })
 
   const commentMutation = useMutation({
@@ -171,21 +180,27 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
     onSuccess: () => {
       setCommentText('')
       setReplyTo(null)
+      setActionError(null)
       void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
       invalidatePost()
     },
+    onError: (err: Error) => setActionError(`Could not post your comment: ${err.message}`),
   })
 
   const bookmarkMutation = useMutation({
     mutationFn: async () => {
       if (!user) return
-      if (bookmarked) await supabase.from('bookmarks').delete().eq('post_id', post.id).eq('user_id', user.id)
-      else await supabase.from('bookmarks').insert({ post_id: post.id, user_id: user.id })
+      const { error } = bookmarked
+        ? await supabase.from('bookmarks').delete().eq('post_id', post.id).eq('user_id', user.id)
+        : await supabase.from('bookmarks').insert({ post_id: post.id, user_id: user.id })
+      if (error) throw error
     },
     onSuccess: () => {
+      setActionError(null)
       void queryClient.invalidateQueries({ queryKey: ['post-bookmark', post.id] })
       void queryClient.invalidateQueries({ queryKey: ['bookmarks'] })
     },
+    onError: (err: Error) => setActionError(`Could not update your bookmark: ${err.message}`),
   })
 
   const deleteMutation = useMutation({
@@ -230,19 +245,22 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
     if (!requireAuth()) return
     if (!user) return
     setShowReactions(false)
-    if (myReaction === emoji) await supabase.from('reactions').delete().eq('post_id', post.id).eq('user_id', user.id)
-    else await supabase.from('reactions').upsert({ post_id: post.id, user_id: user.id, emoji })
+    const { error } = myReaction === emoji
+      ? await supabase.from('reactions').delete().eq('post_id', post.id).eq('user_id', user.id)
+      : await supabase.from('reactions').upsert({ post_id: post.id, user_id: user.id, emoji })
+    if (error) { setActionError(`Could not save your reaction: ${error.message}`); return }
+    setActionError(null)
     void queryClient.invalidateQueries({ queryKey: ['post-reaction', post.id] })
   }
 
   async function vote(index: number) {
     if (!requireAuth()) return
     if (!user || !post.poll) return
-    if (myVote === null || myVote === undefined) {
-      await supabase.from('poll_votes').insert({ poll_id: post.poll.id, user_id: user.id, option_index: index })
-    } else {
-      await supabase.from('poll_votes').update({ option_index: index }).eq('poll_id', post.poll.id).eq('user_id', user.id)
-    }
+    const { error } = myVote === null || myVote === undefined
+      ? await supabase.from('poll_votes').insert({ poll_id: post.poll.id, user_id: user.id, option_index: index })
+      : await supabase.from('poll_votes').update({ option_index: index }).eq('poll_id', post.poll.id).eq('user_id', user.id)
+    if (error) { setActionError(`Could not save your vote: ${error.message}`); return }
+    setActionError(null)
     void queryClient.invalidateQueries({ queryKey: ['poll-vote', post.poll.id] })
     void queryClient.invalidateQueries({ queryKey: ['poll-counts', post.poll.id] })
   }
@@ -261,21 +279,36 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   }
 
   async function share() {
-    const url = `${window.location.origin}/?post=${post.id}`
-    if (navigator.share) await navigator.share({ title: 'Rifav post', url }).catch(() => undefined)
-    else await navigator.clipboard.writeText(url).catch(() => undefined)
+    // Round 8: share the /share/post/<id> link — a Vercel function serves
+    // it with proper og: preview meta for WhatsApp/Facebook/etc. and
+    // redirects human visitors into the app (which pins the post on top
+    // of the feed via the ?post= parameter).
+    const url = `${window.location.origin}/share/post/${post.id}`
+    if (navigator.share) {
+      await navigator.share({ title: 'Rifav post', url }).catch(() => undefined)
+    } else {
+      try {
+        await navigator.clipboard.writeText(url)
+        setShareCopied(true)
+        setTimeout(() => setShareCopied(false), 2500)
+      } catch {
+        setActionError('Could not copy the share link — your browser blocked clipboard access.')
+      }
+    }
   }
 
   async function repost() {
     if (!requireAuth()) return
     if (!user) return
-    await supabase.from('posts').insert({
+    const { error } = await supabase.from('posts').insert({
       author_id: user.id,
       kind: 'repost',
       original_post_id: post.id,
       content: '',
       visibility: 'public',
     })
+    if (error) { setActionError(`Could not repost: ${error.message}`); return }
+    setActionError(null)
     invalidatePost()
   }
 
@@ -536,6 +569,13 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           <Bookmark className={`h-5 w-5 ${bookmarked ? 'fill-brand-orange' : ''}`} />
         </button>
       </footer>
+
+      {shareCopied && (
+        <p className="mt-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">Share link copied ✓</p>
+      )}
+      {actionError && (
+        <p role="alert" className="mt-1 text-xs font-medium text-red-500">{actionError}</p>
+      )}
 
       {showComments && (
         <div className="mt-2 border-t border-zinc-200/70 pt-2 dark:border-zinc-800">

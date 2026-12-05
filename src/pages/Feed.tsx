@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Heart, MessageCircle, Plus, Send, Sparkles, Trash2, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type PostWithAuthor, type Profile, type StoryCommentWithAuthor, type StoryWithAuthor } from '../types/database'
+import { bySuggestionRank, followPerson } from '../lib/follow'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostComposer from '../components/PostComposer'
@@ -53,11 +54,10 @@ function VibesStrip() {
   async function toggleVibeLike() {
     if (!requireAuth()) return
     if (!user || !viewing) return
-    if (vibeLikes?.mine) {
-      await supabase.from('story_likes').delete().eq('story_id', viewing.id).eq('user_id', user.id)
-    } else {
-      await supabase.from('story_likes').insert({ story_id: viewing.id, user_id: user.id })
-    }
+    const { error: err } = vibeLikes?.mine
+      ? await supabase.from('story_likes').delete().eq('story_id', viewing.id).eq('user_id', user.id)
+      : await supabase.from('story_likes').insert({ story_id: viewing.id, user_id: user.id })
+    if (err) { setError(err.message); return }
     void queryClient.invalidateQueries({ queryKey: ['story-likes', viewing.id] })
   }
 
@@ -75,7 +75,8 @@ function VibesStrip() {
 
   async function deleteVibeComment(commentId: string) {
     if (!viewing) return
-    await supabase.from('story_comments').delete().eq('id', commentId)
+    const { error: err } = await supabase.from('story_comments').delete().eq('id', commentId)
+    if (err) { setError(err.message); return }
     void queryClient.invalidateQueries({ queryKey: ['story-comments', viewing.id] })
   }
 
@@ -268,7 +269,8 @@ function MoodSetter() {
   const mutation = useMutation({
     mutationFn: async () => {
       if (!user) return
-      await supabase.from('mood_statuses').delete().eq('user_id', user.id)
+      const { error: delError } = await supabase.from('mood_statuses').delete().eq('user_id', user.id)
+      if (delError) throw delError
       const { error } = await supabase.from('mood_statuses').insert({ user_id: user.id, emoji, text: text.trim() })
       if (error) throw error
     },
@@ -294,6 +296,11 @@ function MoodSetter() {
             Set mood
           </button>
         </div>
+        {mutation.isError && (
+          <p role="alert" className="mt-1 text-xs text-red-500">
+            Could not save your mood{mutation.error instanceof Error ? `: ${mutation.error.message}` : ''}.
+          </p>
+        )}
       </div>
     </section>
   )
@@ -360,6 +367,7 @@ function Suggestions() {
   const { user } = useAuth()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
+  const [followError, setFollowError] = useState<string | null>(null)
   const { data: people } = useQuery({
     queryKey: ['suggestions', user?.id],
     enabled: !!user,
@@ -375,26 +383,26 @@ function Suggestions() {
       ])
       const { data } = await supabase.from('profiles').select('*')
         .order('followers_count', { ascending: false }).limit(12)
-      return ((data ?? []) as unknown as Profile[]).filter((p) => !exclude.has(p.id)).slice(0, 5)
+      return ((data ?? []) as unknown as Profile[])
+        .filter((p) => !exclude.has(p.id))
+        .sort(bySuggestionRank)
+        .slice(0, 5)
     },
   })
   async function follow(person: Profile) {
     if (!requireAuth()) return
     if (!user) return
-    if (person.is_private) {
-      // Clear any earlier request row first (e.g. a declined one) so the
-      // insert cannot fail on the (requester, target) primary key.
-      await supabase.from('follow_requests').delete().eq('requester_id', user.id).eq('target_id', person.id)
-      await supabase.from('follow_requests').insert({ requester_id: user.id, target_id: person.id })
-    } else {
-      await supabase.from('follows').insert({ follower_id: user.id, following_id: person.id })
-    }
+    const err = await followPerson(user.id, person)
+    if (err) { setFollowError(err); return }
+    setFollowError(null)
     void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
+    void queryClient.invalidateQueries({ queryKey: ['new-user-suggestions'] })
   }
   if (!people?.length) return null
   return (
     <aside className="card sticky top-4 hidden w-72 shrink-0 p-4 xl:block" aria-label="Suggested people">
       <h2 className="mb-3 font-semibold">Suggested for you</h2>
+      {followError && <p role="alert" className="mb-2 text-xs text-red-500">{followError}</p>}
       <ul className="space-y-3">
         {people.map((person) => (
           <li key={person.id} className="flex items-center gap-2">
@@ -415,9 +423,127 @@ function Suggestions() {
   )
 }
 
+/**
+ * Round 8 (signup follow suggestions): when a signed-in user still follows
+ * nobody, show a "Suggested for you" panel at the top of the feed — on
+ * every screen size, unlike the xl-only sidebar. If the user arrived via
+ * someone's invite link (/join?ref=<username>, stored in localStorage),
+ * that person is pinned first. One-tap Follow; dismissible; never blocks
+ * the feed.
+ */
+function NewUserSuggestions() {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const [dismissed, setDismissed] = useState(() => sessionStorage.getItem('rifav-suggestions-dismissed') === '1')
+  const [followError, setFollowError] = useState<string | null>(null)
+  const inviter = typeof window !== 'undefined' ? localStorage.getItem('rifav-inviter') : null
+
+  const { data } = useQuery({
+    queryKey: ['new-user-suggestions', user?.id, inviter],
+    enabled: !!user && !dismissed,
+    queryFn: async () => {
+      const { count } = await supabase.from('follows')
+        .select('following_id', { count: 'exact', head: true })
+        .eq('follower_id', user!.id)
+      if ((count ?? 0) > 0) return { people: [] as Profile[], inviterProfile: null as Profile | null }
+      const [{ data: requested }, { data: candidates }, inviterRes] = await Promise.all([
+        supabase.from('follow_requests').select('target_id').eq('requester_id', user!.id).eq('status', 'pending'),
+        supabase.from('profiles').select('*').order('followers_count', { ascending: false }).limit(30),
+        inviter
+          ? supabase.from('profiles').select('*').eq('username', inviter.toLowerCase()).maybeSingle()
+          : Promise.resolve({ data: null }),
+      ])
+      const exclude = new Set([
+        user!.id,
+        ...((requested ?? []) as { target_id: string }[]).map((r) => r.target_id),
+      ])
+      const inviterProfile = (inviterRes.data as unknown as Profile | null) ?? null
+      if (inviterProfile) exclude.add(inviterProfile.id)
+      const people = ((candidates ?? []) as unknown as Profile[])
+        .filter((p) => !exclude.has(p.id))
+        .sort(bySuggestionRank)
+        .slice(0, 5)
+      return { people, inviterProfile: inviterProfile && inviterProfile.id !== user!.id ? inviterProfile : null }
+    },
+  })
+
+  async function follow(person: Profile) {
+    if (!user) return
+    const err = await followPerson(user.id, person)
+    if (err) { setFollowError(err); return }
+    setFollowError(null)
+    void queryClient.invalidateQueries({ queryKey: ['new-user-suggestions'] })
+    void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
+    void queryClient.invalidateQueries({ queryKey: ['feed'] })
+  }
+
+  if (!user || dismissed || !data) return null
+  const { people, inviterProfile } = data
+  if (people.length === 0 && !inviterProfile) return null
+
+  const row = (person: Profile, note?: string) => (
+    <li key={person.id} className="flex items-center gap-3">
+      <Link to={`/profile/${person.username}`} className="flex min-w-0 flex-1 items-center gap-3">
+        <Avatar profile={person} size="md" />
+        <span className="min-w-0">
+          <span className="flex items-center gap-1.5 font-semibold">
+            <span className="truncate">{person.display_name}</span>
+            <VerifiedBadge profile={person} className="h-4 w-4" />
+          </span>
+          <span className="block truncate text-sm text-zinc-500">
+            @{person.username}{note ? ` · ${note}` : ''}
+          </span>
+        </span>
+      </Link>
+      <button type="button" className="btn-brand !px-4 !py-1.5 text-sm" onClick={() => void follow(person)}>
+        {person.is_private ? 'Request' : 'Follow'}
+      </button>
+    </li>
+  )
+
+  return (
+    <section className="card p-4" aria-label="Suggested people to follow">
+      <div className="mb-1 flex items-center justify-between">
+        <h2 className="font-bold">Suggested for you 👋</h2>
+        <button
+          type="button"
+          className="btn-ghost !px-2"
+          aria-label="Dismiss suggestions"
+          onClick={() => { sessionStorage.setItem('rifav-suggestions-dismissed', '1'); setDismissed(true) }}
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+      <p className="mb-3 text-sm text-zinc-500">Follow a few people to fill your feed with their posts.</p>
+      {followError && <p role="alert" className="mb-2 text-sm text-red-500">{followError}</p>}
+      <ul className="space-y-3">
+        {inviterProfile && row(inviterProfile, 'invited you')}
+        {people.map((person) => row(person))}
+      </ul>
+    </section>
+  )
+}
+
 export default function Feed() {
   const { user } = useAuth()
   const sentinelRef = useRef<HTMLDivElement>(null)
+  const [searchParams] = useSearchParams()
+
+  // Round 8 (share-out previews): a visitor arriving from a shared link
+  // lands on /?post=<id> (the /share/post/<id> preview page redirects
+  // here) — pin that post at the top of the feed so it is the first
+  // thing they see. RLS decides whether they may see it at all.
+  const sharedPostId = searchParams.get('post')
+  const { data: sharedPost } = useQuery({
+    queryKey: ['shared-post', sharedPostId],
+    enabled: !!sharedPostId,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('posts').select(POST_SELECT)
+        .eq('id', sharedPostId!).maybeSingle()
+      if (error) throw error
+      return (data as unknown as PostWithAuthor | null) ?? null
+    },
+  })
 
   const feed = useInfiniteQuery({
     queryKey: ['feed', user?.id ?? 'guest'],
@@ -454,7 +580,7 @@ export default function Feed() {
     return () => observer.disconnect()
   }, [feed])
 
-  const posts = feed.data?.pages.flat() ?? []
+  const posts = (feed.data?.pages.flat() ?? []).filter((p) => p.id !== sharedPost?.id)
 
   return (
     <div className="flex items-start gap-5">
@@ -463,7 +589,14 @@ export default function Feed() {
         <VibesStrip />
         <MoodSetter />
         <PostComposer />
+        <NewUserSuggestions />
         <DailyPromptCard />
+        {sharedPost && (
+          <div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Shared post</p>
+            <PostCard post={sharedPost} />
+          </div>
+        )}
         {feed.isLoading && (
           <div className="space-y-4" aria-label="Loading posts">
             <PostCardSkeleton /><PostCardSkeleton />

@@ -31,6 +31,9 @@ export default function Messages() {
   const [draft, setDraft] = useState('')
   const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [typingName, setTypingName] = useState<string | null>(null)
+  // Round 8: chat actions used to fail silently (a typed message simply
+  // vanished). Errors now show above the composer and drafts are restored.
+  const [chatError, setChatError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -148,11 +151,13 @@ export default function Messages() {
     const convId = crypto.randomUUID()
     const { error } = await supabase.from('conversations')
       .insert({ id: convId, kind: 'direct', created_by: user.id, is_request: !followsBack })
-    if (error) return
-    await supabase.from('conversation_members').insert([
+    if (error) { setChatError(`Could not start the chat: ${error.message}`); return }
+    const { error: memberError } = await supabase.from('conversation_members').insert([
       { conversation_id: convId, user_id: user.id },
       { conversation_id: convId, user_id: person.id },
     ])
+    if (memberError) { setChatError(`Could not start the chat: ${memberError.message}`); return }
+    setChatError(null)
     await queryClient.invalidateQueries({ queryKey: ['conversations'] })
     setShowNew(false)
     navigate(`/messages/${convId}`)
@@ -172,13 +177,14 @@ export default function Messages() {
       || selectedPeople.map((p) => p.display_name.split(' ')[0]).join(', ')
     const { error } = await supabase.from('conversations')
       .insert({ id: convId, kind: 'group', title, created_by: user.id, is_request: false })
-    if (error) { setCreatingGroup(false); return }
+    if (error) { setCreatingGroup(false); setChatError(`Could not create the group chat: ${error.message}`); return }
     const { error: memberError } = await supabase.from('conversation_members').insert([
       { conversation_id: convId, user_id: user.id },
       ...selectedPeople.map((p) => ({ conversation_id: convId, user_id: p.id })),
     ])
     setCreatingGroup(false)
-    if (memberError) return
+    if (memberError) { setChatError(`Could not create the group chat: ${memberError.message}`); return }
+    setChatError(null)
     await queryClient.invalidateQueries({ queryKey: ['conversations'] })
     setShowNew(false)
     setSelectedPeople([])
@@ -193,7 +199,7 @@ export default function Messages() {
     const wasLastMember = conv.members.length <= 1
     const { error } = await supabase.from('conversation_members').delete()
       .eq('conversation_id', conv.id).eq('user_id', user.id)
-    if (error) return
+    if (error) { setChatError(`Could not delete the conversation: ${error.message}`); return }
     // Remove the conversation row itself when nobody is left in it, or when
     // I created this 1:1 chat — the conversations_delete policy allows both.
     if (wasLastMember || (conv.kind === 'direct' && conv.created_by === user.id)) {
@@ -214,18 +220,24 @@ export default function Messages() {
     e.preventDefault()
     if (!user || !conversationId || !draft.trim()) return
     const content = draft.trim()
+    const replyId = replyTo?.id ?? null
     setDraft('')
+    setReplyTo(null)
     const { error } = await supabase.from('messages').insert({
       conversation_id: conversationId,
       sender_id: user.id,
       content,
-      reply_to_id: replyTo?.id ?? null,
+      reply_to_id: replyId,
     })
-    setReplyTo(null)
-    if (!error) {
-      void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    if (error) {
+      // Restore the draft so a failed send never eats the user's words.
+      setDraft(content)
+      setChatError(`Message not sent: ${error.message}`)
+      return
     }
+    setChatError(null)
+    void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
+    void queryClient.invalidateQueries({ queryKey: ['conversations'] })
   }
 
   async function sendImage(file: File) {
@@ -233,30 +245,38 @@ export default function Messages() {
     const prepared = await compressImage(file)
     const path = `${user.id}/${crypto.randomUUID()}.jpg`
     const { error } = await supabase.storage.from('message-media').upload(path, prepared, { contentType: 'image/jpeg' })
-    if (error) return
+    if (error) { setChatError(`Image not sent: ${error.message}`); return }
     const { data } = await supabase.storage.from('message-media').createSignedUrl(path, 60 * 60 * 24 * 7)
-    if (!data?.signedUrl) return
-    await supabase.from('messages').insert({
+    if (!data?.signedUrl) { setChatError('Image not sent: could not create a link for it.'); return }
+    const { error: msgError } = await supabase.from('messages').insert({
       conversation_id: conversationId, sender_id: user.id, content: '', media_url: data.signedUrl, media_type: 'image',
     })
+    if (msgError) { setChatError(`Image not sent: ${msgError.message}`); return }
+    setChatError(null)
     void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
   }
 
   async function deleteMessage(msg: Message) {
-    await supabase.from('messages').update({ is_deleted: true, content: '' }).eq('id', msg.id)
+    const { error } = await supabase.from('messages').update({ is_deleted: true, content: '' }).eq('id', msg.id)
+    if (error) { setChatError(`Could not delete the message: ${error.message}`); return }
     void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
   }
 
   async function acceptRequest() {
     if (!conversationId) return
-    await supabase.from('conversations').update({ is_request: false }).eq('id', conversationId)
+    const { error } = await supabase.from('conversations').update({ is_request: false }).eq('id', conversationId)
+    if (error) { setChatError(`Could not accept the request: ${error.message}`); return }
     void queryClient.invalidateQueries({ queryKey: ['conversations'] })
   }
 
   if (!user) return null
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl gap-4">
+    <div className="mx-auto w-full max-w-5xl">
+      {chatError && !conversationId && (
+        <p role="alert" className="mb-3 rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">{chatError}</p>
+      )}
+    <div className="flex gap-4">
       {/* Conversation list */}
       <section className={`card w-full shrink-0 p-3 sm:w-80 ${conversationId ? 'hidden sm:block' : ''}`} aria-label="Conversations">
         <div className="mb-2 flex items-center justify-between px-1">
@@ -465,6 +485,11 @@ export default function Messages() {
               <div ref={bottomRef} />
             </div>
 
+            {chatError && (
+              <p role="alert" className="border-t border-zinc-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-zinc-800 dark:bg-red-950/40 dark:text-red-300">
+                {chatError}
+              </p>
+            )}
             <form onSubmit={send} className="border-t border-zinc-200 p-3 dark:border-zinc-800">
               {replyTo && (
                 <p className="mb-2 flex items-center justify-between rounded-xl bg-zinc-100 px-3 py-1.5 text-xs dark:bg-zinc-800">
@@ -489,6 +514,7 @@ export default function Messages() {
           </>
         )}
       </section>
+    </div>
     </div>
   )
 }
