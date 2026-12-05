@@ -1,0 +1,202 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link, NavLink } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, TrendingUp, UserPlus, Users,
+} from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
+import Avatar from './Avatar'
+
+type Theme = 'light' | 'dark' | 'system'
+
+function applyTheme(theme: Theme) {
+  const dark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  document.documentElement.classList.toggle('dark', dark)
+}
+
+export function useTheme() {
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('rifav-theme') as Theme) || 'system')
+  useEffect(() => {
+    localStorage.setItem('rifav-theme', theme)
+    applyTheme(theme)
+  }, [theme])
+  return { theme, setTheme }
+}
+
+const NAV = [
+  { to: '/', label: 'Home', icon: Home },
+  { to: '/discover', label: 'Discover', icon: Compass },
+  { to: '/reels', label: 'Reels', icon: Clapperboard },
+  { to: '/search', label: 'Search', icon: Search },
+  { to: '/messages', label: 'Messages', icon: MessageCircle },
+  { to: '/groups', label: 'Groups', icon: Users },
+  { to: '/notifications', label: 'Notifications', icon: Bell },
+  { to: '/bookmarks', label: 'Bookmarks', icon: Bookmark },
+  { to: '/trending', label: 'Trending', icon: TrendingUp },
+  { to: '/invite', label: 'Invite', icon: UserPlus },
+  { to: '/settings', label: 'Settings', icon: Settings },
+]
+
+/** Mobile bottom bar (round 8): five slots + profile. Reels takes the
+ *  slot Search used to have; Search stays one tap away from the top of
+ *  the Discover page and in the desktop sidebar. */
+const MOBILE_NAV = [
+  { to: '/', label: 'Home', icon: Home },
+  { to: '/discover', label: 'Discover', icon: Compass },
+  { to: '/reels', label: 'Reels', icon: Clapperboard },
+  { to: '/messages', label: 'Messages', icon: MessageCircle },
+  { to: '/groups', label: 'Groups', icon: Users },
+]
+
+export default function Layout({ children }: { children: ReactNode }) {
+  const { user, profile, signOut } = useAuth()
+  const nav = profile?.is_admin
+    ? [...NAV, { to: '/admin', label: 'Moderation', icon: ShieldCheck }]
+    : NAV
+  const { theme, setTheme } = useTheme()
+  const queryClient = useQueryClient()
+
+  const { data: unread = 0 } = useQuery({
+    queryKey: ['unread-notifications', profile?.id],
+    enabled: !!profile,
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const { count } = await supabase
+        .from('notifications')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', profile!.id)
+        .eq('is_read', false)
+      return count ?? 0
+    },
+  })
+
+  // Live badge updates while the app is open.
+  useEffect(() => {
+    if (!profile) return
+    const channel = supabase
+      .channel(`layout-badges-${profile.id}`)
+      .on('postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${profile.id}` },
+        () => { void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] }) })
+      .subscribe()
+    return () => { void supabase.removeChannel(channel) }
+  }, [profile?.id, queryClient])
+
+  const linkCls = ({ isActive }: { isActive: boolean }) =>
+    `flex items-center gap-3 rounded-2xl px-4 py-2.5 font-medium transition ${
+      isActive
+        ? 'bg-brand-gradient-soft text-zinc-900 dark:text-white'
+        : 'text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-300 dark:hover:bg-zinc-800'
+    }`
+
+  return (
+    <div className="mx-auto flex min-h-screen w-full max-w-7xl">
+      {/* Desktop / tablet sidebar */}
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col gap-1 border-r border-zinc-200/70 p-4 dark:border-zinc-800 md:flex">
+        <Link to="/" className="mb-4 flex items-center gap-2 px-2" aria-label="Rifav home">
+          <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
+          <span className="text-gradient text-2xl font-extrabold tracking-tight">Rifav</span>
+        </Link>
+        <nav className="flex flex-col gap-1" aria-label="Main">
+          {nav.map(({ to, label, icon: Icon }) => (
+            <NavLink key={to} to={to} end={to === '/'} className={linkCls}>
+              <span className="relative">
+                <Icon className="h-5 w-5" />
+                {to === '/notifications' && unread > 0 && (
+                  <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-pink px-1 text-[10px] font-bold text-white">
+                    {unread > 99 ? '99+' : unread}
+                  </span>
+                )}
+              </span>
+              {label}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="mt-auto flex flex-col gap-2">
+          <button
+            type="button"
+            className="btn-ghost justify-start"
+            onClick={() => setTheme(theme === 'dark' ? 'light' : theme === 'light' ? 'system' : 'dark')}
+            aria-label="Toggle theme"
+          >
+            {theme === 'dark' ? <Moon className="h-5 w-5" /> : <Sun className="h-5 w-5" />}
+            Theme: {theme}
+          </button>
+          {!user && (
+            <div className="flex flex-col gap-2">
+              <p className="px-2 text-xs text-zinc-500">You are browsing as a guest.</p>
+              <Link to="/login" className="btn-brand justify-center">Log in</Link>
+              <Link to="/signup" className="btn-ghost justify-center border border-zinc-300 dark:border-zinc-700">
+                Sign up free
+              </Link>
+            </div>
+          )}
+          {profile && (
+            <div className="flex items-center gap-2 rounded-2xl p-2">
+              <Link to={`/profile/${profile.username}`} className="flex min-w-0 flex-1 items-center gap-2">
+                <Avatar profile={profile} size="sm" />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold">{profile.display_name}</span>
+                  <span className="block truncate text-xs text-zinc-500">@{profile.username}</span>
+                </span>
+              </Link>
+              <button type="button" className="btn-ghost !px-2" onClick={() => void signOut()} aria-label="Log out">
+                <LogOut className="h-5 w-5" />
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main column */}
+      <main className="min-w-0 flex-1 px-3 pb-24 pt-4 sm:px-5 md:pb-10">{children}</main>
+
+      {/* Mobile bottom tab bar */}
+      <nav
+        className="glass fixed inset-x-0 bottom-0 z-40 flex items-stretch justify-around border-t border-zinc-200/80 pb-[env(safe-area-inset-bottom)] dark:border-zinc-800 md:hidden"
+        aria-label="Mobile"
+      >
+        {MOBILE_NAV.map(({ to, label, icon: Icon }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={to === '/'}
+            className={({ isActive }) =>
+              `relative flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-medium ${
+                isActive ? 'text-brand-pink' : 'text-zinc-500 dark:text-zinc-400'
+              }`
+            }
+          >
+            <Icon className="h-6 w-6" />
+            {label}
+            {to === '/notifications' && unread > 0 && (
+              <span className="absolute right-1/2 top-1 flex h-4 min-w-4 translate-x-4 items-center justify-center rounded-full bg-brand-pink px-1 text-[10px] font-bold text-white">
+                {unread > 99 ? '99+' : unread}
+              </span>
+            )}
+          </NavLink>
+        ))}
+        {profile ? (
+          <Link
+            to={`/profile/${profile.username}`}
+            className="flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-medium text-zinc-500 dark:text-zinc-400"
+          >
+            <Avatar profile={profile} size="xs" />
+            You
+          </Link>
+        ) : (
+          !user && (
+            <Link
+              to="/login"
+              className="flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-medium text-zinc-500 dark:text-zinc-400"
+            >
+              <LogIn className="h-6 w-6" />
+              Log in
+            </Link>
+          )
+        )}
+      </nav>
+    </div>
+  )
+}

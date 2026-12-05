@@ -1,0 +1,266 @@
+// Core Rifav types — mirrors supabase/schema.sql.
+// Regenerate full types anytime with:
+//   npx supabase gen types typescript --project-id <ref> > src/types/supabase-generated.ts
+
+export type PostVisibility = 'public' | 'followers' | 'private' | 'circle'
+export type PostKind = 'post' | 'repost' | 'quote' | 'voice' | 'confession'
+export type GroupPrivacy = 'public' | 'private'
+export type GroupRole = 'owner' | 'admin' | 'moderator' | 'member'
+export type NotificationType =
+  | 'like' | 'comment' | 'reply' | 'follow' | 'follow_request'
+  | 'mention' | 'repost' | 'group_invite' | 'message' | 'badge'
+
+export interface Profile {
+  id: string
+  username: string
+  display_name: string
+  bio: string
+  avatar_url: string | null
+  cover_url: string | null
+  website: string | null
+  location: string | null
+  is_private: boolean
+  focus_mode: boolean
+  hide_follow_counts: boolean
+  quiet_hours_enabled: boolean
+  quiet_hours_start: string | null
+  quiet_hours_end: string | null
+  followers_count: number
+  following_count: number
+  posts_count: number
+  is_admin: boolean
+  is_verified: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface Post {
+  id: string
+  author_id: string
+  content: string
+  kind: PostKind
+  visibility: PostVisibility
+  original_post_id: string | null
+  group_id: string | null
+  is_anonymous: boolean
+  audio_url: string | null
+  audio_duration_sec: number | null
+  scheduled_for: string | null
+  published_at: string
+  edited_at: string | null
+  like_count: number
+  comment_count: number
+  repost_count: number
+  view_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface PostMedia {
+  id: string
+  post_id: string
+  media_type: 'image' | 'video'
+  url: string
+  position: number
+  created_at: string
+}
+
+export interface PostWithAuthor extends Post {
+  author: Profile
+  media: PostMedia[]
+  poll: Poll | null
+}
+
+export interface Comment {
+  id: string
+  post_id: string
+  author_id: string
+  parent_id: string | null
+  content: string
+  like_count: number
+  edited_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface CommentWithAuthor extends Comment {
+  author: Profile
+  replies?: CommentWithAuthor[]
+}
+
+export interface Poll {
+  id: string
+  post_id: string
+  question: string
+  options: string[]
+  expires_at: string | null
+  total_votes: number
+  created_at: string
+}
+
+export interface Story {
+  id: string
+  author_id: string
+  media_type: 'image' | 'text'
+  media_url: string | null
+  text_content: string
+  background: string
+  view_count: number
+  expires_at: string
+  created_at: string
+}
+
+export interface StoryWithAuthor extends Story {
+  author: Profile
+}
+
+export interface StoryLike {
+  story_id: string
+  user_id: string
+  created_at: string
+}
+
+export interface StoryComment {
+  id: string
+  story_id: string
+  user_id: string
+  content: string
+  created_at: string
+}
+
+export interface StoryCommentWithAuthor extends StoryComment {
+  author: Profile
+}
+
+export interface MoodStatus {
+  id: string
+  user_id: string
+  emoji: string
+  text: string
+  expires_at: string
+  created_at: string
+}
+
+export interface Group {
+  id: string
+  name: string
+  slug: string
+  description: string
+  rules: string
+  cover_url: string | null
+  privacy: GroupPrivacy
+  owner_id: string
+  allow_confessions: boolean
+  member_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface GroupMember {
+  group_id: string
+  user_id: string
+  role: GroupRole
+  status: 'pending' | 'member' | 'banned'
+  joined_at: string
+}
+
+export interface Conversation {
+  id: string
+  kind: 'direct' | 'group'
+  title: string | null
+  group_id: string | null
+  created_by: string | null
+  is_request: boolean
+  last_message_at: string
+  created_at: string
+}
+
+export interface ConversationWithPeers extends Conversation {
+  members: Profile[]
+  last_message: Message | null
+  unread_count: number
+}
+
+export interface Message {
+  id: string
+  conversation_id: string
+  sender_id: string
+  content: string
+  media_url: string | null
+  media_type: 'image' | 'audio' | null
+  reply_to_id: string | null
+  is_deleted: boolean
+  created_at: string
+}
+
+export interface AppNotification {
+  id: string
+  user_id: string
+  actor_id: string | null
+  type: NotificationType
+  post_id: string | null
+  comment_id: string | null
+  group_id: string | null
+  conversation_id: string | null
+  is_read: boolean
+  created_at: string
+}
+
+export interface NotificationWithActor extends AppNotification {
+  actor: Profile | null
+}
+
+export interface GroupPost {
+  id: string
+  group_id: string
+  post_id: string
+  status: 'pending' | 'approved' | 'rejected'
+  reviewed_by: string | null
+  created_at: string
+}
+
+export type ReportStatus = 'open' | 'reviewed' | 'actioned' | 'dismissed'
+
+export interface Report {
+  id: string
+  reporter_id: string
+  reported_user_id: string | null
+  post_id: string | null
+  comment_id: string | null
+  group_id: string | null
+  reason: string
+  status: ReportStatus
+  reviewed_by: string | null
+  created_at: string
+}
+
+export interface PushSubscriptionRow {
+  id: string
+  user_id: string
+  endpoint: string
+  subscription: Record<string, unknown>
+  user_agent: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Badge {
+  id: string
+  name: string
+  description: string
+  icon: string
+}
+
+export interface DailyPrompt {
+  id: string
+  prompt_date: string
+  question: string
+  created_at: string
+}
+
+export const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🔥', '👏'] as const
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number]
+
+/** The select string used to fetch a post together with its author and media. */
+export const POST_SELECT =
+  '*, author:profiles!posts_author_id_fkey(*), media:post_media(*), poll:polls(*)'

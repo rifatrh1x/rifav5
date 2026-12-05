@@ -1,0 +1,35 @@
+import type { Profile } from '../types/database'
+
+const SIZES = { xs: 'h-7 w-7 text-[10px]', sm: 'h-9 w-9 text-xs', md: 'h-11 w-11 text-sm', lg: 'h-16 w-16 text-xl', xl: 'h-24 w-24 text-3xl' }
+
+export default function Avatar({
+  profile,
+  size = 'md',
+  ring = false,
+}: {
+  profile: Pick<Profile, 'avatar_url' | 'display_name' | 'username'> | null | undefined
+  size?: keyof typeof SIZES
+  ring?: boolean
+}) {
+  const name = profile?.display_name || profile?.username || '?'
+  const initials = name.trim().slice(0, 2).toUpperCase()
+  const ringCls = ring ? 'ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950' : ''
+  if (profile?.avatar_url) {
+    return (
+      <img
+        src={profile.avatar_url}
+        alt={`${name}'s avatar`}
+        loading="lazy"
+        className={`${SIZES[size]} ${ringCls} shrink-0 rounded-full object-cover`}
+      />
+    )
+  }
+  return (
+    <div
+      aria-label={`${name}'s avatar`}
+      className={`${SIZES[size]} ${ringCls} flex shrink-0 items-center justify-center rounded-full bg-brand-gradient font-bold text-white`}
+    >
+      {initials}
+    </div>
+  )
+}

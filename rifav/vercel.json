@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","rewrites":[{"destination":"/api/share-post?id=:id","source":"/share/post/:id"},{"destination":"/index.html","source":"/(.*)"}]}

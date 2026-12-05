@@ -1,0 +1,151 @@
+import { useState, type FormEvent } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { supabase } from '../lib/supabase'
+
+const INTERESTS = ['Music', 'Travel', 'Food', 'Sports', 'Tech', 'Art', 'Books', 'Gaming', 'Fashion', 'Nature', 'Movies', 'Fitness']
+
+export default function Signup() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  // Guests who were prompted to sign up mid-browse come back to where they were.
+  const rawFrom = (location.state as { from?: string } | null)?.from
+  const from = rawFrom && rawFrom.startsWith('/') && rawFrom !== '/login' && rawFrom !== '/signup' ? rawFrom : '/'
+  const [step, setStep] = useState(1)
+  const [displayName, setDisplayName] = useState('')
+  const [username, setUsername] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [interests, setInterests] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  function toggleInterest(name: string) {
+    setInterests((prev) => (prev.includes(name) ? prev.filter((i) => i !== name) : [...prev, name]))
+  }
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault()
+    setError(null)
+    const cleanUsername = username.trim().toLowerCase()
+    if (!/^[a-z0-9_.]{3,24}$/.test(cleanUsername)) {
+      setError('Username must be 3–24 characters: lowercase letters, numbers, dots or underscores.')
+      return
+    }
+    if (password.length < 6) { setError('Password must be at least 6 characters.'); return }
+    setBusy(true)
+    const { data, error: err } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        emailRedirectTo: window.location.origin,
+        data: { username: cleanUsername, display_name: displayName.trim() || cleanUsername },
+      },
+    })
+    if (err) { setBusy(false); setError(err.message); return }
+
+    // If email confirmation is off, a session exists right away: save interests as the bio seed.
+    if (data.session && data.user) {
+      await supabase.from('profiles').update({
+        bio: interests.length ? `Into: ${interests.join(' · ')}` : '',
+      }).eq('id', data.user.id)
+      setBusy(false)
+      navigate(from, { replace: true })
+      return
+    }
+    setBusy(false)
+    setNotice('Account created! Check your email to verify your address, then log in.')
+  }
+
+  async function google() {
+    setError(null)
+    const { error: err } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: `${window.location.origin}${from}` },
+    })
+    if (err) setError(err.message)
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-brand-gradient-soft px-4 py-10">
+      <div className="card w-full max-w-md p-8">
+        <div className="mb-6 text-center">
+          <img src="/logo.png" alt="Rifav logo" className="mx-auto h-14 w-14 rounded-2xl" />
+          <h1 className="text-gradient mt-3 text-3xl font-extrabold">Join Rifav</h1>
+          <p className="mt-1 text-sm text-zinc-500">Free forever. Your people, your vibe.</p>
+        </div>
+
+        {step === 1 && (
+          <div>
+            <p className="mb-3 text-sm font-medium">Pick a few interests (you can skip this):</p>
+            <div className="flex flex-wrap gap-2">
+              {INTERESTS.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={interests.includes(name)}
+                  onClick={() => toggleInterest(name)}
+                  className={`rounded-full px-4 py-2 text-sm font-medium transition ${
+                    interests.includes(name)
+                      ? 'bg-brand-gradient text-white'
+                      : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="btn-brand mt-5 w-full" onClick={() => setStep(2)}>Continue</button>
+            <p className="mt-3 text-center text-sm">
+              <Link to="/" className="font-medium text-zinc-500 hover:underline">← Continue browsing as a guest</Link>
+            </p>
+            <p className="mt-4 text-center text-sm text-zinc-500">
+              Already have an account?{' '}
+              <Link to="/login" state={{ from }} className="font-semibold text-brand-violet hover:underline">Log in</Link>
+            </p>
+          </div>
+        )}
+
+        {step === 2 && (
+          <form onSubmit={onSubmit} className="space-y-3">
+            <div>
+              <label className="mb-1 block text-sm font-medium" htmlFor="su-name">Display name</label>
+              <input id="su-name" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)}
+                autoComplete="name" placeholder="Your name" />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium" htmlFor="su-username">Username</label>
+              <input id="su-username" required className="input" value={username} onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username" placeholder="yourname" />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium" htmlFor="su-email">Email</label>
+              <input id="su-email" type="email" required className="input" value={email}
+                onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder="you@example.com" />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium" htmlFor="su-password">Password</label>
+              <input id="su-password" type="password" required className="input" value={password}
+                onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" placeholder="At least 6 characters" />
+            </div>
+            {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+            {notice && <p role="status" className="text-sm text-emerald-600">{notice}</p>}
+            <button type="submit" className="btn-brand w-full" disabled={busy}>{busy ? 'Creating…' : 'Create free account'}</button>
+            <button type="button" className="btn-ghost w-full border border-zinc-300 dark:border-zinc-700" onClick={() => void google()}>
+              Continue with Google
+            </button>
+            <button type="button" className="w-full text-sm text-zinc-500 hover:underline" onClick={() => setStep(1)}>
+              ← Back to interests
+            </button>
+            <p className="text-center text-xs text-zinc-400">
+              By signing up you agree to Rifav's{' '}
+              <Link to="/terms" className="font-medium text-brand-violet hover:underline">Terms of Service</Link>,{' '}
+              <Link to="/privacy" className="font-medium text-brand-violet hover:underline">Privacy Policy</Link> and{' '}
+              <Link to="/guidelines" className="font-medium text-brand-violet hover:underline">Community Guidelines</Link>.
+            </p>
+          </form>
+        )}
+      </div>
+    </div>
+  )
+}
