@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { Link, NavLink } from 'react-router-dom'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, TrendingUp, UserPlus, Users,
@@ -56,6 +56,14 @@ export default function Layout({ children }: { children: ReactNode }) {
     : NAV
   const { theme, setTheme } = useTheme()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [headerQuery, setHeaderQuery] = useState('')
+
+  function submitHeaderSearch(e: FormEvent) {
+    e.preventDefault()
+    const q = headerQuery.trim()
+    navigate(q ? `/search?q=${encodeURIComponent(q)}` : '/search')
+  }
 
   const { data: unread = 0 } = useQuery({
     queryKey: ['unread-notifications', profile?.id],
@@ -91,9 +99,41 @@ export default function Layout({ children }: { children: ReactNode }) {
     }`
 
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-7xl">
+    <div className="min-h-screen w-full">
+      {/* Sticky top header (Facebook-style): logo + search, always one tap away */}
+      <header className="glass sticky top-0 z-50 border-b border-zinc-200/80 pt-[env(safe-area-inset-top)] dark:border-zinc-800">
+        <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-3 px-3 sm:px-5">
+          <Link to="/" className="flex shrink-0 items-center gap-2" aria-label="Rifav home">
+            <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
+            <span className="text-gradient hidden text-2xl font-extrabold tracking-tight min-[420px]:block">Rifav</span>
+          </Link>
+          <form onSubmit={submitHeaderSearch} className="mx-auto w-full max-w-md flex-1" role="search">
+            <label className="sr-only" htmlFor="header-search">Search Rifav</label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-zinc-400" aria-hidden />
+              <input
+                id="header-search"
+                type="search"
+                className="w-full rounded-full bg-zinc-100 py-2.5 pl-10 pr-4 text-[15px] outline-none transition placeholder:text-zinc-400 focus:ring-2 focus:ring-brand-pink/50 dark:bg-zinc-800"
+                placeholder="Search Rifav"
+                value={headerQuery}
+                onChange={(e) => setHeaderQuery(e.target.value)}
+              />
+            </div>
+          </form>
+          {profile ? (
+            <Link to={`/profile/${profile.username}`} className="shrink-0" aria-label="Your profile">
+              <Avatar profile={profile} size="sm" />
+            </Link>
+          ) : (
+            <Link to="/login" className="btn-brand shrink-0 !px-4 !py-2 text-sm">Log in</Link>
+          )}
+        </div>
+      </header>
+
+    <div className="mx-auto flex w-full max-w-7xl">
       {/* Desktop / tablet sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col gap-1 border-r border-zinc-200/70 p-4 dark:border-zinc-800 md:flex">
+      <aside className="sticky top-14 hidden h-[calc(100vh-3.5rem)] w-64 shrink-0 flex-col gap-1 border-r border-zinc-200/70 p-4 dark:border-zinc-800 md:flex">
         <Link to="/" className="mb-4 flex items-center gap-2 px-2" aria-label="Rifav home">
           <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
           <span className="text-gradient text-2xl font-extrabold tracking-tight">Rifav</span>
@@ -197,6 +237,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           )
         )}
       </nav>
+    </div>
     </div>
   )
 }

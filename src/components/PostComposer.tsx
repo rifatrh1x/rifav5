@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, CalendarClock, Globe2, ImagePlus, Lock, Mic, Users, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { BarChart3, CalendarClock, Camera, Clock, Globe2, ImagePlus, Lock, Mic, PenLine, StickyNote, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
@@ -15,11 +15,40 @@ const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[
   { value: 'private', label: 'Only me', icon: Lock },
 ]
 
-export default function PostComposer({ groupId, onPosted }: { groupId?: string; onPosted?: () => void }) {
+export type ComposerMode = 'post' | 'story' | 'note'
+
+const MOODS = ['😊', '😌', '🤩', '😴', '🥰', '🤔', '😎', '🌧️']
+/** mood_statuses.text is capped at 60 chars in the database, so Notes are too. */
+const NOTE_MAX = 60
+const STORY_TEXT_MAX = 120
+
+/**
+ * The one unified composer: Post | Story (Vibe) | Note (mood).
+ * In a group context only Post mode exists. `mode`/`onModeChange` let the
+ * Feed open it straight into Story mode from the Vibes strip.
+ */
+export default function PostComposer({
+  groupId,
+  onPosted,
+  mode: modeProp,
+  onModeChange,
+}: {
+  groupId?: string
+  onPosted?: () => void
+  mode?: ComposerMode
+  onModeChange?: (mode: ComposerMode) => void
+}) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
+  const storyFileRef = useRef<HTMLInputElement>(null)
+  const [internalMode, setInternalMode] = useState<ComposerMode>('post')
+  const mode: ComposerMode = groupId ? 'post' : (modeProp ?? internalMode)
+  function setMode(next: ComposerMode) {
+    setInternalMode(next)
+    onModeChange?.(next)
+  }
   const [content, setContent] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [visibility, setVisibility] = useState<PostVisibility>('public')
@@ -31,6 +60,16 @@ export default function PostComposer({ groupId, onPosted }: { groupId?: string; 
   const [pollQuestion, setPollQuestion] = useState('')
   const [pollOptions, setPollOptions] = useState(['', ''])
   const [error, setError] = useState<string | null>(null)
+  // Story (Vibe) mode state
+  const [storyText, setStoryText] = useState('')
+  const [storyFile, setStoryFile] = useState<File | null>(null)
+  const [storyError, setStoryError] = useState<string | null>(null)
+  const [storyDone, setStoryDone] = useState(false)
+  // Note (mood) mode state
+  const [noteEmoji, setNoteEmoji] = useState('😊')
+  const [noteText, setNoteText] = useState('')
+  const [noteError, setNoteError] = useState<string | null>(null)
+  const [noteDone, setNoteDone] = useState(false)
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -125,6 +164,68 @@ export default function PostComposer({ groupId, onPosted }: { groupId?: string; 
 
   const canPost = (content.trim().length > 0 || files.length > 0 || !!voice) && !mutation.isPending
 
+  // ---- Story mode: a Vibe in the stories table (24 hours) ----
+  const storyMutation = useMutation({
+    mutationFn: async () => {
+      if (!user) throw new Error('You must be logged in.')
+      if (storyFile) {
+        const prepared = await compressImage(storyFile)
+        const { url } = await uploadToBucket('stories', user.id, prepared, 'jpg')
+        const { error: err } = await supabase.from('stories').insert({
+          author_id: user.id, media_type: 'image', media_url: url,
+        })
+        if (err) throw err
+      } else {
+        const { error: err } = await supabase.from('stories').insert({
+          author_id: user.id, media_type: 'text', text_content: storyText.trim(),
+        })
+        if (err) throw err
+      }
+    },
+    onSuccess: () => {
+      setStoryText('')
+      setStoryFile(null)
+      setStoryError(null)
+      setStoryDone(true)
+      void queryClient.invalidateQueries({ queryKey: ['stories'] })
+    },
+    onError: (err: Error) => { setStoryDone(false); setStoryError(err.message) },
+  })
+  const canStory = (!!storyFile || storyText.trim().length > 0) && !storyMutation.isPending
+
+  // ---- Note mode: note + mood, stored exactly like the old MoodSetter
+  // (mood_statuses: delete the current row, insert the new one; 24h expiry).
+  const { data: myNote } = useQuery({
+    queryKey: ['my-mood', user?.id],
+    enabled: !!user && !groupId,
+    queryFn: async () => {
+      const { data } = await supabase.from('mood_statuses').select('*')
+        .eq('user_id', user!.id).gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false }).limit(1).maybeSingle()
+      return data
+    },
+  })
+  const noteMutation = useMutation({
+    mutationFn: async () => {
+      if (!user) throw new Error('You must be logged in.')
+      const { error: delError } = await supabase.from('mood_statuses').delete().eq('user_id', user.id)
+      if (delError) throw delError
+      const { error: err } = await supabase.from('mood_statuses').insert({
+        user_id: user.id, emoji: noteEmoji, text: noteText.trim(),
+      })
+      if (err) throw err
+    },
+    onSuccess: () => {
+      setNoteError(null)
+      setNoteDone(true)
+      void queryClient.invalidateQueries({ queryKey: ['my-mood'] })
+      void queryClient.invalidateQueries({ queryKey: ['mood-notes'] })
+      void queryClient.invalidateQueries({ queryKey: ['profile-mood'] })
+    },
+    onError: (err: Error) => { setNoteDone(false); setNoteError(err.message) },
+  })
+  const canNote = (noteText.trim().length > 0 || noteEmoji !== (myNote?.emoji ?? '')) && !noteMutation.isPending
+
   // Guests see a teaser instead of the editor — tapping it opens the
   // "Log in to continue" prompt rather than a dead form.
   if (!user) {
@@ -145,8 +246,33 @@ export default function PostComposer({ groupId, onPosted }: { groupId?: string; 
     )
   }
 
+  const TABS: { value: ComposerMode; label: string; icon: typeof PenLine }[] = [
+    { value: 'post', label: 'Post', icon: PenLine },
+    { value: 'story', label: 'Story', icon: Camera },
+    { value: 'note', label: 'Note', icon: StickyNote },
+  ]
+
   return (
-    <section className="card p-4" aria-label="Create a post">
+    <section className="card p-4" aria-label="Share your vibe">
+      {!groupId && (
+        <div className="mb-3 flex gap-1 rounded-full bg-zinc-100 p-1 dark:bg-zinc-800" role="tablist" aria-label="What do you want to share?">
+          {TABS.map(({ value, label, icon: Icon }) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={mode === value}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition ${
+                mode === value ? 'bg-brand-gradient text-white shadow-soft' : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100'
+              }`}
+              onClick={() => setMode(value)}
+            >
+              <Icon className="h-4 w-4" /> {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {mode === 'post' && (
       <div className="flex gap-3">
         <Avatar profile={profile} />
         <div className="min-w-0 flex-1">
@@ -274,6 +400,106 @@ export default function PostComposer({ groupId, onPosted }: { groupId?: string; 
           {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
         </div>
       </div>
+      )}
+
+      {mode === 'story' && (
+        <div className="flex gap-3">
+          <Avatar profile={profile} />
+          <div className="min-w-0 flex-1">
+            <p className="flex items-center gap-1.5 text-sm font-semibold">
+              <Clock className="h-4 w-4 text-brand-pink" /> Vibe for 24 hours
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-500">Your Story shows in the Vibes strip and disappears after 24 hours.</p>
+            <label className="sr-only" htmlFor="composer-story-text">Write a text Story</label>
+            <textarea
+              id="composer-story-text"
+              value={storyText}
+              onChange={(e) => { setStoryText(e.target.value); setStoryDone(false) }}
+              rows={2}
+              maxLength={STORY_TEXT_MAX}
+              placeholder="Write a text Vibe…"
+              disabled={!!storyFile}
+              className="mt-2 w-full resize-none bg-transparent text-[15px] outline-none placeholder:text-zinc-400 disabled:opacity-50"
+            />
+            {storyFile && (
+              <p className="mb-2 flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-1 text-xs dark:bg-zinc-800">
+                📷 {storyFile.name.slice(0, 26)}
+                <button type="button" aria-label="Remove photo" onClick={() => setStoryFile(null)}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-1 border-t border-zinc-200/70 pt-3 dark:border-zinc-800">
+              <input
+                ref={storyFileRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) { setStoryFile(f); setStoryDone(false) } e.target.value = '' }}
+              />
+              <button type="button" className="btn-ghost !px-2.5" onClick={() => storyFileRef.current?.click()} aria-label="Add a photo Story">
+                <ImagePlus className="h-5 w-5 text-brand-violet" />
+              </button>
+              <span className="text-xs text-zinc-400">{storyText.trim().length}/{STORY_TEXT_MAX}</span>
+              <button
+                type="button"
+                className="btn-brand ml-auto !px-5 !py-2 text-sm"
+                disabled={!canStory}
+                onClick={() => storyMutation.mutate()}
+              >
+                {storyMutation.isPending ? 'Sharing…' : 'Share Story'}
+              </button>
+            </div>
+            {storyDone && <p className="mt-2 text-sm font-medium text-emerald-500">Your Vibe is live for 24 hours 🎉</p>}
+            {storyError && <p role="alert" className="mt-2 text-sm text-red-500">{storyError}</p>}
+          </div>
+        </div>
+      )}
+
+      {mode === 'note' && (
+        <div className="flex gap-3">
+          <Avatar profile={profile} />
+          <div className="min-w-0 flex-1">
+            <p className="flex items-center gap-1.5 text-sm font-semibold">
+              <span aria-hidden>{myNote?.emoji ?? noteEmoji}</span> Set your mood today
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              {myNote
+                ? <>Your note now: {myNote.emoji}{myNote.text ? ` — ${myNote.text}` : ''} · disappears in 24 hours and shows above your chats.</>
+                : 'Add a short note with your mood — it shows above your chats for 24 hours.'}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="Pick your mood">
+              {MOODS.map((m) => (
+                <button key={m} type="button" aria-label={`Mood ${m}`} aria-pressed={noteEmoji === m}
+                  className={`rounded-full p-1 text-xl transition hover:scale-125 ${noteEmoji === m ? 'bg-brand-gradient-soft' : ''}`}
+                  onClick={() => { setNoteEmoji(m); setNoteDone(false) }}>{m}</button>
+              ))}
+            </div>
+            <label className="sr-only" htmlFor="composer-note-text">Write a short note</label>
+            <input
+              id="composer-note-text"
+              className="input mt-2"
+              placeholder="Write a short note…"
+              maxLength={NOTE_MAX}
+              value={noteText}
+              onChange={(e) => { setNoteText(e.target.value); setNoteDone(false) }}
+            />
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-xs text-zinc-400">{noteText.trim().length}/{NOTE_MAX}</span>
+              <button
+                type="button"
+                className="btn-brand ml-auto !px-5 !py-2 text-sm"
+                disabled={!canNote}
+                onClick={() => noteMutation.mutate()}
+              >
+                {noteMutation.isPending ? 'Saving…' : myNote ? 'Update note' : 'Set note'}
+              </button>
+            </div>
+            {noteDone && <p className="mt-2 text-sm font-medium text-emerald-500">Note set for 24 hours ✨</p>}
+            {noteError && <p role="alert" className="mt-2 text-sm text-red-500">Could not save your note: {noteError}</p>}
+          </div>
+        </div>
+      )}
     </section>
   )
 }
