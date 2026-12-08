@@ -20,7 +20,9 @@ interface PendingPostRow {
 }
 import Avatar from '../components/Avatar'
 import PostComposer from '../components/PostComposer'
-import PostCard, { PostCardSkeleton } from '../components/PostCard'
+import PostCard from '../components/PostCard'
+import EmptyState from '../components/EmptyState'
+import { ListSkeleton } from '../components/Skeletons'
 
 function slugify(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'group'
@@ -336,12 +338,22 @@ export default function Groups() {
         </form>
       )}
 
-      {isLoading && <PostCardSkeleton />}
+      {isLoading && <ListSkeleton rows={3} label="Loading groups" />}
       {groups?.length === 0 && (
-        <div className="card p-8 text-center">
-          <p className="font-semibold">No groups yet 🏕️</p>
-          <p className="mt-1 text-sm text-zinc-500">Create the first one and invite your people.</p>
-        </div>
+        <EmptyState
+          icon={Users}
+          title="No groups yet"
+          subtitle="Create the first one and invite your people."
+          action={(
+            <button
+              type="button"
+              className="btn-brand !px-4 !py-2 text-sm"
+              onClick={() => { if (!requireAuth()) return; setShowCreate(true) }}
+            >
+              <Plus className="h-4 w-4" /> Create group
+            </button>
+          )}
+        />
       )}
 
       {!selected && (
@@ -373,7 +385,7 @@ export default function Groups() {
         <div className="space-y-4">
           <section className="card overflow-hidden" aria-label="Group details">
             <div className="h-28 w-full bg-brand-gradient">
-              {selected.cover_url && <img src={selected.cover_url} alt="" className="h-full w-full object-cover" />}
+              {selected.cover_url && <img src={selected.cover_url} alt="" decoding="async" className="img-fade h-full w-full object-cover" />}
             </div>
             <div className="p-4">
               <button type="button" className="mb-2 text-sm font-medium text-brand-violet hover:underline" onClick={() => setSelected(null)}>

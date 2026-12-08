@@ -286,13 +286,13 @@ function ReelItem({
       {/* Comments sheet */}
       {showComments && (
         <div
-          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/60"
+          className="overlay-fade fixed inset-0 z-[70] flex items-end justify-center bg-black/60"
           role="dialog"
           aria-modal="true"
           aria-label="Comments"
           onClick={(e) => { if (e.target === e.currentTarget) setShowComments(false) }}
         >
-          <div className="flex max-h-[72vh] w-full max-w-md flex-col rounded-t-4xl bg-white p-4 dark:bg-zinc-900">
+          <div className="modal-pop flex max-h-[72vh] w-full max-w-md flex-col rounded-t-4xl bg-white p-4 dark:bg-zinc-900">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="font-bold">Comments</h2>
               <button type="button" className="btn-ghost !px-2" onClick={() => setShowComments(false)} aria-label="Close comments">

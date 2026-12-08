@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Hash, Search as SearchIcon, Users } from 'lucide-react'
+import { Hash, Search as SearchIcon, SearchX, Users } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { POST_SELECT, type Group, type PostWithAuthor, type Profile } from '../types/database'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostCard from '../components/PostCard'
+import EmptyState from '../components/EmptyState'
+import { ListSkeleton, PostCardSkeleton } from '../components/Skeletons'
 
 export default function Search() {
   const [params, setParams] = useSearchParams()
@@ -32,7 +34,7 @@ export default function Search() {
   const q = debounced.trim()
   const enabled = q.length >= 2
 
-  const { data: people } = useQuery({
+  const { data: people, isLoading: peopleLoading } = useQuery({
     queryKey: ['search-people', q],
     enabled,
     queryFn: async () => {
@@ -41,7 +43,7 @@ export default function Search() {
       return (data ?? []) as unknown as Profile[]
     },
   })
-  const { data: groups } = useQuery({
+  const { data: groups, isLoading: groupsLoading } = useQuery({
     queryKey: ['search-groups', q],
     enabled,
     queryFn: async () => {
@@ -50,7 +52,7 @@ export default function Search() {
       return (data ?? []) as unknown as Group[]
     },
   })
-  const { data: posts } = useQuery({
+  const { data: posts, isLoading: postsLoading } = useQuery({
     queryKey: ['search-posts', q],
     enabled,
     queryFn: async () => {
@@ -74,7 +76,8 @@ export default function Search() {
     },
   })
 
-  const nothing = enabled && !people?.length && !groups?.length && !posts?.length
+  const searching = enabled && (peopleLoading || groupsLoading || postsLoading)
+  const nothing = enabled && !searching && !people?.length && !groups?.length && !posts?.length
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
@@ -99,11 +102,24 @@ export default function Search() {
         </section>
       )}
 
-      {nothing && (
-        <div className="card p-8 text-center">
-          <p className="font-semibold">No results for “{q}”</p>
-          <p className="mt-1 text-sm text-zinc-500">Try a different name, group or hashtag.</p>
+      {searching && (
+        <div className="space-y-4" aria-label="Searching">
+          <ListSkeleton rows={2} label="Searching people and groups" />
+          <PostCardSkeleton />
         </div>
+      )}
+
+      {nothing && (
+        <EmptyState
+          icon={SearchX}
+          title={`No results for "${q}"`}
+          subtitle="Try checking your spelling, or search for a different name, group or hashtag."
+          action={(
+            <button type="button" className="btn-ghost border border-zinc-300 !px-4 dark:border-zinc-700" onClick={() => setInput('')}>
+              Clear search
+            </button>
+          )}
+        />
       )}
 
       {people && people.length > 0 && (

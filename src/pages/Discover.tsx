@@ -6,6 +6,8 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { POST_SELECT, type PostWithAuthor } from '../types/database'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
+import EmptyState from '../components/EmptyState'
+import { Compass } from 'lucide-react'
 
 const PAGE_SIZE = 10
 
@@ -85,10 +87,11 @@ export default function Discover() {
         </div>
       )}
       {feed.isSuccess && posts.length === 0 && (
-        <div className="card p-8 text-center">
-          <p className="text-lg font-semibold">Nothing here yet ✨</p>
-          <p className="mt-1 text-sm text-zinc-500">When people post publicly, their posts show up here.</p>
-        </div>
+        <EmptyState
+          icon={Compass}
+          title="Nothing here yet"
+          subtitle="When people post publicly, their posts show up here."
+        />
       )}
       {posts.map((post) => <PostCard key={post.id} post={post} />)}
       <div ref={sentinelRef} aria-hidden />

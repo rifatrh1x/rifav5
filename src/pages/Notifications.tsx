@@ -7,6 +7,8 @@ import { useAuth } from '../context/AuthContext'
 import type { NotificationWithActor } from '../types/database'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
+import EmptyState from '../components/EmptyState'
+import { ListSkeleton } from '../components/Skeletons'
 
 const TEXT: Record<string, (name: string) => string> = {
   like: (n) => `${n} liked your post`,
@@ -140,15 +142,17 @@ export default function Notifications() {
         </section>
       )}
 
-      {isLoading && <div className="skeleton h-24 w-full" aria-label="Loading notifications" />}
+      {isLoading && <ListSkeleton rows={4} label="Loading notifications" />}
       {notifications?.length === 0 && (
-        <div className="card p-8 text-center">
-          <p className="font-semibold">All quiet here 🔔</p>
-          <p className="mt-1 text-sm text-zinc-500">Likes, comments, follows and messages will show up here in real time.</p>
-        </div>
+        <EmptyState
+          icon={CheckCheck}
+          title="You're all caught up"
+          subtitle="Likes, comments, follows and messages will show up here in real time."
+        />
       )}
+      {notifications && notifications.length > 0 && (
       <ul className="card divide-y divide-zinc-200/70 overflow-hidden dark:divide-zinc-800">
-        {notifications?.map((n) => (
+        {notifications.map((n) => (
           <li key={n.id}>
             <Link to={hrefFor(n)} className={`flex items-center gap-3 p-4 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${n.is_read ? '' : 'bg-brand-gradient-soft'}`}>
               <Avatar profile={n.actor} size="sm" />
@@ -161,6 +165,7 @@ export default function Notifications() {
           </li>
         ))}
       </ul>
+      )}
     </div>
   )
 }

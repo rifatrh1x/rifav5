@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { POST_SELECT, type PostWithAuthor } from '../types/database'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
+import EmptyState from '../components/EmptyState'
 
 interface Collection { id: string; name: string }
 
@@ -88,10 +89,11 @@ export default function Bookmarks() {
 
       {isLoading && <PostCardSkeleton />}
       {posts?.length === 0 && (
-        <div className="card p-8 text-center">
-          <p className="font-semibold">Nothing saved here yet 🔖</p>
-          <p className="mt-1 text-sm text-zinc-500">Tap the bookmark icon on any post to keep it here, privately.</p>
-        </div>
+        <EmptyState
+          icon={BookmarkIcon}
+          title="Nothing saved here yet"
+          subtitle="Posts you bookmark will appear here — tap the bookmark icon on any post to keep it here, privately."
+        />
       )}
       {posts?.map((post) => <PostCard key={post.id} post={post} />)}
     </div>

@@ -10,6 +10,9 @@ import { POST_SELECT, type Badge, type PostWithAuthor, type Profile as ProfileTy
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
+import EmptyState from '../components/EmptyState'
+import { ProfileHeaderSkeleton, RowSkeleton } from '../components/Skeletons'
+import { Camera, Lock } from 'lucide-react'
 
 export default function ProfilePage() {
   const { username } = useParams<{ username: string }>()
@@ -45,7 +48,7 @@ export default function ProfilePage() {
     },
   })
 
-  const { data: posts } = useQuery({
+  const { data: posts, isLoading: postsLoading } = useQuery({
     queryKey: ['profile-posts', profile?.id],
     enabled: !!profile,
     queryFn: async () => {
@@ -117,7 +120,12 @@ export default function ProfilePage() {
     }
   }
 
-  if (isLoading) return <div className="mx-auto max-w-2xl"><PostCardSkeleton /></div>
+  if (isLoading) return (
+    <div className="mx-auto max-w-2xl space-y-4" aria-label="Loading profile">
+      <ProfileHeaderSkeleton />
+      <PostCardSkeleton />
+    </div>
+  )
   if (!profile) {
     return (
       <div className="card mx-auto max-w-2xl p-8 text-center">
@@ -133,7 +141,7 @@ export default function ProfilePage() {
     <div className="mx-auto w-full max-w-2xl space-y-4">
       <section className="card overflow-hidden" aria-label="Profile header">
         <div className="h-36 w-full bg-brand-gradient sm:h-44">
-          {profile.cover_url && <img src={profile.cover_url} alt="" className="h-full w-full object-cover" />}
+          {profile.cover_url && <img src={profile.cover_url} alt="" decoding="async" className="img-fade h-full w-full object-cover" />}
         </div>
         <div className="p-4 sm:p-5">
           <div className="-mt-14 mb-3 flex items-end justify-between sm:-mt-16">
@@ -249,13 +257,29 @@ export default function ProfilePage() {
         <FollowListModal profile={profile} kind={listKind} onClose={() => setListKind(null)} />
       )}
 
+      {postsLoading && <PostCardSkeleton />}
       {posts?.map((post) => <PostCard key={post.id} post={post} />)}
       {posts?.length === 0 && (
-        <div className="card p-8 text-center text-zinc-500">
-          {profile.is_private && !isOwn && !relation?.following
-            ? 'This account is private. Follow to see their posts.'
-            : 'No posts yet.'}
-        </div>
+        profile.is_private && !isOwn && !relation?.following ? (
+          <EmptyState
+            icon={Lock}
+            title="This account is private"
+            subtitle="Follow to see their posts."
+          />
+        ) : isOwn ? (
+          <EmptyState
+            icon={Camera}
+            title="You haven't posted yet"
+            subtitle="Share your first vibe from the home feed — it will show up here."
+            action={<Link to="/" className="btn-brand">Share your vibe</Link>}
+          />
+        ) : (
+          <EmptyState
+            icon={Camera}
+            title={`${profile.display_name} hasn't posted yet`}
+            subtitle="When they share something, it will appear here."
+          />
+        )
       )}
     </div>
   )
@@ -474,13 +498,13 @@ function FollowListModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-4 sm:items-center"
+      className="overlay-fade fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-4 sm:items-center"
       role="dialog"
       aria-modal="true"
       aria-label={`${title} of ${profile.display_name}`}
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div className="card w-full max-w-md overflow-hidden p-0">
+      <div className="card modal-pop w-full max-w-md overflow-hidden p-0">
         <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <h2 className="font-bold">{title}</h2>
           <button type="button" className="btn-ghost !px-2" onClick={onClose} aria-label="Close list">
@@ -490,15 +514,7 @@ function FollowListModal({
         <div className="max-h-[60vh] overflow-y-auto">
           {isLoading ? (
             <div className="space-y-3 p-4" aria-label="Loading">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="flex animate-pulse items-center gap-3">
-                  <div className="h-11 w-11 rounded-full bg-zinc-200 dark:bg-zinc-800" />
-                  <div className="flex-1 space-y-2">
-                    <div className="h-3 w-1/2 rounded bg-zinc-200 dark:bg-zinc-800" />
-                    <div className="h-3 w-1/3 rounded bg-zinc-200 dark:bg-zinc-800" />
-                  </div>
-                </div>
-              ))}
+              {[0, 1, 2].map((i) => <RowSkeleton key={i} />)}
             </div>
           ) : isError ? (
             <div className="p-8 text-center">

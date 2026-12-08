@@ -6,6 +6,9 @@ import { compressImage, supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { ConversationWithPeers, Message, Profile } from '../types/database'
 import Avatar from '../components/Avatar'
+import EmptyState from '../components/EmptyState'
+import { ChatListSkeleton } from '../components/Skeletons'
+import { MessageCircle } from 'lucide-react'
 
 function peerOf(conv: ConversationWithPeers, myId: string): Profile | undefined {
   return conv.members.find((m) => m.id !== myId) ?? conv.members[0]
@@ -113,7 +116,7 @@ export default function Messages() {
   const fileRef = useRef<HTMLInputElement>(null)
   const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const { data: conversations } = useQuery({
+  const { data: conversations, isLoading: conversationsLoading } = useQuery({
     queryKey: ['conversations', user?.id],
     enabled: !!user,
     queryFn: async () => {
@@ -428,8 +431,19 @@ export default function Messages() {
             )}
           </div>
         )}
+        {conversationsLoading && <ChatListSkeleton />}
         {conversations?.length === 0 && (
-          <p className="px-1 py-4 text-sm text-zinc-500">No conversations yet. Start one with the pencil icon above.</p>
+          <EmptyState
+            bare
+            icon={MessageCircle}
+            title="No conversations yet"
+            subtitle="Find someone you know and say hello — your chats will live here."
+            action={(
+              <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => setShowNew(true)}>
+                <PenSquare className="h-4 w-4" /> Start a chat
+              </button>
+            )}
+          />
         )}
         <ul className="space-y-1">
           {conversations?.map((conv) => {
@@ -472,7 +486,7 @@ export default function Messages() {
                   <>
                     <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
                       onClick={() => setOpenMenuId(null)} />
-                    <div role="menu" className="glass absolute right-1 top-11 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+                    <div role="menu" className="glass modal-pop absolute right-1 top-11 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
                       <button
                         type="button" role="menuitem"
                         className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
@@ -541,7 +555,7 @@ export default function Messages() {
                         ? <p className="italic opacity-70">This message was deleted</p>
                         : <>
                             {msg.media_url && msg.media_type === 'image' && (
-                              <img src={msg.media_url} alt="Shared photo" className="mb-1 max-h-56 rounded-2xl object-cover" />
+                              <img src={msg.media_url} alt="Shared photo" loading="lazy" decoding="async" className="img-fade mb-1 max-h-56 rounded-2xl bg-zinc-200/70 object-cover dark:bg-zinc-800" />
                             )}
                             {msg.media_url && msg.media_type === 'audio' && <audio controls src={msg.media_url} className="mb-1" />}
                             {msg.content && <p className="whitespace-pre-wrap break-words">{msg.content}</p>}

@@ -11,6 +11,7 @@ import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostComposer, { type ComposerMode } from '../components/PostComposer'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
+import EmptyState from '../components/EmptyState'
 
 const PAGE_SIZE = 10
 
@@ -128,8 +129,8 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
       {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
 
       {viewing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Vibe viewer">
-          <div className="relative w-full max-w-sm overflow-hidden rounded-3xl shadow-soft" style={{ background: viewing.background }}>
+        <div className="overlay-fade fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Vibe viewer">
+          <div className="modal-pop relative w-full max-w-sm overflow-hidden rounded-3xl shadow-soft" style={{ background: viewing.background }}>
             <button type="button" className="absolute right-3 top-3 z-10 rounded-full bg-black/40 p-1.5 text-white"
               onClick={() => setViewing(null)} aria-label="Close Vibe">
               <X className="h-5 w-5" />
@@ -140,7 +141,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
               <span className="text-xs text-white/70">{viewing.view_count} views</span>
             </div>
             {viewing.media_type === 'image' && viewing.media_url
-              ? <img src={viewing.media_url} alt="" className="max-h-[55vh] w-full object-cover" />
+              ? <img src={viewing.media_url} alt="" decoding="async" className="img-fade max-h-[55vh] w-full bg-black/20 object-cover" />
               : <p className="flex min-h-64 items-center justify-center p-8 text-center text-2xl font-bold text-white">{viewing.text_content}</p>}
             <div className="space-y-2 bg-black/30 p-3 text-white">
               <div className="flex items-center gap-2">
@@ -527,15 +528,14 @@ export default function Feed() {
           </div>
         )}
         {feed.isSuccess && posts.length === 0 && (
-          <div className="card p-8 text-center">
-            <p className="text-lg font-semibold">Your feed is quiet… for now 🌱</p>
-            <p className="mt-1 text-sm text-zinc-500">
-              {user
-                ? 'Follow people or share your first post to get things moving.'
-                : 'No public posts yet — log in and be the first to share something.'}
-            </p>
-            <Link to="/discover" className="btn-brand mt-4">Explore Discover</Link>
-          </div>
+          <EmptyState
+            icon={Sparkles}
+            title="Your feed is quiet… for now"
+            subtitle={user
+              ? 'Follow people or share your first vibe above to get things moving.'
+              : 'No public posts yet — log in and be the first to share something.'}
+            action={<Link to="/discover" className="btn-brand">Explore Discover</Link>}
+          />
         )}
         {posts.map((post) => <PostCard key={post.id} post={post} />)}
         <div ref={sentinelRef} aria-hidden />
