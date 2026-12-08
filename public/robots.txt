@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /messages
+Disallow: /notifications
+Disallow: /bookmarks
+Disallow: /settings
+Disallow: /admin
+Disallow: /invite
+
+Sitemap: https://rifav-app.vercel.app/sitemap.xml
