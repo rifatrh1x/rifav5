@@ -13,7 +13,17 @@ export default defineConfig({
       workbox: {
         // Adds Web Push handlers (push + notificationclick) to the generated worker.
         importScripts: ['/push-handler.js'],
-        navigateFallback: '/offline.html',
+        // SPA fallback: in-app routes load the app shell. This used to point at
+        // '/offline.html', so EVERY direct navigation (even online, even to real
+        // files like the Google verification page) was answered with the
+        // "You're offline" page. Offline users now get the precached app shell
+        // instead, and the app itself shows its offline states.
+        navigateFallback: '/index.html',
+        // Never let the navigation fallback swallow real files or API calls:
+        // any path whose last segment has an extension (.html verification
+        // files, .xml, .txt, images, the manifest…) and everything under
+        // /api/ must pass through to the network/server untouched.
+        navigateFallbackDenylist: [/^\/api\//, /\/[^/?]+\.[^/]+$/],
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
         runtimeCaching: [
           {
