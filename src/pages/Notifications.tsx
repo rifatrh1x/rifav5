@@ -38,7 +38,7 @@ export default function Notifications() {
   const queryClient = useQueryClient()
   const [actionError, setActionError] = useState<string | null>(null)
 
-  const { data: notifications, isLoading } = useQuery({
+  const { data: notifications, isLoading, isError, refetch } = useQuery({
     queryKey: ['notifications', user?.id],
     enabled: !!user,
     queryFn: async () => {
@@ -57,6 +57,7 @@ export default function Notifications() {
       const { data } = await supabase.from('follow_requests')
         .select('*, requester:profiles!follow_requests_requester_id_fkey(*)')
         .eq('target_id', user!.id).eq('status', 'pending')
+        .order('created_at', { ascending: false }).limit(50)
       return (data ?? []) as unknown as { requester_id: string; requester: NotificationWithActor['actor'] }[]
     },
   })
@@ -143,6 +144,12 @@ export default function Notifications() {
       )}
 
       {isLoading && <ListSkeleton rows={4} label="Loading notifications" />}
+      {isError && (
+        <div className="card p-6 text-center">
+          <p className="font-medium">Notifications couldn't load.</p>
+          <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
+        </div>
+      )}
       {notifications?.length === 0 && (
         <EmptyState
           icon={CheckCheck}

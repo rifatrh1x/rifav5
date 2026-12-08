@@ -34,7 +34,10 @@ export default function Reels() {
       if (!user) query = query.eq('visibility', 'public')
       const { data, error } = await query
         .order('published_at', { ascending: false })
-        .limit(60)
+        // Videos are filtered client-side (media lives in post_media),
+        // so scan a wider window of recent posts — at 60, a busy week
+        // of photo posts could crowd every video out of the feed.
+        .limit(100)
       if (error) throw error
       return ((data ?? []) as unknown as PostWithAuthor[]).filter((p) =>
         (p.media ?? []).some((m) => m.media_type === 'video'),
@@ -134,6 +137,7 @@ function ReelItem({
         .select('*, author:profiles!comments_author_id_fkey(*)')
         .eq('post_id', post.id)
         .order('created_at', { ascending: true })
+        .limit(200)
       if (error) throw error
       return (data ?? []) as unknown as CommentWithAuthor[]
     },

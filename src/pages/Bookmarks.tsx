@@ -20,17 +20,19 @@ export default function Bookmarks() {
     enabled: !!user,
     queryFn: async () => {
       const { data } = await supabase.from('bookmark_collections').select('*')
-        .eq('user_id', user!.id).order('created_at', { ascending: true })
+        .eq('user_id', user!.id).order('created_at', { ascending: true }).limit(50)
       return (data ?? []) as unknown as Collection[]
     },
   })
 
-  const { data: posts, isLoading } = useQuery({
+  const { data: posts, isLoading, isError, refetch } = useQuery({
     queryKey: ['bookmarks', user?.id, activeCollection],
     enabled: !!user,
     queryFn: async () => {
+      // Capped at the 100 most recent saves — this used to fetch every
+      // bookmark row (and then every post) no matter how many there were.
       let bookmarkQuery = supabase.from('bookmarks').select('post_id, created_at')
-        .eq('user_id', user!.id).order('created_at', { ascending: false })
+        .eq('user_id', user!.id).order('created_at', { ascending: false }).limit(100)
       if (activeCollection !== 'all') bookmarkQuery = bookmarkQuery.eq('collection_id', activeCollection)
       const { data: marks, error } = await bookmarkQuery
       if (error) throw error
@@ -88,6 +90,12 @@ export default function Bookmarks() {
       </div>
 
       {isLoading && <PostCardSkeleton />}
+      {isError && (
+        <div className="card p-6 text-center">
+          <p className="font-medium">Your saved posts couldn't load.</p>
+          <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
+        </div>
+      )}
       {posts?.length === 0 && (
         <EmptyState
           icon={BookmarkIcon}

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, CalendarDays, Check, Download, Link2, MapPin, Pencil, Settings as SettingsIcon, Share2, ShieldCheck, X } from 'lucide-react'
+import { Bell, CalendarDays, Check, Clapperboard, Download, Images, Link2, MapPin, Newspaper, Pencil, Play, Settings as SettingsIcon, Share2, ShieldCheck, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
@@ -14,6 +14,16 @@ import EmptyState from '../components/EmptyState'
 import { ProfileHeaderSkeleton, RowSkeleton } from '../components/Skeletons'
 import { Camera, Lock } from 'lucide-react'
 
+/** One row of the Photos / Videos tabs: a media item plus its post id
+ *  (tapping opens that post, pinned on top of the feed — the app's
+ *  existing post-permalink pattern, /?post=<id>). */
+interface ProfileMediaItem {
+  id: string
+  post_id: string
+  url: string
+  created_at: string
+}
+
 export default function ProfilePage() {
   const { username } = useParams<{ username: string }>()
   const { user, refreshProfile } = useAuth()
@@ -23,6 +33,8 @@ export default function ProfilePage() {
   const [copied, setCopied] = useState(false)
   const [followError, setFollowError] = useState<string | null>(null)
   const [listKind, setListKind] = useState<'followers' | 'following' | null>(null)
+  // Facebook-style profile sections: Posts | Photos | Videos.
+  const [tab, setTab] = useState<'posts' | 'photos' | 'videos'>('posts')
 
   const { data: profile, isLoading } = useQuery({
     queryKey: ['profile', username],
@@ -78,6 +90,45 @@ export default function ProfilePage() {
       const { data } = await supabase.from('user_badges')
         .select('badge:badges(*)').eq('user_id', profile!.id)
       return ((data ?? []) as unknown as { badge: Badge }[]).map((r) => r.badge)
+    },
+  })
+
+  // Private accounts hide their media tabs from non-followers too (the
+  // posts tab already does this; RLS is the backstop either way).
+  const contentLocked = !!profile && profile.is_private && !isOwn && !relation?.following
+
+  // Photos / Videos tabs: this person's post media, newest first. The
+  // !inner join on posts scopes rows to their own non-group posts, the
+  // same set the Posts tab shows. Only fetched when the tab is opened.
+  const { data: photos, isLoading: photosLoading } = useQuery({
+    queryKey: ['profile-photos', profile?.id],
+    enabled: !!profile && tab === 'photos' && !contentLocked,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('post_media')
+        .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id)')
+        .eq('post.author_id', profile!.id)
+        .is('post.group_id', null)
+        .eq('media_type', 'image')
+        .order('created_at', { ascending: false })
+        .limit(60)
+      if (error) throw error
+      return (data ?? []) as unknown as ProfileMediaItem[]
+    },
+  })
+
+  const { data: videos, isLoading: videosLoading } = useQuery({
+    queryKey: ['profile-videos', profile?.id],
+    enabled: !!profile && tab === 'videos' && !contentLocked,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('post_media')
+        .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id)')
+        .eq('post.author_id', profile!.id)
+        .is('post.group_id', null)
+        .eq('media_type', 'video')
+        .order('created_at', { ascending: false })
+        .limit(30)
+      if (error) throw error
+      return (data ?? []) as unknown as ProfileMediaItem[]
     },
   })
 
@@ -257,28 +308,133 @@ export default function ProfilePage() {
         <FollowListModal profile={profile} kind={listKind} onClose={() => setListKind(null)} />
       )}
 
-      {postsLoading && <PostCardSkeleton />}
-      {posts?.map((post) => <PostCard key={post.id} post={post} />)}
-      {posts?.length === 0 && (
-        profile.is_private && !isOwn && !relation?.following ? (
+      {/* Facebook-style profile tabs */}
+      <div className="flex gap-1 border-b border-zinc-200 dark:border-zinc-800" role="tablist" aria-label="Profile sections">
+        {([
+          { key: 'posts', label: 'Posts', icon: Newspaper },
+          { key: 'photos', label: 'Photos', icon: Images },
+          { key: 'videos', label: 'Videos', icon: Clapperboard },
+        ] as const).map(({ key, label, icon: Icon }) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`-mb-px flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm transition ${
+              tab === key
+                ? 'border-brand-pink font-semibold text-zinc-900 dark:text-white'
+                : 'border-transparent font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+            }`}
+          >
+            <Icon className="h-4 w-4" /> {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'posts' && (
+        <>
+          {postsLoading && <PostCardSkeleton />}
+          {posts?.map((post) => <PostCard key={post.id} post={post} />)}
+          {posts?.length === 0 && (
+            profile.is_private && !isOwn && !relation?.following ? (
+              <EmptyState
+                icon={Lock}
+                title="This account is private"
+                subtitle="Follow to see their posts."
+              />
+            ) : isOwn ? (
+              <EmptyState
+                icon={Camera}
+                title="You haven't posted yet"
+                subtitle="Share your first vibe from the home feed — it will show up here."
+                action={<Link to="/" className="btn-brand">Share your vibe</Link>}
+              />
+            ) : (
+              <EmptyState
+                icon={Camera}
+                title={`${profile.display_name} hasn't posted yet`}
+                subtitle="When they share something, it will appear here."
+              />
+            )
+          )}
+        </>
+      )}
+
+      {tab === 'photos' && (
+        contentLocked ? (
           <EmptyState
             icon={Lock}
             title="This account is private"
-            subtitle="Follow to see their posts."
+            subtitle="Follow to see their photos."
           />
-        ) : isOwn ? (
+        ) : photosLoading ? (
+          <div className="grid grid-cols-3 gap-1.5" aria-label="Loading photos">
+            {[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="skeleton aspect-square !rounded-xl" aria-hidden />)}
+          </div>
+        ) : photos?.length === 0 ? (
           <EmptyState
-            icon={Camera}
-            title="You haven't posted yet"
-            subtitle="Share your first vibe from the home feed — it will show up here."
-            action={<Link to="/" className="btn-brand">Share your vibe</Link>}
+            icon={Images}
+            title="No photos yet"
+            subtitle={isOwn
+              ? 'Photos from your posts will appear here.'
+              : `Photos from ${profile.display_name}'s posts will appear here.`}
           />
         ) : (
+          <section className="card p-2" aria-label="Photos">
+            <div className="grid grid-cols-3 gap-1.5">
+              {photos?.map((ph) => (
+                <Link
+                  key={ph.id}
+                  to={`/?post=${ph.post_id}`}
+                  className="block aspect-square overflow-hidden rounded-xl"
+                  aria-label="Open the post with this photo"
+                >
+                  <img src={ph.url} alt="" loading="lazy" decoding="async" className="img-fade h-full w-full bg-zinc-200/70 object-cover transition hover:opacity-90 dark:bg-zinc-800" />
+                </Link>
+              ))}
+            </div>
+          </section>
+        )
+      )}
+
+      {tab === 'videos' && (
+        contentLocked ? (
           <EmptyState
-            icon={Camera}
-            title={`${profile.display_name} hasn't posted yet`}
-            subtitle="When they share something, it will appear here."
+            icon={Lock}
+            title="This account is private"
+            subtitle="Follow to see their videos."
           />
+        ) : videosLoading ? (
+          <div className="grid grid-cols-2 gap-1.5" aria-label="Loading videos">
+            {[0, 1].map((i) => <div key={i} className="skeleton aspect-video !rounded-xl" aria-hidden />)}
+          </div>
+        ) : videos?.length === 0 ? (
+          <EmptyState
+            icon={Clapperboard}
+            title="No videos yet"
+            subtitle={isOwn
+              ? 'Videos from your posts will appear here.'
+              : `Videos from ${profile.display_name}'s posts will appear here.`}
+          />
+        ) : (
+          <section className="card p-2" aria-label="Videos">
+            <div className="grid grid-cols-2 gap-1.5">
+              {videos?.map((v) => (
+                <Link
+                  key={v.id}
+                  to={`/?post=${v.post_id}`}
+                  className="relative block aspect-video overflow-hidden rounded-xl bg-black"
+                  aria-label="Open the post with this video"
+                >
+                  <video src={v.url} preload="metadata" muted playsInline className="h-full w-full object-cover" />
+                  <span className="absolute bottom-2 right-2 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 text-[11px] font-semibold text-white">
+                    <Play className="h-3 w-3 fill-white" /> Video
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </section>
         )
       )}
     </div>

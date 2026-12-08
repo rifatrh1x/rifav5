@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, Check, MessageCircle, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -20,7 +21,7 @@ interface PendingPostRow {
 }
 import Avatar from '../components/Avatar'
 import PostComposer from '../components/PostComposer'
-import PostCard from '../components/PostCard'
+import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 import { ListSkeleton } from '../components/Skeletons'
 
@@ -32,6 +33,7 @@ export default function Groups() {
   const { user } = useAuth()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [selected, setSelected] = useState<Group | null>(null)
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
@@ -63,7 +65,7 @@ export default function Groups() {
     },
   })
 
-  const { data: groupPosts } = useQuery({
+  const { data: groupPosts, isLoading: groupPostsLoading } = useQuery({
     queryKey: ['group-posts', selected?.id],
     enabled: !!selected,
     queryFn: async () => {
@@ -118,13 +120,17 @@ export default function Groups() {
   const canModerate = canPost && ['owner', 'admin', 'moderator'].includes(myRole?.role ?? '')
   const canAdmin = canPost && ['owner', 'admin'].includes(myRole?.role ?? '')
 
-  // Approval status of every post in this group, so the feed can hide
-  // pending/rejected posts from regular members.
+  // Approval status of the posts currently shown, so the feed can hide
+  // pending/rejected posts from regular members. Scoped to the loaded
+  // post ids — this used to fetch EVERY group_posts row in the group,
+  // growing without bound as the group accumulated posts.
+  const groupPostIds = (groupPosts ?? []).map((p) => p.id)
   const { data: postStatuses } = useQuery({
-    queryKey: ['group-post-statuses', selected?.id],
-    enabled: !!selected,
+    queryKey: ['group-post-statuses', selected?.id, groupPostIds.join(',')],
+    enabled: !!selected && groupPostIds.length > 0,
     queryFn: async () => {
-      const { data } = await supabase.from('group_posts').select('post_id, status').eq('group_id', selected!.id)
+      const { data } = await supabase.from('group_posts').select('post_id, status')
+        .eq('group_id', selected!.id).in('post_id', groupPostIds)
       return new Map(((data ?? []) as { post_id: string; status: string }[]).map((r) => [r.post_id, r.status]))
     },
   })
@@ -273,7 +279,7 @@ export default function Groups() {
     if (!user) return
     const { data: existing } = await supabase.from('conversations').select('id')
       .eq('group_id', group.id).eq('kind', 'group').maybeSingle()
-    if (existing) { window.location.href = `/messages/${existing.id}`; return }
+    if (existing) { navigate(`/messages/${existing.id}`); return }
     const convId = crypto.randomUUID()
     const { error: convError } = await supabase.from('conversations').insert({
       id: convId, kind: 'group', title: group.name, group_id: group.id, created_by: user.id,
@@ -285,7 +291,7 @@ export default function Groups() {
       ((memberRows ?? []) as { user_id: string }[]).map((m) => ({ conversation_id: convId, user_id: m.user_id })),
     )
     if (memberErr) { setError(`Could not open the group chat: ${memberErr.message}`); return }
-    window.location.href = `/messages/${convId}`
+    navigate(`/messages/${convId}`)
   }
 
   return (
@@ -596,8 +602,9 @@ export default function Groups() {
                   Log in and join this group to post and chat.
                 </button>
               )}
+          {groupPostsLoading && <PostCardSkeleton />}
           {visibleGroupPosts.map((post) => <PostCard key={post.id} post={post} />)}
-          {visibleGroupPosts.length === 0 && <p className="card p-6 text-center text-sm text-zinc-500">No group posts yet.</p>}
+          {!groupPostsLoading && visibleGroupPosts.length === 0 && <p className="card p-6 text-center text-sm text-zinc-500">No group posts yet.</p>}
         </div>
       )}
     </div>

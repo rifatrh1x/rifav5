@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Check, CheckCheck, ImagePlus, MoreHorizontal, PenSquare, Send, Trash2, Users, X } from 'lucide-react'
@@ -31,6 +31,86 @@ function formatListTime(iso: string): string {
   }
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
+
+/**
+ * One conversation-list row, memoized: the list re-renders on every menu
+ * toggle / cache update, and without memo every row (avatar, preview,
+ * badge) re-rendered with it.
+ */
+const ConversationRow = memo(function ConversationRow({
+  conv,
+  myId,
+  active,
+  menuOpen,
+  onToggleMenu,
+  onCloseMenu,
+  onDelete,
+}: {
+  conv: ConversationWithPeers
+  myId: string
+  active: boolean
+  menuOpen: boolean
+  onToggleMenu: (id: string) => void
+  onCloseMenu: () => void
+  onDelete: (conv: ConversationWithPeers) => void
+}) {
+  const peer = peerOf(conv, myId)
+  const title = titleOf(conv, myId)
+  return (
+    <li className="relative flex items-center">
+      <Link to={`/messages/${conv.id}`}
+        className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-800 ${active ? 'bg-brand-gradient-soft' : ''}`}>
+        <Avatar profile={conv.kind === 'group' ? null : peer} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span className={`truncate text-sm ${conv.unread_count > 0 ? 'font-bold' : 'font-semibold'}`}>{title}</span>
+            <span className="shrink-0 text-[11px] text-zinc-400">{formatListTime(conv.last_message_at)}</span>
+          </span>
+          <span className="flex items-center justify-between gap-2">
+            <span className={`block truncate text-xs ${conv.unread_count > 0 ? 'font-semibold text-zinc-800 dark:text-zinc-100' : 'text-zinc-500'}`}>
+              {conv.last_message?.sender_id === myId ? 'You: ' : ''}
+              {conv.is_request ? 'Message request · ' : ''}
+              {conv.last_message ? (conv.last_message.is_deleted ? 'Message deleted' : conv.last_message.content || '📷 Photo') : 'Say hello 👋'}
+            </span>
+            {conv.unread_count > 0 && (
+              <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-brand-pink px-1 text-[11px] font-bold text-white">
+                {conv.unread_count}
+              </span>
+            )}
+          </span>
+        </span>
+      </Link>
+      <button
+        type="button"
+        className="btn-ghost shrink-0 !p-1.5"
+        aria-label={`Options for ${title}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={() => onToggleMenu(conv.id)}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+      {menuOpen && (
+        <>
+          <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
+            onClick={onCloseMenu} />
+          <div role="menu" className="glass modal-pop absolute right-1 top-11 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+            <button
+              type="button" role="menuitem"
+              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              onClick={() => onDelete(conv)}
+            >
+              <Trash2 className="h-4 w-4" /> Delete conversation
+            </button>
+            <p className="px-3 pb-1.5 pt-0.5 text-[11px] leading-snug text-zinc-500">
+              Removes this chat from your list.
+            </p>
+          </div>
+        </>
+      )}
+    </li>
+  )
+})
 
 type MoodNote = { user_id: string; emoji: string; text: string; created_at: string }
 
@@ -115,43 +195,71 @@ export default function Messages() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The open chat's realtime channel, reused by the typing broadcast —
+  // broadcastTyping used to create and tear down a brand-new channel
+  // on every single keystroke.
+  const chatChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
+  const lastTypingAt = useRef(0)
 
   const { data: conversations, isLoading: conversationsLoading } = useQuery({
     queryKey: ['conversations', user?.id],
     enabled: !!user,
     queryFn: async () => {
+      // PERF: this used to run 3 SEQUENTIAL queries PER conversation
+      // (members, last message, unread count) inside a for-loop —
+      // 1 + 3N round trips, one after another, which is why the page
+      // got slower with every chat Rifat had. Now: memberships in one
+      // query, ALL members for those conversations in one batched
+      // .in() query, and the per-conversation last-message/unread
+      // lookups in parallel (Promise.all) with only the columns the
+      // list actually renders.
       const { data: mine, error } = await supabase
         .from('conversation_members')
         .select('conversation_id, last_read_at, conversation:conversations(*)')
         .eq('user_id', user!.id)
+        .limit(100)
       if (error) throw error
-      const rows = (mine ?? []) as unknown as {
+      const rows = ((mine ?? []) as unknown as {
         conversation_id: string
         last_read_at: string
-        conversation: ConversationWithPeers
-      }[]
-      const result: ConversationWithPeers[] = []
-      for (const row of rows) {
-        const conv = row.conversation
-        const { data: members } = await supabase
-          .from('conversation_members')
-          .select('profile:profiles!conversation_members_user_id_fkey(*)')
-          .eq('conversation_id', conv.id)
-        const { data: lastMsgs } = await supabase
-          .from('messages').select('*').eq('conversation_id', conv.id)
-          .order('created_at', { ascending: false }).limit(1)
-        const { count } = await supabase
-          .from('messages').select('id', { count: 'exact', head: true })
-          .eq('conversation_id', conv.id).neq('sender_id', user!.id)
-          .gt('created_at', row.last_read_at)
-        result.push({
+        conversation: ConversationWithPeers | null
+      }[]).filter((r) => !!r.conversation)
+      if (rows.length === 0) return [] as ConversationWithPeers[]
+      const convIds = rows.map((r) => r.conversation_id)
+
+      const { data: memberRows } = await supabase
+        .from('conversation_members')
+        .select('conversation_id, profile:profiles!conversation_members_user_id_fkey(*)')
+        .in('conversation_id', convIds)
+      const membersByConv = new Map<string, Profile[]>()
+      for (const m of (memberRows ?? []) as unknown as { conversation_id: string; profile: Profile }[]) {
+        if (!m.profile) continue
+        const list = membersByConv.get(m.conversation_id) ?? []
+        list.push(m.profile)
+        membersByConv.set(m.conversation_id, list)
+      }
+
+      const enriched = await Promise.all(rows.map(async (row) => {
+        const conv = row.conversation!
+        const [{ data: lastMsgs }, { count }] = await Promise.all([
+          supabase
+            .from('messages')
+            .select('id, conversation_id, sender_id, content, media_url, media_type, reply_to_id, is_deleted, created_at')
+            .eq('conversation_id', conv.id)
+            .order('created_at', { ascending: false }).limit(1),
+          supabase
+            .from('messages').select('id', { count: 'exact', head: true })
+            .eq('conversation_id', conv.id).neq('sender_id', user!.id)
+            .gt('created_at', row.last_read_at),
+        ])
+        return {
           ...conv,
-          members: ((members ?? []) as unknown as { profile: Profile }[]).map((m) => m.profile),
+          members: membersByConv.get(conv.id) ?? [],
           last_message: ((lastMsgs ?? [])[0] as Message | undefined) ?? null,
           unread_count: count ?? 0,
-        })
-      }
-      return result.sort((a, b) => (a.last_message_at < b.last_message_at ? 1 : -1))
+        } as ConversationWithPeers
+      }))
+      return enriched.sort((a, b) => (a.last_message_at < b.last_message_at ? 1 : -1))
     },
   })
 
@@ -167,33 +275,47 @@ export default function Messages() {
     },
   })
 
-  const { data: messages } = useQuery({
+  const { data: messages, isLoading: messagesLoading, isError: messagesError, refetch: refetchMessages } = useQuery({
     queryKey: ['messages', conversationId],
     enabled: !!conversationId,
     queryFn: async () => {
-      const { data, error } = await supabase.from('messages').select('*')
+      // Newest 100, fetched newest-first and reversed for display.
+      // This used to be ascending + limit 200, which returned the
+      // OLDEST messages — in a long chat the newest messages (the
+      // whole point of opening it) never loaded at all.
+      const { data, error } = await supabase.from('messages')
+        .select('id, conversation_id, sender_id, content, media_url, media_type, reply_to_id, is_deleted, created_at')
         .eq('conversation_id', conversationId!)
-        .order('created_at', { ascending: true }).limit(200)
+        .order('created_at', { ascending: false }).limit(100)
       if (error) throw error
-      return (data ?? []) as unknown as Message[]
+      return ((data ?? []) as unknown as Message[]).reverse()
     },
   })
 
   const activeConv = conversations?.find((c) => c.id === conversationId)
+  const lastMessageId = messages?.[messages.length - 1]?.id
 
-  // Mark the open conversation as read.
+  // Mark the open conversation as read when it opens and when a new
+  // message lands. The unread badge is zeroed directly in the cache —
+  // this used to invalidate the whole conversations query, which
+  // refetched the entire list after EVERY message (a refetch storm
+  // on top of the already-heavy list query).
   useEffect(() => {
-    if (!conversationId || !user) return
+    if (!conversationId || !user || !lastMessageId) return
     void supabase.from('conversation_members')
       .update({ last_read_at: new Date().toISOString() })
       .eq('conversation_id', conversationId).eq('user_id', user.id)
-      .then(() => queryClient.invalidateQueries({ queryKey: ['conversations'] }))
-  }, [conversationId, user, messages?.length, queryClient])
+      .then(() => {
+        queryClient.setQueryData<ConversationWithPeers[]>(['conversations', user.id], (old) =>
+          old?.map((c) => (c.id === conversationId ? { ...c, unread_count: 0 } : c)))
+      })
+  }, [conversationId, user, lastMessageId, queryClient])
 
   // Realtime: new messages + typing indicators for the open conversation.
   useEffect(() => {
     if (!conversationId) return
     const channel = supabase.channel(`chat-${conversationId}`, { config: { broadcast: { self: false } } })
+    chatChannelRef.current = channel
     channel
       .on('postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` },
@@ -210,7 +332,10 @@ export default function Messages() {
         }
       })
       .subscribe()
-    return () => { void supabase.removeChannel(channel) }
+    return () => {
+      if (chatChannelRef.current === channel) chatChannelRef.current = null
+      void supabase.removeChannel(channel)
+    }
   }, [conversationId, queryClient])
 
   useEffect(() => {
@@ -271,7 +396,12 @@ export default function Messages() {
     navigate(`/messages/${convId}`)
   }
 
-  async function deleteConversation(conv: ConversationWithPeers) {
+  const toggleMenu = useCallback((id: string) => {
+    setOpenMenuId((prev) => (prev === id ? null : id))
+  }, [])
+  const closeMenu = useCallback(() => setOpenMenuId(null), [])
+
+  const deleteConversation = useCallback(async (conv: ConversationWithPeers) => {
     if (!user) return
     setOpenMenuId(null)
     const wasLastMember = conv.members.length <= 1
@@ -285,13 +415,19 @@ export default function Messages() {
     }
     if (conversationId === conv.id) navigate('/messages')
     void queryClient.invalidateQueries({ queryKey: ['conversations'] })
-  }
+  }, [user, conversationId, navigate, queryClient])
 
   async function broadcastTyping() {
     if (!conversationId || !me) return
-    const channel = supabase.channel(`chat-${conversationId}`)
-    await channel.send({ type: 'broadcast', event: 'typing', payload: { name: me.display_name } })
-    void supabase.removeChannel(channel)
+    // Throttled to one ping per 2s, sent over the already-open chat
+    // channel (see chatChannelRef) instead of building a new channel
+    // per keystroke.
+    const now = Date.now()
+    if (now - lastTypingAt.current < 2000) return
+    lastTypingAt.current = now
+    const channel = chatChannelRef.current
+    if (!channel) return
+    await channel.send({ type: 'broadcast', event: 'typing', payload: { name: me.display_name } }).catch(() => undefined)
   }
 
   async function send(e: FormEvent) {
@@ -446,63 +582,18 @@ export default function Messages() {
           />
         )}
         <ul className="space-y-1">
-          {conversations?.map((conv) => {
-            const peer = peerOf(conv, user.id)
-            return (
-              <li key={conv.id} className="relative flex items-center">
-                <Link to={`/messages/${conv.id}`}
-                  className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-800 ${conv.id === conversationId ? 'bg-brand-gradient-soft' : ''}`}>
-                  <Avatar profile={conv.kind === 'group' ? null : peer} />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2">
-                      <span className={`truncate text-sm ${conv.unread_count > 0 ? 'font-bold' : 'font-semibold'}`}>{titleOf(conv, user.id)}</span>
-                      <span className="shrink-0 text-[11px] text-zinc-400">{formatListTime(conv.last_message_at)}</span>
-                    </span>
-                    <span className="flex items-center justify-between gap-2">
-                      <span className={`block truncate text-xs ${conv.unread_count > 0 ? 'font-semibold text-zinc-800 dark:text-zinc-100' : 'text-zinc-500'}`}>
-                        {conv.last_message?.sender_id === user.id ? 'You: ' : ''}
-                        {conv.is_request ? 'Message request · ' : ''}
-                        {conv.last_message ? (conv.last_message.is_deleted ? 'Message deleted' : conv.last_message.content || '📷 Photo') : 'Say hello 👋'}
-                      </span>
-                      {conv.unread_count > 0 && (
-                        <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-brand-pink px-1 text-[11px] font-bold text-white">
-                          {conv.unread_count}
-                        </span>
-                      )}
-                    </span>
-                  </span>
-                </Link>
-                <button
-                  type="button"
-                  className="btn-ghost shrink-0 !p-1.5"
-                  aria-label={`Options for ${titleOf(conv, user.id)}`}
-                  aria-haspopup="menu"
-                  aria-expanded={openMenuId === conv.id}
-                  onClick={() => setOpenMenuId(openMenuId === conv.id ? null : conv.id)}
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </button>
-                {openMenuId === conv.id && (
-                  <>
-                    <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
-                      onClick={() => setOpenMenuId(null)} />
-                    <div role="menu" className="glass modal-pop absolute right-1 top-11 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
-                      <button
-                        type="button" role="menuitem"
-                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                        onClick={() => void deleteConversation(conv)}
-                      >
-                        <Trash2 className="h-4 w-4" /> Delete conversation
-                      </button>
-                      <p className="px-3 pb-1.5 pt-0.5 text-[11px] leading-snug text-zinc-500">
-                        Removes this chat from your list.
-                      </p>
-                    </div>
-                  </>
-                )}
-              </li>
-            )
-          })}
+          {conversations?.map((conv) => (
+            <ConversationRow
+              key={conv.id}
+              conv={conv}
+              myId={user.id}
+              active={conv.id === conversationId}
+              menuOpen={openMenuId === conv.id}
+              onToggleMenu={toggleMenu}
+              onCloseMenu={closeMenu}
+              onDelete={deleteConversation}
+            />
+          ))}
         </ul>
       </section>
 
@@ -534,6 +625,21 @@ export default function Messages() {
             )}
 
             <div className="flex-1 space-y-2 overflow-y-auto p-4" aria-live="polite">
+              {messagesLoading && (
+                <div className="space-y-2" aria-label="Loading messages">
+                  <div className="skeleton h-10 w-2/3 !rounded-3xl" aria-hidden />
+                  <div className="skeleton ml-auto h-10 w-1/2 !rounded-3xl" aria-hidden />
+                  <div className="skeleton h-10 w-3/5 !rounded-3xl" aria-hidden />
+                </div>
+              )}
+              {messagesError && (
+                <div className="py-6 text-center">
+                  <p role="alert" className="text-sm text-red-500">Messages couldn't load for this chat.</p>
+                  <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-sm" onClick={() => void refetchMessages()}>
+                    Try again
+                  </button>
+                </div>
+              )}
               {messages?.map((msg) => {
                 const mine = msg.sender_id === user.id
                 const sender = activeConv.members.find((m) => m.id === msg.sender_id)
