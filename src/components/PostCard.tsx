@@ -376,7 +376,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             <>
               <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
                 onClick={() => setShowMenu(false)} />
-              <div role="menu" className="glass absolute right-0 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+              <div role="menu" className="glass modal-pop absolute right-0 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
                 {confirmingDelete ? (
                   <div className="p-2">
                     <p className="text-sm font-medium">Delete this post?</p>
@@ -479,7 +479,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             m.media_type === 'video' ? (
               <video key={m.id} src={m.url} controls className="max-h-96 w-full rounded-2xl object-cover" onPlay={recordVideoView} />
             ) : (
-              <img key={m.id} src={m.url} alt="" loading="lazy" className="max-h-96 w-full rounded-2xl object-cover" />
+              <img key={m.id} src={m.url} alt="" loading="lazy" decoding="async" className="img-fade max-h-96 w-full rounded-2xl bg-zinc-200/70 object-cover dark:bg-zinc-800" />
             ),
           )}
         </div>
@@ -609,19 +609,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   )
 }
 
-export function PostCardSkeleton() {
-  return (
-    <div className="card space-y-3 p-4" aria-hidden>
-      <div className="flex gap-3">
-        <div className="skeleton h-11 w-11 !rounded-full" />
-        <div className="flex-1 space-y-2">
-          <div className="skeleton h-3 w-1/3" />
-          <div className="skeleton h-3 w-1/4" />
-        </div>
-      </div>
-      <div className="skeleton h-3 w-full" />
-      <div className="skeleton h-3 w-5/6" />
-      <div className="skeleton h-40 w-full" />
-    </div>
-  )
-}
+// The skeleton lives in Skeletons.tsx (shared, dependency-light so the
+// app shell can use it in its Suspense fallback); re-exported here so the
+// many existing `import PostCard, { PostCardSkeleton }` sites keep working.
+export { PostCardSkeleton } from './Skeletons'

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, NavLink, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, TrendingUp, UserPlus, Users,
@@ -57,6 +57,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const { theme, setTheme } = useTheme()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const location = useLocation()
   const [headerQuery, setHeaderQuery] = useState('')
 
   function submitHeaderSearch(e: FormEvent) {
@@ -190,7 +191,10 @@ export default function Layout({ children }: { children: ReactNode }) {
       </aside>
 
       {/* Main column */}
-      <main className="min-w-0 flex-1 px-3 pb-24 pt-4 sm:px-5 md:pb-10">{children}</main>
+      <main className="min-w-0 flex-1 px-3 pb-24 pt-4 sm:px-5 md:pb-10">
+        {/* Keyed by route so each page gently fades/slides in on mount. */}
+        <div key={location.pathname} className="page-enter">{children}</div>
+      </main>
 
       {/* Mobile bottom tab bar */}
       <nav

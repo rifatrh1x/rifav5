@@ -20,7 +20,8 @@ export default function Avatar({
         src={profile.avatar_url}
         alt={`${name}'s avatar`}
         loading="lazy"
-        className={`${SIZES[size]} ${ringCls} shrink-0 rounded-full object-cover`}
+        decoding="async"
+        className={`${SIZES[size]} ${ringCls} img-fade shrink-0 rounded-full bg-zinc-200/70 object-cover dark:bg-zinc-800`}
       />
     )
   }
