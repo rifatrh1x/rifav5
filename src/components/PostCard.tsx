@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
@@ -88,6 +88,19 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
 
   const focusMode = profile?.focus_mode ?? false
 
+  const commentInputRef = useRef<HTMLInputElement>(null)
+
+  // Facebook-style: opening the comments (or tapping Comment while they
+  // are already open) puts the cursor straight into the comment box.
+  useEffect(() => {
+    if (showComments) commentInputRef.current?.focus()
+  }, [showComments])
+
+  function openComments() {
+    if (showComments) commentInputRef.current?.focus()
+    else setShowComments(true)
+  }
+
   const { data: myLike } = useQuery({
     queryKey: ['post-like', post.id, user?.id],
     enabled: !!user,
@@ -121,6 +134,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
         .select('*, author:profiles!comments_author_id_fkey(*)')
         .eq('post_id', post.id)
         .order('created_at', { ascending: true })
+        .limit(500)
       if (error) throw error
       return buildThreads((data ?? []) as unknown as CommentWithAuthor[])
     },
@@ -405,6 +419,13 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
                     <button
                       type="button" role="menuitem"
                       className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      onClick={() => { setShowMenu(false); void translate() }}
+                    >
+                      <Languages className="h-4 w-4" /> {translated ? 'Hide translation' : 'Translate post'}
+                    </button>
+                    <button
+                      type="button" role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); setEditText(post.content); setEditingPost(true) }}
                     >
                       <Pencil className="h-4 w-4" /> Edit post
@@ -432,6 +453,13 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
                       onClick={() => { setShowMenu(false); void share() }}
                     >
                       <Share2 className="h-4 w-4" /> Share post
+                    </button>
+                    <button
+                      type="button" role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      onClick={() => { setShowMenu(false); void translate() }}
+                    >
+                      <Languages className="h-4 w-4" /> {translated ? 'Hide translation' : 'Translate post'}
                     </button>
                   </>
                 )}
@@ -474,12 +502,15 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       {post.audio_url && <VoicePlayer src={post.audio_url} durationHint={post.audio_duration_sec} />}
 
       {media.length > 0 && (
-        <div className={`mt-3 grid gap-2 ${media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+        // Facebook-style: media runs edge-to-edge across the card
+        // (negative margins cancel the card padding, no rounded
+        // corners), with the counts row + action bar directly beneath.
+        <div className={`-mx-4 mt-3 grid gap-0.5 ${media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
           {media.map((m) =>
             m.media_type === 'video' ? (
-              <video key={m.id} src={m.url} controls className="max-h-96 w-full rounded-2xl object-cover" onPlay={recordVideoView} />
+              <video key={m.id} src={m.url} controls className="max-h-[32rem] w-full object-cover" onPlay={recordVideoView} />
             ) : (
-              <img key={m.id} src={m.url} alt="" loading="lazy" decoding="async" className="img-fade max-h-96 w-full rounded-2xl bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+              <img key={m.id} src={m.url} alt="" loading="lazy" decoding="async" className="img-fade max-h-[32rem] w-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
             ),
           )}
         </div>
@@ -513,62 +544,98 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
         </div>
       )}
 
-      <footer className="relative mt-3 flex items-center gap-1 border-t border-zinc-200/70 pt-2 dark:border-zinc-800">
-        <button
-          type="button"
-          aria-label={myLike ? 'Unlike this post' : 'Like this post'}
-          aria-pressed={!!myLike}
-          className={`btn-ghost !px-3 ${myLike ? 'text-brand-pink' : ''}`}
-          onClick={() => { if (!requireAuth()) return; setLikeBurst(true); likeMutation.mutate(); setTimeout(() => setLikeBurst(false), 500) }}
-        >
-          <Heart className={`h-5 w-5 ${myLike ? 'fill-brand-pink' : ''} ${likeBurst ? 'animate-heart-pop' : ''}`} />
-          {!focusMode && <span className="text-sm">{post.like_count}</span>}
-        </button>
-        <div className="relative">
-          <button type="button" className="btn-ghost !px-3" aria-label="React with an emoji" onClick={() => setShowReactions(!showReactions)}>
-            <span aria-hidden>{myReaction ?? '😊'}</span>
-          </button>
-          {showReactions && (
-            <div className="glass absolute bottom-11 left-0 z-10 flex gap-1 rounded-full border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
-              {REACTION_EMOJIS.map((e) => (
-                <button key={e} type="button" className="rounded-full p-1 text-xl transition hover:scale-125" onClick={() => void react(e)} aria-label={`React ${e}`}>
-                  {e}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        <button type="button" className="btn-ghost !px-3" aria-label="View comments" aria-expanded={showComments} onClick={() => setShowComments(!showComments)}>
-          <MessageCircle className="h-5 w-5" />
-          {!focusMode && <span className="text-sm">{post.comment_count}</span>}
-        </button>
-        <button type="button" className="btn-ghost !px-3" aria-label="Repost" onClick={() => void repost()}>
-          <Repeat2 className="h-5 w-5" />
-          {!focusMode && <span className="text-sm">{post.repost_count}</span>}
-        </button>
-        {hasVideo && (
-          <span className="flex items-center gap-1.5 px-2 text-zinc-500" title={`${viewCount} views`}>
-            <Eye className="h-5 w-5" />
-            <span className="text-sm">{formatCount(viewCount)} views</span>
-          </span>
+      {/* Facebook-style: counts row directly under the media, then an
+          evenly-spaced labeled action bar (Like / Comment / Share)
+          with a top border. Repost, emoji reactions and Bookmark stay
+          as compact buttons at the edges of the same bar; Translate
+          moved into the ⋯ menu so the bar stays uncluttered. */}
+      <div className={media.length > 0 ? 'mt-2' : 'mt-3'}>
+        {!focusMode && (post.like_count > 0 || post.comment_count > 0 || post.repost_count > 0 || hasVideo || !!myReaction) && (
+          <div className="flex items-center gap-2 pb-2 text-sm text-zinc-500">
+            <span className="flex items-center gap-1.5">
+              {(post.like_count > 0 || !!myReaction) && (
+                <span className="flex h-[18px] w-[18px] items-center justify-center rounded-full bg-brand-gradient" aria-hidden>
+                  <Heart className="h-3 w-3 fill-white text-white" />
+                </span>
+              )}
+              {post.like_count > 0 && <span>{formatCount(post.like_count)}</span>}
+              {myReaction && <span aria-hidden>{myReaction}</span>}
+            </span>
+            <span className="flex-1" />
+            {post.comment_count > 0 && (
+              <button type="button" className="hover:underline" onClick={openComments}>
+                {post.comment_count} {post.comment_count === 1 ? 'comment' : 'comments'}
+              </button>
+            )}
+            {post.repost_count > 0 && (
+              <span>{post.repost_count} {post.repost_count === 1 ? 'share' : 'shares'}</span>
+            )}
+            {hasVideo && (
+              <span className="flex items-center gap-1" title={`${viewCount} views`}>
+                <Eye className="h-4 w-4" /> {formatCount(viewCount)}
+              </span>
+            )}
+          </div>
         )}
-        <button type="button" className="btn-ghost !px-3" aria-label="Translate this post" onClick={() => void translate()}>
-          <Languages className="h-5 w-5" />
-        </button>
-        <span className="flex-1" />
-        <button type="button" className="btn-ghost !px-3" aria-label="Share this post" onClick={() => void share()}>
-          <Share2 className="h-5 w-5" />
-        </button>
-        <button
-          type="button"
-          className={`btn-ghost !px-3 ${bookmarked ? 'text-brand-orange' : ''}`}
-          aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this post'}
-          aria-pressed={!!bookmarked}
-          onClick={() => { if (!requireAuth()) return; bookmarkMutation.mutate() }}
-        >
-          <Bookmark className={`h-5 w-5 ${bookmarked ? 'fill-brand-orange' : ''}`} />
-        </button>
-      </footer>
+        <footer className="relative flex items-center gap-1 border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800">
+          <button
+            type="button"
+            aria-label={myLike ? 'Unlike this post' : 'Like this post'}
+            aria-pressed={!!myLike}
+            className={`btn-ghost flex-1 !px-2 ${myLike ? 'text-brand-pink' : ''}`}
+            onClick={() => { if (!requireAuth()) return; setLikeBurst(true); likeMutation.mutate(); setTimeout(() => setLikeBurst(false), 500) }}
+          >
+            <Heart className={`h-5 w-5 ${myLike ? 'fill-brand-pink' : ''} ${likeBurst ? 'animate-heart-pop' : ''}`} />
+            <span className="text-sm font-medium">Like</span>
+          </button>
+          <div className="relative">
+            <button type="button" className="btn-ghost !px-2.5" aria-label="React with an emoji" onClick={() => setShowReactions(!showReactions)}>
+              <span aria-hidden>{myReaction ?? '😊'}</span>
+            </button>
+            {showReactions && (
+              <div className="glass absolute bottom-11 left-0 z-10 flex gap-1 rounded-full border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+                {REACTION_EMOJIS.map((e) => (
+                  <button key={e} type="button" className="rounded-full p-1 text-xl transition hover:scale-125" onClick={() => void react(e)} aria-label={`React ${e}`}>
+                    {e}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn-ghost flex-1 !px-2"
+            aria-label="Comment on this post"
+            aria-expanded={showComments}
+            onClick={openComments}
+          >
+            <MessageCircle className="h-5 w-5" />
+            <span className="text-sm font-medium">Comment</span>
+          </button>
+          <button
+            type="button"
+            className="btn-ghost flex-1 !px-2"
+            aria-label="Share this post"
+            onClick={() => void share()}
+          >
+            <Share2 className="h-5 w-5" />
+            <span className="text-sm font-medium">Share</span>
+          </button>
+          <button type="button" className="btn-ghost !px-2.5" aria-label="Repost" onClick={() => void repost()}>
+            <Repeat2 className="h-5 w-5" />
+            {!focusMode && post.repost_count > 0 && <span className="text-sm">{post.repost_count}</span>}
+          </button>
+          <button
+            type="button"
+            className={`btn-ghost !px-2.5 ${bookmarked ? 'text-brand-orange' : ''}`}
+            aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this post'}
+            aria-pressed={!!bookmarked}
+            onClick={() => { if (!requireAuth()) return; bookmarkMutation.mutate() }}
+          >
+            <Bookmark className={`h-5 w-5 ${bookmarked ? 'fill-brand-orange' : ''}`} />
+          </button>
+        </footer>
+      </div>
 
       {shareCopied && (
         <p className="mt-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">Share link copied ✓</p>
@@ -589,6 +656,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             <Avatar profile={profile} size="sm" />
             <label className="sr-only" htmlFor={`comment-${post.id}`}>{replyTo ? 'Write a reply' : 'Write a comment'}</label>
             <input
+              ref={commentInputRef}
               id={`comment-${post.id}`}
               className="input flex-1"
               placeholder={replyTo ? 'Write a reply…' : 'Add a comment…'}
