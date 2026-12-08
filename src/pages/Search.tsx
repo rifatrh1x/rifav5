@@ -13,6 +13,13 @@ export default function Search() {
   const [input, setInput] = useState(params.get('q') ?? '')
   const [debounced, setDebounced] = useState(input)
 
+  // The top header search navigates here with a fresh ?q= while this page
+  // may already be mounted — keep the box in sync with the URL.
+  useEffect(() => {
+    const urlQ = params.get('q') ?? ''
+    setInput((prev) => (prev === urlQ ? prev : urlQ))
+  }, [params])
+
   useEffect(() => {
     const t = setTimeout(() => {
       setDebounced(input)

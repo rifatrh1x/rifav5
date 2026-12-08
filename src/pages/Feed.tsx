@@ -2,26 +2,23 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Heart, MessageCircle, Plus, Send, Sparkles, Trash2, X } from 'lucide-react'
-import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
+import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type PostWithAuthor, type Profile, type StoryCommentWithAuthor, type StoryWithAuthor } from '../types/database'
 import { bySuggestionRank, followPerson } from '../lib/follow'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
-import PostComposer from '../components/PostComposer'
+import PostComposer, { type ComposerMode } from '../components/PostComposer'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 
 const PAGE_SIZE = 10
-const MOODS = ['😊', '😌', '🤩', '😴', '🥰', '🤔', '😎', '🌧️']
 
-function VibesStrip() {
+function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
-  const fileRef = useRef<HTMLInputElement>(null)
   const [viewing, setViewing] = useState<StoryWithAuthor | null>(null)
-  const [textVibe, setTextVibe] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [showVibeComments, setShowVibeComments] = useState(false)
   const [vibeCommentText, setVibeCommentText] = useState('')
@@ -94,34 +91,6 @@ function VibesStrip() {
     },
   })
 
-  async function addImageVibe(file: File) {
-    if (!requireAuth()) return
-    if (!user) return
-    try {
-      const prepared = await compressImage(file)
-      const { url } = await uploadToBucket('stories', user.id, prepared, 'jpg')
-      const { error: err } = await supabase.from('stories').insert({
-        author_id: user.id, media_type: 'image', media_url: url,
-      })
-      if (err) throw err
-      void queryClient.invalidateQueries({ queryKey: ['stories'] })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not post your Vibe.')
-    }
-  }
-
-  async function addTextVibe(e: FormEvent) {
-    e.preventDefault()
-    if (!requireAuth()) return
-    if (!user || !textVibe.trim()) return
-    const { error: err } = await supabase.from('stories').insert({
-      author_id: user.id, media_type: 'text', text_content: textVibe.trim(),
-    })
-    if (err) { setError(err.message); return }
-    setTextVibe('')
-    void queryClient.invalidateQueries({ queryKey: ['stories'] })
-  }
-
   async function openStory(story: StoryWithAuthor) {
     setShowVibeComments(false)
     setVibeCommentText('')
@@ -135,15 +104,13 @@ function VibesStrip() {
     <section aria-label="Vibes — 24 hour stories" className="card p-4">
       <div className="flex gap-3 overflow-x-auto pb-1">
         <div className="flex w-16 shrink-0 flex-col items-center gap-1">
-          <button type="button" className="relative" onClick={() => { if (requireAuth()) fileRef.current?.click() }} aria-label="Add a photo Vibe">
+          <button type="button" className="relative" onClick={() => { if (requireAuth()) onAddVibe() }} aria-label="Add a Vibe — opens the composer in Story mode">
             <Avatar profile={profile} size="lg" ring />
             <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-brand-gradient text-white">
               <Plus className="h-3.5 w-3.5" />
             </span>
           </button>
           <span className="text-[11px] text-zinc-500">Your Vibe</span>
-          <input ref={fileRef} type="file" accept="image/*" hidden
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) void addImageVibe(f) }} />
         </div>
         {stories?.map((story) => (
           <button key={story.id} type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
@@ -158,12 +125,6 @@ function VibesStrip() {
           <p className="self-center text-sm text-zinc-500">No Vibes yet today — be the first to share one!</p>
         )}
       </div>
-      <form onSubmit={addTextVibe} className="mt-3 flex gap-2">
-        <label className="sr-only" htmlFor="text-vibe">Write a text Vibe</label>
-        <input id="text-vibe" className="input flex-1" placeholder="…or post a text Vibe for 24 hours"
-          value={textVibe} onChange={(e) => setTextVibe(e.target.value)} maxLength={120} />
-        <button type="submit" className="btn-brand !px-4 !py-2 text-sm" disabled={!textVibe.trim()}>Share</button>
-      </form>
       {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
 
       {viewing && (
@@ -247,61 +208,6 @@ function VibesStrip() {
           </div>
         </div>
       )}
-    </section>
-  )
-}
-
-function MoodSetter() {
-  const { user, profile } = useAuth()
-  const queryClient = useQueryClient()
-  const [emoji, setEmoji] = useState('😊')
-  const [text, setText] = useState('')
-  const { data: mood } = useQuery({
-    queryKey: ['my-mood', user?.id],
-    enabled: !!user,
-    queryFn: async () => {
-      const { data } = await supabase.from('mood_statuses').select('*')
-        .eq('user_id', user!.id).gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false }).limit(1).maybeSingle()
-      return data
-    },
-  })
-  const mutation = useMutation({
-    mutationFn: async () => {
-      if (!user) return
-      const { error: delError } = await supabase.from('mood_statuses').delete().eq('user_id', user.id)
-      if (delError) throw delError
-      const { error } = await supabase.from('mood_statuses').insert({ user_id: user.id, emoji, text: text.trim() })
-      if (error) throw error
-    },
-    onSuccess: () => { setText(''); void queryClient.invalidateQueries({ queryKey: ['my-mood'] }) },
-  })
-  if (!profile) return null
-  return (
-    <section className="card flex flex-wrap items-center gap-2 p-4" aria-label="Set your mood status">
-      <span className="text-2xl" aria-hidden>{mood?.emoji ?? emoji}</span>
-      <div className="min-w-40 flex-1">
-        <p className="text-sm font-medium">
-          {mood ? <>Feeling {mood.emoji} {mood.text && `— ${mood.text}`}</> : 'Set your mood for today'}
-        </p>
-        <div className="mt-1 flex flex-wrap items-center gap-1">
-          {MOODS.map((m) => (
-            <button key={m} type="button" aria-label={`Mood ${m}`} aria-pressed={emoji === m}
-              className={`rounded-full p-1 text-lg transition hover:scale-125 ${emoji === m ? 'bg-brand-gradient-soft' : ''}`}
-              onClick={() => setEmoji(m)}>{m}</button>
-          ))}
-          <input className="input ml-1 !w-44 !py-1.5" placeholder="Short mood text" maxLength={60}
-            value={text} onChange={(e) => setText(e.target.value)} aria-label="Mood text" />
-          <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => mutation.mutate()}>
-            Set mood
-          </button>
-        </div>
-        {mutation.isError && (
-          <p role="alert" className="mt-1 text-xs text-red-500">
-            Could not save your mood{mutation.error instanceof Error ? `: ${mutation.error.message}` : ''}.
-          </p>
-        )}
-      </div>
     </section>
   )
 }
@@ -527,7 +433,18 @@ function NewUserSuggestions() {
 export default function Feed() {
   const { user } = useAuth()
   const sentinelRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
+  const [composerMode, setComposerMode] = useState<ComposerMode>('post')
   const [searchParams] = useSearchParams()
+
+  // The Vibes strip's "Your Vibe" button opens the one unified composer
+  // in Story mode and scrolls it into view.
+  function openStoryComposer() {
+    setComposerMode('story')
+    requestAnimationFrame(() => {
+      composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  }
 
   // Round 8 (share-out previews): a visitor arriving from a shared link
   // lands on /?post=<id> (the /share/post/<id> preview page redirects
@@ -586,9 +503,10 @@ export default function Feed() {
     <div className="flex items-start gap-5">
       <div className="mx-auto w-full max-w-2xl space-y-4">
         <h1 className="sr-only">Your feed</h1>
-        <VibesStrip />
-        <MoodSetter />
-        <PostComposer />
+        <VibesStrip onAddVibe={openStoryComposer} />
+        <div ref={composerRef} className="scroll-mt-20">
+          <PostComposer mode={composerMode} onModeChange={setComposerMode} />
+        </div>
         <NewUserSuggestions />
         <DailyPromptCard />
         {sharedPost && (

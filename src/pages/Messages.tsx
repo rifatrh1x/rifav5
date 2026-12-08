@@ -16,6 +16,81 @@ function titleOf(conv: ConversationWithPeers, myId: string): string {
   return peerOf(conv, myId)?.display_name ?? 'Chat'
 }
 
+/** Messenger-style timestamp for the chat list: time today, weekday this week, date after that. */
+function formatListTime(iso: string): string {
+  const d = new Date(iso)
+  const now = new Date()
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  }
+  if (now.getTime() - d.getTime() < 7 * 86400_000) {
+    return d.toLocaleDateString(undefined, { weekday: 'short' })
+  }
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+type MoodNote = { user_id: string; emoji: string; text: string; created_at: string }
+
+/**
+ * Messenger-style Notes row: the latest unexpired mood/note
+ * (mood_statuses — set from the composer's Note tab) for me and everyone
+ * else, as a bubble over each avatar. Tapping someone's note opens a chat
+ * with them; tapping mine goes home to edit it in the composer.
+ */
+function NotesRow({ onOpenChat, onEditMine }: { onOpenChat: (person: Profile) => void; onEditMine: () => void }) {
+  const { user } = useAuth()
+  const { data: notes } = useQuery({
+    queryKey: ['mood-notes'],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('mood_statuses')
+        .select('user_id, emoji, text, created_at')
+        .gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false })
+        .limit(50)
+      const latest = new Map<string, MoodNote>()
+      for (const row of (data ?? []) as MoodNote[]) {
+        if (!latest.has(row.user_id)) latest.set(row.user_id, row)
+      }
+      const ids = [...latest.keys()]
+      if (ids.length === 0) return []
+      const { data: profs } = await supabase.from('profiles').select('*').in('id', ids)
+      const byId = new Map(((profs ?? []) as unknown as Profile[]).map((p) => [p.id, p]))
+      return [...latest.values()]
+        .map((note) => ({ note, profile: byId.get(note.user_id) }))
+        .filter((x): x is { note: MoodNote; profile: Profile } => !!x.profile)
+        .sort((a, b) => (a.profile.id === user!.id ? -1 : b.profile.id === user!.id ? 1 : 0))
+    },
+  })
+  if (!notes?.length) return null
+  return (
+    <div className="mb-2 flex gap-4 overflow-x-auto px-1 pb-1 pt-4" aria-label="Notes from people">
+      {notes.map(({ note, profile: person }) => {
+        const mine = person.id === user!.id
+        return (
+          <button
+            key={person.id}
+            type="button"
+            className="flex w-16 shrink-0 flex-col items-center gap-1"
+            onClick={() => (mine ? onEditMine() : onOpenChat(person))}
+            aria-label={mine ? 'Your note — tap to edit' : `${person.display_name}'s note: ${note.emoji} ${note.text}`}
+          >
+            <span className="relative">
+              <span className="absolute -top-3.5 left-1/2 z-10 max-w-28 -translate-x-1/2 truncate whitespace-nowrap rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium shadow-soft dark:bg-zinc-700">
+                {note.emoji}{note.text ? ` ${note.text}` : ''}
+              </span>
+              <Avatar profile={person} size="lg" />
+            </span>
+            <span className="w-16 truncate text-center text-[11px] text-zinc-500">
+              {mine ? 'Your note' : person.display_name.split(' ')[0]}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export default function Messages() {
   const { user, profile: me } = useAuth()
   const { conversationId } = useParams<{ conversationId: string }>()
@@ -285,6 +360,7 @@ export default function Messages() {
             <PenSquare className="h-5 w-5" />
           </button>
         </div>
+        <NotesRow onOpenChat={(person) => void startChat(person)} onEditMine={() => navigate('/')} />
         {showNew && (
           <div className="mb-3 space-y-2 px-1">
             <div className="flex gap-2" role="tablist" aria-label="New conversation type">
@@ -364,17 +440,21 @@ export default function Messages() {
                   className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-800 ${conv.id === conversationId ? 'bg-brand-gradient-soft' : ''}`}>
                   <Avatar profile={conv.kind === 'group' ? null : peer} />
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between">
-                      <span className="truncate text-sm font-semibold">{titleOf(conv, user.id)}</span>
+                    <span className="flex items-center justify-between gap-2">
+                      <span className={`truncate text-sm ${conv.unread_count > 0 ? 'font-bold' : 'font-semibold'}`}>{titleOf(conv, user.id)}</span>
+                      <span className="shrink-0 text-[11px] text-zinc-400">{formatListTime(conv.last_message_at)}</span>
+                    </span>
+                    <span className="flex items-center justify-between gap-2">
+                      <span className={`block truncate text-xs ${conv.unread_count > 0 ? 'font-semibold text-zinc-800 dark:text-zinc-100' : 'text-zinc-500'}`}>
+                        {conv.last_message?.sender_id === user.id ? 'You: ' : ''}
+                        {conv.is_request ? 'Message request · ' : ''}
+                        {conv.last_message ? (conv.last_message.is_deleted ? 'Message deleted' : conv.last_message.content || '📷 Photo') : 'Say hello 👋'}
+                      </span>
                       {conv.unread_count > 0 && (
-                        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-brand-pink px-1 text-[11px] font-bold text-white">
+                        <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-brand-pink px-1 text-[11px] font-bold text-white">
                           {conv.unread_count}
                         </span>
                       )}
-                    </span>
-                    <span className="block truncate text-xs text-zinc-500">
-                      {conv.is_request ? 'Message request · ' : ''}
-                      {conv.last_message ? (conv.last_message.is_deleted ? 'Message deleted' : conv.last_message.content || '📷 Photo') : 'Say hello 👋'}
                     </span>
                   </span>
                 </Link>
@@ -447,7 +527,7 @@ export default function Messages() {
                 return (
                   <div key={msg.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
                     <div className={`group max-w-[78%] rounded-3xl px-4 py-2.5 text-sm shadow-soft ${
-                      mine ? 'bg-brand-gradient text-white' : 'bg-zinc-100 dark:bg-zinc-800'
+                      mine ? 'rounded-br-md bg-brand-gradient text-white' : 'rounded-bl-md bg-zinc-100 dark:bg-zinc-800'
                     }`}>
                       {!mine && activeConv.kind === 'group' && (
                         <p className="mb-0.5 text-xs font-semibold opacity-80">{sender?.display_name}</p>
