@@ -122,12 +122,12 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
       {children}
       {open && isGuest && !onAuthPage && (
         <div
-          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-4 sm:items-center"
+          className="overlay-fade fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-4 sm:items-center"
           role="dialog"
           aria-modal="true"
           aria-label="Log in to Rifav"
         >
-          <div className="card relative w-full max-w-sm p-6 text-center">
+          <div className="card modal-pop relative w-full max-w-sm p-6 text-center">
             <button
               type="button"
               className="btn-ghost absolute right-2 top-2 !px-2"
