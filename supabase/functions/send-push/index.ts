@@ -132,9 +132,12 @@ Deno.serve(async (req: Request) => {
     tag: `rifav-${record.type}`,
   })
 
+  // Subscriptions are stored with the full PushSubscription JSON in the
+  // `subscription` jsonb column (see push.ts / schema) — the delivery keys
+  // live inside it, there are no flat p256dh/auth columns.
   const { data: subs, error } = await supabase
     .from('push_subscriptions')
-    .select('id, endpoint, p256dh, auth')
+    .select('id, endpoint, subscription')
     .eq('user_id', record.user_id)
   if (error) {
     console.error('send-push: subscription lookup failed', error.message)
@@ -150,10 +153,17 @@ Deno.serve(async (req: Request) => {
   await Promise.all(
     subs.map(async (sub) => {
       try {
+        const subJson =
+          typeof sub.subscription === 'string'
+            ? JSON.parse(sub.subscription)
+            : sub.subscription
         await webpush.sendNotification(
           {
-            endpoint: sub.endpoint,
-            keys: { p256dh: sub.p256dh, auth: sub.auth },
+            endpoint: subJson?.endpoint ?? sub.endpoint,
+            keys: {
+              p256dh: subJson?.keys?.p256dh,
+              auth: subJson?.keys?.auth,
+            },
           },
           payload,
           { TTL: 60 * 60 * 12 },
