@@ -5,7 +5,7 @@
  * Expected push payload (JSON sent by the send-push Edge Function):
  *   { "title": "Rifav", "body": "Alex liked your post", "url": "/notifications",
  *     "icon": "https://rifav-app.vercel.app/icons/icon-192.png",
- *     "badge": "https://rifav-app.vercel.app/icons/icon-192.png",
+ *     "badge": "https://rifav-app.vercel.app/icons/badge-96.png",
  *     "tag": "rifav-notification" }
  *
  * Dec 10 update: icon/badge are resolved to ABSOLUTE urls from this
@@ -25,11 +25,15 @@ self.addEventListener('push', (event) => {
 
   const origin = self.location.origin
   const logo = origin + '/icons/icon-192.png'
+  // Badge must be a monochrome silhouette (white "r" on transparent):
+  // Android silhouettes the badge, so the full-colour logo showed as a
+  // plain grey square in the status bar / notification header.
+  const badge = origin + '/icons/badge-96.png'
   const title = payload.title || 'Rifav'
   const options = {
     body: payload.body || 'You have a new notification.',
     icon: payload.icon || logo,
-    badge: payload.badge || logo,
+    badge: payload.badge || badge,
     tag: payload.tag || 'rifav-notification',
     renotify: true,
     silent: false,
