@@ -103,6 +103,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   // surface a short message under the action bar instead.
   const [actionError, setActionError] = useState<string | null>(null)
   const [shareCopied, setShareCopied] = useState(false)
+  const [repostBusy, setRepostBusy] = useState(false)
 
   const focusMode = profile?.focus_mode ?? false
 
@@ -143,8 +144,8 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       return !!data
     },
   })
-  // Repost-once: has the signed-in user already reposted this post?
-  // (Reposting a repost targets the original post.)
+  // Repost-once: the signed-in user's repost of this post, if any (its id,
+  // so tapping again can undo it). Reposting a repost targets the original.
   const repostTargetId = post.kind === 'repost' && post.original_post_id ? post.original_post_id : post.id
   const { data: myRepost } = useQuery({
     queryKey: ['post-repost', repostTargetId, user?.id],
@@ -153,7 +154,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       const { data } = await supabase.from('posts').select('id')
         .eq('author_id', user!.id).eq('kind', 'repost')
         .eq('original_post_id', repostTargetId).limit(1).maybeSingle()
-      return !!data
+      return (data?.id as string | undefined) ?? null
     },
   })
   const { data: comments } = useQuery({
@@ -342,29 +343,46 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
     }
   }
 
+  // Repost toggle: one active repost per user per post (DB unique index),
+  // but tapping again removes it — the repost_counter trigger decrements
+  // the count on delete, and the user may repost again afterwards.
   async function repost() {
     if (!requireAuth()) return
-    if (!user || myRepost) return // one repost per user per post
-    const { error } = await supabase.from('posts').insert({
-      author_id: user.id,
-      kind: 'repost',
-      original_post_id: repostTargetId,
-      content: '',
-      visibility: 'public',
-    })
-    if (error) {
-      // 23505 = the DB unique index (update-dec10.sql) caught a double repost.
-      if (error.code === '23505') {
-        setActionError('You already reposted this post.')
-        void queryClient.invalidateQueries({ queryKey: ['post-repost', repostTargetId] })
+    if (!user || repostBusy) return // guard against double-tap races
+    setRepostBusy(true)
+    try {
+      if (myRepost) {
+        const { error } = await supabase.from('posts').delete()
+          .eq('id', myRepost).eq('author_id', user.id).eq('kind', 'repost')
+        if (error) {
+          setActionError(`Could not undo repost: ${error.message}`)
+          return
+        }
       } else {
-        setActionError(`Could not repost: ${error.message}`)
+        const { error } = await supabase.from('posts').insert({
+          author_id: user.id,
+          kind: 'repost',
+          original_post_id: repostTargetId,
+          content: '',
+          visibility: 'public',
+        })
+        if (error) {
+          // 23505 = the DB unique index (update-dec10.sql) caught a double repost.
+          if (error.code === '23505') {
+            setActionError('You already reposted this post.')
+            void queryClient.invalidateQueries({ queryKey: ['post-repost', repostTargetId] })
+          } else {
+            setActionError(`Could not repost: ${error.message}`)
+          }
+          return
+        }
       }
-      return
+      setActionError(null)
+      void queryClient.invalidateQueries({ queryKey: ['post-repost', repostTargetId] })
+      invalidatePost()
+    } finally {
+      setRepostBusy(false)
     }
-    setActionError(null)
-    void queryClient.invalidateQueries({ queryKey: ['post-repost', repostTargetId] })
-    invalidatePost()
   }
 
   const renderComment = (c: CommentWithAuthor, depth: number) => (
@@ -665,10 +683,10 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           <button
             type="button"
             className={`btn-ghost !px-2.5 ${myRepost ? 'text-emerald-500' : ''}`}
-            aria-label={myRepost ? 'You reposted this post' : 'Repost'}
+            aria-label={myRepost ? 'Undo repost' : 'Repost'}
             aria-pressed={!!myRepost}
-            title={myRepost ? 'You reposted this' : 'Repost'}
-            disabled={!!myRepost}
+            title={myRepost ? 'Undo repost' : 'Repost'}
+            disabled={repostBusy}
             onClick={() => void repost()}
           >
             <Repeat2 className="h-5 w-5" />

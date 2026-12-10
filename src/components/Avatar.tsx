@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Profile } from '../types/database'
 
-const SIZES = { xs: 'h-7 w-7 text-[10px]', sm: 'h-9 w-9 text-xs', md: 'h-11 w-11 text-sm', lg: 'h-16 w-16 text-xl', xl: 'h-24 w-24 text-3xl' }
+const SIZES = { xxs: 'h-3.5 w-3.5 text-[7px]', xs: 'h-7 w-7 text-[10px]', sm: 'h-9 w-9 text-xs', md: 'h-11 w-11 text-sm', lg: 'h-16 w-16 text-xl', xl: 'h-24 w-24 text-3xl' }
 
 export default function Avatar({
   profile,
