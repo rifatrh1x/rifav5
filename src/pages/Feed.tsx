@@ -102,7 +102,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   }
 
   return (
-    <section aria-label="Vibes — 24 hour stories" className="card p-4">
+    <section aria-label="Vibes — 24 hour stories" className="card px-3.5 py-3">
       <div className="flex gap-3 overflow-x-auto pb-1">
         <div className="flex w-16 shrink-0 flex-col items-center gap-1">
           <button type="button" className="relative" onClick={() => { if (requireAuth()) onAddVibe() }} aria-label="Add a Vibe — opens the composer in Story mode">
@@ -247,7 +247,7 @@ function DailyPromptCard() {
   })
   if (!prompt) return null
   return (
-    <section className="card bg-brand-gradient-soft p-4" aria-label="Daily prompt">
+    <section className="card bg-brand-gradient-soft px-3.5 py-3" aria-label="Daily prompt">
       <p className="flex items-center gap-2 font-semibold"><Sparkles className="h-5 w-5 text-brand-pink" /> Daily Prompt</p>
       <p className="mt-1 text-lg font-medium">{prompt.question}</p>
       <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (!requireAuth()) return; mutation.mutate() }}>
@@ -438,6 +438,13 @@ export default function Feed() {
   const [composerMode, setComposerMode] = useState<ComposerMode>('post')
   const [searchParams] = useSearchParams()
 
+  // Profile's "+" story button lands here as /?story=1.
+  const wantsStory = searchParams.get('story') === '1'
+  useEffect(() => {
+    if (wantsStory) openStoryComposer()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantsStory])
+
   // The Vibes strip's "Your Vibe" button opens the one unified composer
   // in Story mode and scrolls it into view.
   function openStoryComposer() {
@@ -501,8 +508,8 @@ export default function Feed() {
   const posts = (feed.data?.pages.flat() ?? []).filter((p) => p.id !== sharedPost?.id)
 
   return (
-    <div className="flex items-start gap-5">
-      <div className="mx-auto w-full max-w-2xl space-y-4">
+    <div className="flex items-start gap-4">
+      <div className="mx-auto w-full max-w-2xl space-y-3">
         <h1 className="sr-only">Your feed</h1>
         <VibesStrip onAddVibe={openStoryComposer} />
         <div ref={composerRef} className="scroll-mt-20">
@@ -517,7 +524,7 @@ export default function Feed() {
           </div>
         )}
         {feed.isLoading && (
-          <div className="space-y-4" aria-label="Loading posts">
+          <div className="space-y-3" aria-label="Loading posts">
             <PostCardSkeleton /><PostCardSkeleton />
           </div>
         )}

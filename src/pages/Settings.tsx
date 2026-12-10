@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, BellRing, Download, Eye, EyeOff, FileText, KeyRound, LogOut, Moon, Settings as SettingsIcon, Trash2, UserPlus, VolumeX } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { disablePush, enablePush, pushPermission, pushSupport } from '../lib/push'
+import { playPopSound, setSoundEnabled, soundEnabled } from '../lib/sound'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../components/Layout'
 import type { Profile } from '../types/database'
@@ -20,6 +21,7 @@ export default function Settings() {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [pushBusy, setPushBusy] = useState(false)
   const [permission, setPermission] = useState(() => pushPermission())
+  const [soundOn, setSoundOn] = useState(() => soundEnabled())
 
   const { data: blocked } = useQuery({
     queryKey: ['blocked', user?.id],
@@ -150,6 +152,15 @@ export default function Settings() {
           <span><strong>Focus Mode</strong><br /><span className="text-zinc-500">Hide like and follower counts for a calmer Rifav.</span></span>
           <input type="checkbox" className="h-5 w-5 accent-pink-500" checked={profile.focus_mode}
             onChange={(e) => void patchProfile({ focus_mode: e.target.checked }, 'Focus Mode updated.')} />
+        </label>
+        <label className="flex items-center justify-between gap-3 text-sm">
+          <span><strong>Notification sound</strong><br /><span className="text-zinc-500">Messenger-style pop when a message or notification arrives while Rifav is open.</span></span>
+          <input type="checkbox" className="h-5 w-5 accent-pink-500" checked={soundOn}
+            onChange={(e) => {
+              setSoundOn(e.target.checked)
+              setSoundEnabled(e.target.checked)
+              if (e.target.checked) playPopSound()
+            }} />
         </label>
         <label className="flex items-center justify-between gap-3 text-sm">
           <span><strong>Quiet Hours</strong><br /><span className="text-zinc-500">Pause notifications on a schedule.</span></span>

@@ -1,12 +1,12 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, CalendarDays, Check, Clapperboard, Download, Images, Link2, MapPin, Newspaper, Pencil, Play, Settings as SettingsIcon, Share2, ShieldCheck, X } from 'lucide-react'
+import { Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Play, Plus, Settings as SettingsIcon, Share2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
-import { POST_SELECT, type Badge, type PostWithAuthor, type Profile as ProfileType } from '../types/database'
+import { POST_SELECT, type Badge, type PostWithAuthor, type Profile as ProfileType, type Story, type StoryHighlight } from '../types/database'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
@@ -35,6 +35,11 @@ export default function ProfilePage() {
   const [listKind, setListKind] = useState<'followers' | 'following' | null>(null)
   // Facebook-style profile sections: Posts | Photos | Videos.
   const [tab, setTab] = useState<'posts' | 'photos' | 'videos'>('posts')
+  const tabsRef = useRef<HTMLDivElement>(null)
+  const navigate = useNavigate()
+  // Dec 10: own-story viewer + highlights.
+  const [viewing, setViewing] = useState<{ title: string; media_url: string | null; text_content: string | null; background: string | null; highlightId?: string } | null>(null)
+  const [showHighlightPicker, setShowHighlightPicker] = useState(false)
 
   const { data: profile, isLoading } = useQuery({
     queryKey: ['profile', username],
@@ -90,6 +95,30 @@ export default function ProfilePage() {
       const { data } = await supabase.from('user_badges')
         .select('badge:badges(*)').eq('user_id', profile!.id)
       return ((data ?? []) as unknown as { badge: Badge }[]).map((r) => r.badge)
+    },
+  })
+
+  // Own active story (Vibe) — powers the ring + tap-to-view on my avatar.
+  const { data: ownStory } = useQuery({
+    queryKey: ['own-story', profile?.id],
+    enabled: !!profile && isOwn,
+    queryFn: async () => {
+      const { data } = await supabase.from('stories').select('*')
+        .eq('author_id', profile!.id).gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false }).limit(1).maybeSingle()
+      return (data as unknown as Story | null) ?? null
+    },
+  })
+
+  // Story highlights (table added by update-dec10.sql; empty until then).
+  const { data: highlights } = useQuery({
+    queryKey: ['story-highlights', profile?.id],
+    enabled: !!profile,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('story_highlights').select('*')
+        .eq('owner_id', profile!.id).order('created_at', { ascending: true }).limit(30)
+      if (error) return [] as StoryHighlight[]
+      return (data ?? []) as unknown as StoryHighlight[]
     },
   })
 
@@ -189,14 +218,37 @@ export default function ProfilePage() {
   const hideCounts = (profile.focus_mode || profile.hide_follow_counts) && !isOwn
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-4">
+    <div className="mx-auto w-full max-w-2xl space-y-3">
       <section className="card overflow-hidden" aria-label="Profile header">
-        <div className="h-36 w-full bg-brand-gradient sm:h-44">
+        <div className="h-32 w-full bg-brand-gradient sm:h-44">
           {profile.cover_url && <img src={profile.cover_url} alt="" decoding="async" className="img-fade h-full w-full object-cover" />}
         </div>
-        <div className="p-4 sm:p-5">
-          <div className="-mt-14 mb-3 flex items-end justify-between sm:-mt-16">
-            <Avatar profile={profile} size="xl" ring />
+        <div className="p-3.5 sm:p-5">
+          <div className="-mt-14 mb-2.5 flex items-end justify-between sm:-mt-16">
+            {isOwn ? (
+              <span className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-label={ownStory ? 'View your story' : 'Add a story'}
+                  onClick={() => ownStory
+                    ? setViewing({ title: 'Your story', media_url: ownStory.media_url, text_content: ownStory.text_content, background: ownStory.background })
+                    : navigate('/?story=1')}
+                >
+                  <Avatar profile={profile} size="xl" ring={!!ownStory} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add a story (Vibe)"
+                  title="Add a story"
+                  className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-brand-gradient text-white shadow-soft dark:border-zinc-950"
+                  onClick={() => navigate('/?story=1')}
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </span>
+            ) : (
+              <Avatar profile={profile} size="xl" ring />
+            )}
             <div className="flex gap-2 pb-1">
               {isOwn && (
                 <>
@@ -273,8 +325,34 @@ export default function ProfilePage() {
               Joined {new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
             </span>
           </div>
-          <div className="mt-4 flex gap-6 text-sm">
-            <span><strong>{profile.posts_count}</strong> posts</span>
+          {(profile.relationship_status || profile.work_experience || profile.education || profile.hobbies) && (
+            <div className="mt-2 space-y-1 text-sm text-zinc-600 dark:text-zinc-300">
+              {profile.relationship_status && (
+                <p className="flex items-center gap-2"><Heart className="h-4 w-4 shrink-0 text-brand-pink" />{profile.relationship_status}</p>
+              )}
+              {profile.work_experience && (
+                <p className="flex items-center gap-2"><Briefcase className="h-4 w-4 shrink-0 text-brand-violet" />{profile.work_experience}</p>
+              )}
+              {profile.education && (
+                <p className="flex items-center gap-2"><GraduationCap className="h-4 w-4 shrink-0 text-brand-orange" />{profile.education}</p>
+              )}
+              {profile.hobbies && (
+                <p className="flex items-center gap-2"><Sparkles className="h-4 w-4 shrink-0 text-amber-500" />{profile.hobbies}</p>
+              )}
+            </div>
+          )}
+          <div className="mt-3 flex gap-6 text-sm">
+            <button
+              type="button"
+              className="hover:underline"
+              aria-label={`View all ${profile.posts_count} posts`}
+              onClick={() => {
+                setTab('posts')
+                requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+              }}
+            >
+              <strong>{profile.posts_count}</strong> posts
+            </button>
             {hideCounts ? (
               <>
                 <span><strong>·</strong> followers</span>
@@ -300,6 +378,34 @@ export default function ProfilePage() {
               ))}
             </div>
           )}
+          {(isOwn || (highlights && highlights.length > 0)) && (
+            <div className="mt-3 flex gap-4 overflow-x-auto pb-1" aria-label="Story highlights">
+              {isOwn && (
+                <button type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
+                  onClick={() => setShowHighlightPicker(true)} aria-label="New story highlight">
+                  <span className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-dashed border-zinc-300 text-zinc-500 dark:border-zinc-700">
+                    <Plus className="h-5 w-5" />
+                  </span>
+                  <span className="w-16 truncate text-center text-[11px] text-zinc-500">New</span>
+                </button>
+              )}
+              {highlights?.map((h) => (
+                <button key={h.id} type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
+                  aria-label={`Highlight: ${h.title}`}
+                  onClick={() => setViewing({ title: h.title, media_url: h.media_url, text_content: h.text_content, background: h.background, highlightId: h.id })}>
+                  {h.media_url ? (
+                    <img src={h.media_url} alt="" loading="lazy" className="img-fade h-14 w-14 rounded-full object-cover ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950" />
+                  ) : (
+                    <span className="flex h-14 w-14 items-center justify-center rounded-full text-lg ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950"
+                      style={{ background: h.background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}>
+                      ✨
+                    </span>
+                  )}
+                  <span className="w-16 truncate text-center text-[11px] font-medium">{h.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         {editing && isOwn && <EditProfileForm profile={profile} onDone={() => { setEditing(false); void refreshProfile(); void queryClient.invalidateQueries({ queryKey: ['profile', username] }) }} />}
       </section>
@@ -309,7 +415,7 @@ export default function ProfilePage() {
       )}
 
       {/* Facebook-style profile tabs */}
-      <div className="flex gap-1 border-b border-zinc-200 dark:border-zinc-800" role="tablist" aria-label="Profile sections">
+      <div ref={tabsRef} className="flex scroll-mt-16 gap-1 border-b border-zinc-200 dark:border-zinc-800" role="tablist" aria-label="Profile sections">
         {([
           { key: 'posts', label: 'Posts', icon: Newspaper },
           { key: 'photos', label: 'Photos', icon: Images },
@@ -437,6 +543,33 @@ export default function ProfilePage() {
           </section>
         )
       )}
+
+      {viewing && (
+        <StoryViewer
+          title={viewing.title}
+          mediaUrl={viewing.media_url}
+          textContent={viewing.text_content}
+          background={viewing.background}
+          canDelete={isOwn && !!viewing.highlightId}
+          onDelete={async () => {
+            if (!viewing.highlightId) return
+            await supabase.from('story_highlights').delete().eq('id', viewing.highlightId)
+            setViewing(null)
+            void queryClient.invalidateQueries({ queryKey: ['story-highlights', profile.id] })
+          }}
+          onClose={() => setViewing(null)}
+        />
+      )}
+      {showHighlightPicker && isOwn && (
+        <HighlightPicker
+          ownerId={profile.id}
+          onClose={() => setShowHighlightPicker(false)}
+          onCreated={() => {
+            setShowHighlightPicker(false)
+            void queryClient.invalidateQueries({ queryKey: ['story-highlights', profile.id] })
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -451,8 +584,14 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
   const [website, setWebsite] = useState(profile.website ?? '')
   const [location, setLocation] = useState(profile.location ?? '')
   const [isPrivate, setIsPrivate] = useState(profile.is_private)
+  // Dec 10 Facebook-style fields.
+  const [relationship, setRelationship] = useState(profile.relationship_status ?? '')
+  const [work, setWork] = useState(profile.work_experience ?? '')
+  const [education, setEducation] = useState(profile.education ?? '')
+  const [hobbies, setHobbies] = useState(profile.hobbies ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
   async function uploadImage(file: File, bucket: 'avatars' | 'covers', field: 'avatar_url' | 'cover_url') {
     if (!user) return
@@ -491,14 +630,35 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
       }
     }
     setBusy(true)
-    const { error: err } = await supabase.from('profiles').update({
+    setNotice(null)
+    const base = {
       ...(usernameChanged ? { username: nextUsername } : {}),
       display_name: displayName.trim(),
       bio: bio.trim(),
       website: website.trim() || null,
       location: location.trim() || null,
       is_private: isPrivate,
+    }
+    let { error: err } = await supabase.from('profiles').update({
+      ...base,
+      relationship_status: relationship || null,
+      work_experience: work.trim() || null,
+      education: education.trim() || null,
+      hobbies: hobbies.trim() || null,
     }).eq('id', user.id)
+    if (err && ((err as { code?: string }).code === 'PGRST204' || (err as { code?: string }).code === '42703')) {
+      // New columns not there yet (update-dec10.sql not run): save the
+      // rest and tell the user plainly instead of failing the whole save.
+      const retry = await supabase.from('profiles').update(base).eq('id', user.id)
+      err = retry.error
+      if (!err) {
+        setBusy(false)
+        setNotice('Saved. Relationship, work, education and hobbies will start saving once the Dec 10 database update runs.')
+        await refreshProfile()
+        void queryClient.invalidateQueries({ queryKey: ['profile'] })
+        return
+      }
+    }
     setBusy(false)
     if (err) {
       // 23505 = unique violation: someone claimed the name between check and save.
@@ -569,11 +729,38 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
           <input id="ep-loc" className="input" value={location} onChange={(e) => setLocation(e.target.value)} />
         </div>
       </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="ep-rel">Relationship status</label>
+          <select id="ep-rel" className="input" value={relationship} onChange={(e) => setRelationship(e.target.value)}>
+            <option value="">Not shown</option>
+            {['Single', 'In a relationship', 'Engaged', 'Married', "It's complicated"].map((option) => (
+              <option key={option} value={option}>{option}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="ep-work">Work</label>
+          <input id="ep-work" className="input" maxLength={120} placeholder="e.g. Shop owner at RIFOI"
+            value={work} onChange={(e) => setWork(e.target.value)} />
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="ep-edu">Education</label>
+          <input id="ep-edu" className="input" maxLength={120} placeholder="e.g. Studied at Dhaka College"
+            value={education} onChange={(e) => setEducation(e.target.value)} />
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="ep-hobbies">Hobbies</label>
+          <input id="ep-hobbies" className="input" maxLength={160} placeholder="e.g. Football, music, travel"
+            value={hobbies} onChange={(e) => setHobbies(e.target.value)} />
+        </div>
+      </div>
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={isPrivate} onChange={(e) => setIsPrivate(e.target.checked)} className="h-4 w-4 accent-pink-500" />
         Private account (only approved followers can see my posts)
       </label>
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+      {notice && <p role="status" className="rounded-2xl bg-brand-gradient-soft px-3 py-2 text-sm">{notice}</p>}
       <button type="submit" className="btn-brand" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
     </form>
   )
@@ -781,5 +968,148 @@ function RowFollowButton({
       </button>
       {error && <span role="alert" className="max-w-[10rem] text-right text-[11px] text-red-500">{error}</span>}
     </span>
+  )
+}
+
+/** Full-screen viewer for my story / a highlight (Dec 10). */
+function StoryViewer({
+  title,
+  mediaUrl,
+  textContent,
+  background,
+  canDelete,
+  onDelete,
+  onClose,
+}: {
+  title: string
+  mediaUrl: string | null
+  textContent: string | null
+  background: string | null
+  canDelete: boolean
+  onDelete: () => void
+  onClose: () => void
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
+      <div
+        className="modal-pop relative flex aspect-[9/16] max-h-[85vh] w-full max-w-sm flex-col overflow-hidden rounded-3xl shadow-soft"
+        style={{ background: background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}
+      >
+        {mediaUrl && <img src={mediaUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />}
+        <div className="relative flex items-center justify-between p-3 text-white">
+          <p className="font-semibold drop-shadow">{title}</p>
+          <span className="flex gap-1">
+            {canDelete && (
+              <button type="button" aria-label="Delete this highlight" className="rounded-full bg-black/30 p-2"
+                onClick={onDelete}>
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+            <button type="button" aria-label="Close" className="rounded-full bg-black/30 p-2" onClick={onClose}>
+              <X className="h-4 w-4" />
+            </button>
+          </span>
+        </div>
+        {textContent && (
+          <p className="relative mt-auto p-5 text-center text-xl font-bold text-white drop-shadow">{textContent}</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Create a highlight from one of my past stories (Dec 10). */
+function HighlightPicker({
+  ownerId,
+  onClose,
+  onCreated,
+}: {
+  ownerId: string
+  onClose: () => void
+  onCreated: () => void
+}) {
+  const [title, setTitle] = useState('')
+  const [selected, setSelected] = useState<Story | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const { data: pastStories, isLoading } = useQuery({
+    queryKey: ['my-past-stories', ownerId],
+    queryFn: async () => {
+      // Own stories stay visible to me after expiry (RLS), so highlights
+      // can be made from old Vibes too.
+      const { data, error: err } = await supabase.from('stories').select('*')
+        .eq('author_id', ownerId).order('created_at', { ascending: false }).limit(30)
+      if (err) throw err
+      return (data ?? []) as unknown as Story[]
+    },
+  })
+
+  async function create() {
+    if (!selected || !title.trim() || busy) return
+    setBusy(true)
+    setError(null)
+    const { error: err } = await supabase.from('story_highlights').insert({
+      owner_id: ownerId,
+      title: title.trim().slice(0, 30),
+      media_url: selected.media_url,
+      media_type: selected.media_type,
+      text_content: selected.text_content || null,
+      background: selected.background,
+    })
+    setBusy(false)
+    if (err) {
+      setError('Highlights need the Dec 10 database update before they can be saved.')
+      return
+    }
+    onCreated()
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="New story highlight">
+      <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
+      <div className="glass modal-pop relative max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-base font-bold">New highlight</h2>
+          <button type="button" className="btn-ghost !p-2" aria-label="Close" onClick={onClose}>
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <label className="mb-1 block text-sm font-medium" htmlFor="hl-title">Highlight name</label>
+        <input id="hl-title" className="input mb-3" maxLength={30} placeholder="e.g. Travel, Family, Work"
+          value={title} onChange={(e) => setTitle(e.target.value)} />
+        <p className="mb-2 text-sm font-medium">Pick one of your stories</p>
+        {isLoading && <div className="skeleton h-24 w-full" aria-hidden />}
+        {pastStories?.length === 0 && (
+          <p className="text-sm text-zinc-500">You have no stories yet — add a Vibe first, then highlight it here.</p>
+        )}
+        <div className="grid grid-cols-3 gap-2">
+          {pastStories?.map((story) => (
+            <button
+              key={story.id}
+              type="button"
+              aria-label={`Story from ${new Date(story.created_at).toLocaleDateString()}`}
+              aria-pressed={selected?.id === story.id}
+              className={`relative aspect-[9/16] overflow-hidden rounded-2xl ${selected?.id === story.id ? 'ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950' : ''}`}
+              style={{ background: story.background }}
+              onClick={() => setSelected(story)}
+            >
+              {story.media_url && <img src={story.media_url} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
+              {story.text_content && (
+                <span className="absolute inset-x-1 bottom-1 truncate text-[11px] font-semibold text-white drop-shadow">
+                  {story.text_content}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+        {error && <p role="alert" className="mt-3 text-sm text-red-500">{error}</p>}
+        <button type="button" className="btn-brand mt-4 w-full" disabled={!selected || !title.trim() || busy}
+          onClick={() => void create()}>
+          {busy ? 'Saving…' : 'Add highlight'}
+        </button>
+      </div>
+    </div>
   )
 }

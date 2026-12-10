@@ -106,14 +106,16 @@ export default function Notifications() {
   }
 
   function hrefFor(n: NotificationWithActor): string {
-    if (n.type === 'message' && n.conversation_id) return `/messages/${n.conversation_id}`
-    if ((n.type === 'follow' || n.type === 'follow_request') && n.actor) return `/profile/${n.actor.username}`
+    // Mentions land where they happened: chat, post, or the actor.
+    if ((n.type === 'message' || n.type === 'mention') && n.conversation_id) return `/messages/${n.conversation_id}`
+    if (n.post_id) return `/?post=${n.post_id}`
+    if ((n.type === 'follow' || n.type === 'follow_request' || n.type === 'mention') && n.actor) return `/profile/${n.actor.username}`
     if (n.group_id) return '/groups'
     return '/discover'
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-4">
+    <div className="mx-auto w-full max-w-2xl space-y-3">
       <div className="flex items-center justify-between">
         <h1 className="flex items-center gap-2 text-2xl font-extrabold"><Bell className="h-6 w-6 text-brand-pink" /> Notifications</h1>
         <button type="button" className="btn-ghost text-sm" onClick={() => void markAllRead()}>
@@ -161,7 +163,7 @@ export default function Notifications() {
       <ul className="card divide-y divide-zinc-200/70 overflow-hidden dark:divide-zinc-800">
         {notifications.map((n) => (
           <li key={n.id}>
-            <Link to={hrefFor(n)} className={`flex items-center gap-3 p-4 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${n.is_read ? '' : 'bg-brand-gradient-soft'}`}>
+            <Link to={hrefFor(n)} className={`flex items-center gap-3 px-3.5 py-3 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${n.is_read ? '' : 'bg-brand-gradient-soft'}`}>
               <Avatar profile={n.actor} size="sm" />
               <span className="min-w-0 flex-1 text-sm">
                 {TEXT[n.type]?.(n.actor?.display_name ?? 'Someone') ?? 'New activity on Rifav'}

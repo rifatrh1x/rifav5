@@ -19,6 +19,18 @@ export default function Signup() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [usernameState, setUsernameState] = useState<'idle' | 'checking' | 'free' | 'taken'>('idle')
+
+  async function checkUsername(raw: string): Promise<boolean> {
+    const clean = raw.trim().toLowerCase()
+    if (!/^[a-z0-9_.]{3,24}$/.test(clean)) { setUsernameState('idle'); return false }
+    setUsernameState('checking')
+    const { data, error: checkErr } = await supabase
+      .from('profiles').select('id').eq('username', clean).maybeSingle()
+    if (checkErr) { setUsernameState('idle'); return true } // DB unique constraint is the backstop
+    setUsernameState(data ? 'taken' : 'free')
+    return !data
+  }
 
   function toggleInterest(name: string) {
     setInterests((prev) => (prev.includes(name) ? prev.filter((i) => i !== name) : [...prev, name]))
@@ -34,6 +46,13 @@ export default function Signup() {
     }
     if (password.length < 6) { setError('Password must be at least 6 characters.'); return }
     setBusy(true)
+    // One username = one person: check before creating the account so
+    // nobody silently ends up with a different (suffixed) username.
+    if (!(await checkUsername(cleanUsername))) {
+      setBusy(false)
+      setError(`@${cleanUsername} is already taken — try a different username.`)
+      return
+    }
     const { data, error: err } = await supabase.auth.signUp({
       email,
       password,
@@ -115,8 +134,13 @@ export default function Signup() {
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium" htmlFor="su-username">Username</label>
-              <input id="su-username" required className="input" value={username} onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username" placeholder="yourname" />
+              <input id="su-username" required className="input" value={username}
+                onChange={(e) => { setUsername(e.target.value.toLowerCase().replace(/\s/g, '')); setUsernameState('idle') }}
+                onBlur={() => void checkUsername(username)}
+                autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={24} placeholder="yourname" />
+              {usernameState === 'checking' && <p className="mt-1 text-xs text-zinc-500">Checking availability…</p>}
+              {usernameState === 'free' && <p className="mt-1 text-xs font-medium text-emerald-600">✓ @{username.trim().toLowerCase()} is available</p>}
+              {usernameState === 'taken' && <p className="mt-1 text-xs font-medium text-red-500">@{username.trim().toLowerCase()} is already taken — try another.</p>}
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium" htmlFor="su-email">Email</label>

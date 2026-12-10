@@ -54,7 +54,7 @@ export default function Discover() {
   }, [posts])
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-4">
+    <div className="mx-auto w-full max-w-2xl space-y-3">
       <h1 className="flex items-center gap-2 text-2xl font-extrabold">
         <Flame className="h-6 w-6 text-brand-orange" /> Discover
       </h1>
@@ -64,7 +64,7 @@ export default function Discover() {
         <Search className="h-4 w-4" /> Search people and posts…
       </Link>
       {trending.length > 0 && (
-        <section className="card p-4" aria-label="Trending hashtags">
+        <section className="card px-3.5 py-3" aria-label="Trending hashtags">
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-zinc-500">Trending now</h2>
             <Link to="/trending" className="text-sm font-medium text-brand-violet hover:underline">See all</Link>
