@@ -45,7 +45,7 @@ const TEXT: Record<string, (name: string) => string> = {
   reply: (n) => `${n} replied to your comment`,
   follow: (n) => `${n} started following you`,
   follow_request: (n) => `${n} wants to follow you`,
-  mention: (n) => `${n} mentioned you in a post`,
+  mention: (n) => `${n} mentioned you`,
   repost: (n) => `${n} reposted your post`,
   group_invite: (n) => `${n} invited you to a group`,
   message: (n) => `${n} sent you a message`,
@@ -117,7 +117,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const url =
-    record.type === 'message' && record.conversation_id
+    (record.type === 'message' || record.type === 'mention') && record.conversation_id
       ? `/messages/${record.conversation_id}`
       : (record.type === 'follow' || record.type === 'follow_request') && actorUsername
         ? `/profile/${actorUsername}`
@@ -125,10 +125,16 @@ Deno.serve(async (req: Request) => {
           ? '/groups'
           : '/notifications'
 
+  // Absolute icon/badge urls: relative paths get dropped by some Android
+  // browsers and the notification shows a generic bell instead of the
+  // Rifav logo (Dec 10 fix; push-handler.js also defaults to these).
+  const LOGO = 'https://rifav-app.vercel.app/icons/icon-192.png'
   const payload = JSON.stringify({
     title: 'Rifav',
     body: TEXT[record.type]?.(actorName) ?? 'New activity on Rifav',
     url,
+    icon: LOGO,
+    badge: LOGO,
     tag: `rifav-${record.type}`,
   })
 
