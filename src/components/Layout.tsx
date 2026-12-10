@@ -5,6 +5,8 @@ import {
   Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, TrendingUp, UserPlus, Users,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { installSoundUnlock, playPopSound } from '../lib/sound'
+import { startPresence, stopPresence } from '../lib/presence'
 import { useAuth } from '../context/AuthContext'
 import Avatar from './Avatar'
 
@@ -80,14 +82,29 @@ export default function Layout({ children }: { children: ReactNode }) {
     },
   })
 
-  // Live badge updates while the app is open.
+  // Messenger-style pop sound: unlock audio on first interaction.
+  useEffect(() => { installSoundUnlock() }, [])
+
+  // Online presence (powers "Active now" + delivered ticks in Messages).
+  useEffect(() => {
+    if (profile) startPresence(profile.id)
+    else stopPresence()
+  }, [profile?.id])
+
+  // Live badge updates while the app is open + pop sound on arrival.
   useEffect(() => {
     if (!profile) return
     const channel = supabase
       .channel(`layout-badges-${profile.id}`)
       .on('postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${profile.id}` },
-        () => { void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] }) })
+        (payload) => {
+          void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] })
+          const row = payload.new as { actor_id?: string | null }
+          // Pop only while the app is visible (push handles the rest)
+          // and never for my own actions.
+          if (!document.hidden && row.actor_id !== profile.id) playPopSound()
+        })
       .subscribe()
     return () => { void supabase.removeChannel(channel) }
   }, [profile?.id, queryClient])
@@ -191,7 +208,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       </aside>
 
       {/* Main column */}
-      <main className="min-w-0 flex-1 px-3 pb-24 pt-4 sm:px-5 md:pb-10">
+      <main className="min-w-0 flex-1 px-2.5 pb-20 pt-3 sm:px-5 md:pb-8">
         {/* Keyed by route so each page gently fades/slides in on mount. */}
         <div key={location.pathname} className="page-enter">{children}</div>
       </main>

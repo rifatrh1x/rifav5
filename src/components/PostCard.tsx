@@ -23,24 +23,42 @@ function timeAgo(iso: string): string {
   return `${Math.floor(h / 24)}d`
 }
 
-/** Render text with highlighted #hashtags and @mentions. */
-export function RichText({ text }: { text: string }) {
+/** Render text with highlighted #hashtags and @mentions.
+ *  Hashtags open the hashtag feed, mentions open the profile.
+ *  `className`/`linkClassName` let comments and chat bubbles reuse it. */
+export function RichText({
+  text,
+  className = 'whitespace-pre-wrap break-words text-[15px] leading-relaxed',
+  linkClassName,
+}: {
+  text: string
+  className?: string
+  linkClassName?: string
+}) {
   const parts = text.split(/(#[\p{L}\p{N}_]+|@[\p{L}\p{N}_.]+)/gu)
   return (
-    <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
-      {parts.map((part, i) =>
-        part.startsWith('#') ? (
-          <Link key={i} to={`/tag/${encodeURIComponent(part.slice(1).toLowerCase())}`} className="font-medium text-brand-pink hover:underline">
-            {part}
-          </Link>
-        ) : part.startsWith('@') ? (
-          <Link key={i} to={`/profile/${part.slice(1)}`} className="font-medium text-brand-violet hover:underline">
-            {part}
-          </Link>
-        ) : (
-          <span key={i}>{part}</span>
-        ),
-      )}
+    <p className={className}>
+      {parts.map((part, i) => {
+        if (part.startsWith('#')) {
+          return (
+            <Link key={i} to={`/tag/${encodeURIComponent(part.slice(1).toLowerCase())}`} className={linkClassName ?? 'font-medium text-brand-pink hover:underline'}>
+              {part}
+            </Link>
+          )
+        }
+        if (part.startsWith('@')) {
+          // Usernames are lowercase [a-z0-9_.]; a trailing dot is usually
+          // sentence punctuation ("thanks @rifat.") — keep it out of the link.
+          const username = part.slice(1).toLowerCase().replace(/\.+$/, '')
+          if (username.length < 3) return <span key={i}>{part}</span>
+          return (
+            <Link key={i} to={`/profile/${username}`} className={linkClassName ?? 'font-medium text-brand-violet hover:underline'}>
+              {part}
+            </Link>
+          )
+        }
+        return <span key={i}>{part}</span>
+      })}
     </p>
   )
 }
@@ -122,6 +140,19 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
     enabled: !!user,
     queryFn: async () => {
       const { data } = await supabase.from('bookmarks').select('post_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
+      return !!data
+    },
+  })
+  // Repost-once: has the signed-in user already reposted this post?
+  // (Reposting a repost targets the original post.)
+  const repostTargetId = post.kind === 'repost' && post.original_post_id ? post.original_post_id : post.id
+  const { data: myRepost } = useQuery({
+    queryKey: ['post-repost', repostTargetId, user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data } = await supabase.from('posts').select('id')
+        .eq('author_id', user!.id).eq('kind', 'repost')
+        .eq('original_post_id', repostTargetId).limit(1).maybeSingle()
       return !!data
     },
   })
@@ -313,16 +344,26 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
 
   async function repost() {
     if (!requireAuth()) return
-    if (!user) return
+    if (!user || myRepost) return // one repost per user per post
     const { error } = await supabase.from('posts').insert({
       author_id: user.id,
       kind: 'repost',
-      original_post_id: post.id,
+      original_post_id: repostTargetId,
       content: '',
       visibility: 'public',
     })
-    if (error) { setActionError(`Could not repost: ${error.message}`); return }
+    if (error) {
+      // 23505 = the DB unique index (update-dec10.sql) caught a double repost.
+      if (error.code === '23505') {
+        setActionError('You already reposted this post.')
+        void queryClient.invalidateQueries({ queryKey: ['post-repost', repostTargetId] })
+      } else {
+        setActionError(`Could not repost: ${error.message}`)
+      }
+      return
+    }
     setActionError(null)
+    void queryClient.invalidateQueries({ queryKey: ['post-repost', repostTargetId] })
     invalidatePost()
   }
 
@@ -336,7 +377,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             <VerifiedBadge profile={c.author} className="ml-1 h-3.5 w-3.5" />{' '}
             <span className="text-xs text-zinc-500">@{c.author.username} · {timeAgo(c.created_at)}</span>
           </p>
-          <p className="whitespace-pre-wrap break-words text-sm">{c.content}</p>
+          <RichText text={c.content} className="whitespace-pre-wrap break-words text-sm" />
           <button
             type="button"
             className="mt-0.5 text-xs font-medium text-zinc-500 hover:text-brand-pink"
@@ -355,7 +396,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.25 }}
-      className="card p-4"
+      className="card px-3.5 py-3"
       aria-label={`Post by ${post.author.display_name}`}
     >
       <header className="mb-2 flex items-start gap-3">
@@ -621,7 +662,15 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             <Share2 className="h-5 w-5" />
             <span className="text-sm font-medium">Share</span>
           </button>
-          <button type="button" className="btn-ghost !px-2.5" aria-label="Repost" onClick={() => void repost()}>
+          <button
+            type="button"
+            className={`btn-ghost !px-2.5 ${myRepost ? 'text-emerald-500' : ''}`}
+            aria-label={myRepost ? 'You reposted this post' : 'Repost'}
+            aria-pressed={!!myRepost}
+            title={myRepost ? 'You reposted this' : 'Repost'}
+            disabled={!!myRepost}
+            onClick={() => void repost()}
+          >
             <Repeat2 className="h-5 w-5" />
             {!focusMode && post.repost_count > 0 && <span className="text-sm">{post.repost_count}</span>}
           </button>
