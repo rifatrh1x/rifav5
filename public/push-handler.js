@@ -2,10 +2,17 @@
  * workbox `importScripts` (see vite.config.ts). The app's own worker handles
  * caching/offline; this file only adds Web Push behaviour.
  *
- * Expected push payload (JSON sent by the owner's push sender, e.g. a
- * Supabase Edge Function using the `web-push` library):
+ * Expected push payload (JSON sent by the send-push Edge Function):
  *   { "title": "Rifav", "body": "Alex liked your post", "url": "/notifications",
- *     "icon": "/icons/icon-192.png", "tag": "rifav-notification" }
+ *     "icon": "https://rifav-app.vercel.app/icons/icon-192.png",
+ *     "badge": "https://rifav-app.vercel.app/icons/icon-192.png",
+ *     "tag": "rifav-notification" }
+ *
+ * Dec 10 update: icon/badge are resolved to ABSOLUTE urls from this
+ * worker's own origin. Relative icon paths are dropped by some Android
+ * browsers, which made notifications show a generic bell instead of the
+ * Rifav logo. `silent: false` + a short vibrate pattern keep the OS
+ * notification sound on (the ding itself is the OS default sound).
  */
 
 self.addEventListener('push', (event) => {
@@ -16,12 +23,18 @@ self.addEventListener('push', (event) => {
     payload = { body: event.data ? event.data.text() : '' }
   }
 
+  const origin = self.location.origin
+  const logo = origin + '/icons/icon-192.png'
   const title = payload.title || 'Rifav'
   const options = {
     body: payload.body || 'You have a new notification.',
-    icon: payload.icon || '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
+    icon: payload.icon || logo,
+    badge: payload.badge || logo,
     tag: payload.tag || 'rifav-notification',
+    renotify: true,
+    silent: false,
+    vibrate: [80, 40, 80],
+    timestamp: Date.now(),
     data: { url: payload.url || '/notifications' },
   }
 

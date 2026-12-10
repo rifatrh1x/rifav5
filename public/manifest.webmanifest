@@ -1,5 +1,5 @@
 {
-  "background_color": "#000c3f",
+  "background_color": "#FF6402",
   "categories": [
     "social",
     "entertainment"
@@ -47,5 +47,5 @@
     }
   ],
   "start_url": "/",
-  "theme_color": "#000c3f"
+  "theme_color": "#FF6402"
 }
