@@ -128,13 +128,16 @@ Deno.serve(async (req: Request) => {
   // Absolute icon/badge urls: relative paths get dropped by some Android
   // browsers and the notification shows a generic bell instead of the
   // Rifav logo (Dec 10 fix; push-handler.js also defaults to these).
+  // The badge is a monochrome silhouette (white "r" on transparent):
+  // Android silhouettes it, so the full-colour logo showed as a grey blob.
   const LOGO = 'https://rifav-app.vercel.app/icons/icon-192.png'
+  const BADGE = 'https://rifav-app.vercel.app/icons/badge-96.png'
   const payload = JSON.stringify({
     title: 'Rifav',
     body: TEXT[record.type]?.(actorName) ?? 'New activity on Rifav',
     url,
     icon: LOGO,
-    badge: LOGO,
+    badge: BADGE,
     tag: `rifav-${record.type}`,
   })
 
