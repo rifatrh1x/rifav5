@@ -781,17 +781,17 @@ export default function Messages() {
                           if (seenBy.length > 0) {
                             return (
                               <span className="flex items-center gap-0.5" title={`Seen by ${seenBy.map((m) => displayNameOf(activeConv, m)).join(', ')}`}>
-                                <CheckCheck className="h-3.5 w-3.5 text-sky-200" aria-label="Seen" />
-                                <Avatar profile={seenBy[0]} size="xs" />
+                                <CheckCheck className="h-3 w-3 text-sky-200" aria-label="Seen" />
+                                <Avatar profile={seenBy[0]} size="xxs" />
                               </span>
                             )
                           }
-                          if (peerOnlineNow) return <CheckCheck className="h-3.5 w-3.5" aria-label="Delivered" />
-                          return <Check className="h-3.5 w-3.5" aria-label="Sent" />
+                          if (peerOnlineNow) return <CheckCheck className="h-3 w-3" aria-label="Delivered" />
+                          return <Check className="h-3 w-3" aria-label="Sent" />
                         })()}
                       </p>
                       {mine && msg.id === lastOwnMessageId && seenByFor(msg).length > 0 && (
-                        <p className="mt-0.5 text-right text-[10px] text-white/85">
+                        <p className="mt-px text-right text-[9px] leading-tight text-white/75">
                           Seen{activeConv.kind === 'group'
                             ? ` by ${seenByFor(msg).map((m) => displayNameOf(activeConv, m).split(' ')[0]).join(', ')}`
                             : ''}
