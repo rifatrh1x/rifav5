@@ -30,6 +30,11 @@ export interface Profile {
   posts_count: number
   is_admin: boolean
   is_verified: boolean
+  // Dec 10 profile fields (optional until update-dec10.sql runs)
+  relationship_status?: string | null
+  work_experience?: string | null
+  education?: string | null
+  hobbies?: string | null
   created_at: string
   updated_at: string
 }
@@ -171,12 +176,17 @@ export interface Conversation {
   group_id: string | null
   created_by: string | null
   is_request: boolean
+  // Dec 10 chat customisation (optional until update-dec10.sql runs)
+  photo_url?: string | null
+  theme?: string | null
   last_message_at: string
   created_at: string
 }
 
 export interface ConversationWithPeers extends Conversation {
   members: Profile[]
+  /** Per-member read time + nickname, keyed by user id (Dec 10). */
+  member_meta?: Record<string, { last_read_at: string; nickname: string | null }>
   last_message: Message | null
   unread_count: number
 }
@@ -264,3 +274,14 @@ export type ReactionEmoji = (typeof REACTION_EMOJIS)[number]
 /** The select string used to fetch a post together with its author and media. */
 export const POST_SELECT =
   '*, author:profiles!posts_author_id_fkey(*), media:post_media(*), poll:polls(*)'
+
+export interface StoryHighlight {
+  id: string
+  owner_id: string
+  title: string
+  media_url: string | null
+  media_type: 'image' | 'text' | null
+  text_content: string | null
+  background: string | null
+  created_at: string
+}
