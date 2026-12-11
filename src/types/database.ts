@@ -229,6 +229,12 @@ export interface GroupPost {
   created_at: string
 }
 
+export interface Block {
+  blocker_id: string
+  blocked_id: string
+  created_at: string
+}
+
 export type ReportStatus = 'open' | 'reviewed' | 'actioned' | 'dismissed'
 
 export interface Report {
