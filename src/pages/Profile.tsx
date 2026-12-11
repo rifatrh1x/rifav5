@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Play, Plus, Settings as SettingsIcon, Share2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react'
+import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Play, Plus, Settings as SettingsIcon, Share2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
@@ -12,7 +12,9 @@ import VerifiedBadge from '../components/VerifiedBadge'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 import { ProfileHeaderSkeleton, RowSkeleton } from '../components/Skeletons'
-import { Camera, Lock } from 'lucide-react'
+import { Camera, Flag, Lock } from 'lucide-react'
+import ReportDialog from '../components/ReportDialog'
+import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
 
 /** One row of the Photos / Videos tabs: a media item plus its post id
  *  (tapping opens that post, pinned on top of the feed — the app's
@@ -40,6 +42,9 @@ export default function ProfilePage() {
   // Dec 10: own-story viewer + highlights.
   const [viewing, setViewing] = useState<{ title: string; media_url: string | null; text_content: string | null; background: string | null; highlightId?: string } | null>(null)
   const [showHighlightPicker, setShowHighlightPicker] = useState(false)
+  const [showReport, setShowReport] = useState(false)
+  const [blockError, setBlockError] = useState<string | null>(null)
+  const blockedIds = useBlockedIds()
 
   const { data: profile, isLoading } = useQuery({
     queryKey: ['profile', username],
@@ -290,13 +295,41 @@ export default function ProfilePage() {
                   <Pencil className="h-3.5 w-3.5" /> Edit profile
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="btn-brand !px-4 !py-2 text-sm"
-                  onClick={() => { if (!requireAuth()) return; followMutation.mutate() }}
-                >
-                  {relation?.following ? 'Following' : relation?.requested ? 'Requested' : 'Follow'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn-brand !px-4 !py-2 text-sm"
+                    onClick={() => { if (!requireAuth()) return; followMutation.mutate() }}
+                  >
+                    {relation?.following ? 'Following' : relation?.requested ? 'Requested' : 'Follow'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost border border-zinc-300 !px-3 text-sm text-red-500 dark:border-zinc-700"
+                    aria-label={blockedIds.has(profile.id) ? `Unblock ${profile.display_name}` : `Block ${profile.display_name}`}
+                    onClick={async () => {
+                      if (!requireAuth() || !user) return
+                      const err = blockedIds.has(profile.id)
+                        ? await unblockUser(user.id, profile.id)
+                        : await blockUser(user.id, profile.id)
+                      if (err) { setBlockError(err); return }
+                      setBlockError(null)
+                      void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
+                      void queryClient.invalidateQueries({ queryKey: ['blocked'] })
+                      void queryClient.invalidateQueries({ queryKey: ['relation'] })
+                    }}
+                  >
+                    <Ban className="h-4 w-4" /> {blockedIds.has(profile.id) ? 'Unblock' : 'Block'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost border border-zinc-300 !px-3 text-sm text-red-500 dark:border-zinc-700"
+                    aria-label={`Report ${profile.display_name}`}
+                    onClick={() => { if (!requireAuth()) return; setShowReport(true) }}
+                  >
+                    <Flag className="h-4 w-4" /> Report
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -306,6 +339,10 @@ export default function ProfilePage() {
             {profile.is_private && <ShieldCheck className="h-5 w-5 text-zinc-400" aria-label="Private account" />}
           </h1>
           {followError && <p role="alert" className="mt-2 text-sm text-red-500">{followError}</p>}
+          {blockError && <p role="alert" className="mt-2 text-sm text-red-500">Could not update block: {blockError}</p>}
+          {!isOwn && blockedIds.has(profile.id) && (
+            <p className="mt-2 rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">You blocked this user. Their posts are hidden from you. Tap Unblock to undo.</p>
+          )}
           <p className="text-zinc-500">@{profile.username}</p>
           {mood && (
             <p className="mt-2 inline-flex items-center gap-2 rounded-full bg-brand-gradient-soft px-3 py-1 text-sm">
@@ -410,6 +447,9 @@ export default function ProfilePage() {
         {editing && isOwn && <EditProfileForm profile={profile} onDone={() => { setEditing(false); void refreshProfile(); void queryClient.invalidateQueries({ queryKey: ['profile', username] }) }} />}
       </section>
 
+      {showReport && (
+        <ReportDialog target={{ reportedUserId: profile.id }} label={`@${profile.username}`} onClose={() => setShowReport(false)} />
+      )}
       {listKind && !hideCounts && (
         <FollowListModal profile={profile} kind={listKind} onClose={() => setListKind(null)} />
       )}
@@ -438,7 +478,9 @@ export default function ProfilePage() {
         ))}
       </div>
 
-      {tab === 'posts' && (
+      {tab === 'posts' && !isOwn && blockedIds.has(profile.id) ? (
+        <EmptyState icon={Ban} title="You blocked this user" subtitle="Their posts are hidden. Unblock them above to see their posts again." />
+      ) : tab === 'posts' && (
         <>
           {postsLoading && <PostCardSkeleton />}
           {posts?.map((post) => <PostCard key={post.id} post={post} />)}

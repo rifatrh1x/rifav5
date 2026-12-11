@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-const UPDATED = 'December 3, 2026'
+const UPDATED = 'December 11, 2026'
 
 function LegalShell({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
   return (
@@ -19,6 +19,7 @@ function LegalShell({ title, intro, children }: { title: string; intro: string; 
           <Link to="/privacy" className="text-brand-violet hover:underline">Privacy Policy</Link>
           <Link to="/terms" className="text-brand-violet hover:underline">Terms of Service</Link>
           <Link to="/guidelines" className="text-brand-violet hover:underline">Community Guidelines</Link>
+          <Link to="/delete-account" className="text-brand-violet hover:underline">Delete your account</Link>
           <Link to="/login" className="text-brand-violet hover:underline">Log in</Link>
         </nav>
       </div>
@@ -70,6 +71,13 @@ export function PrivacyPolicy() {
       </Section>
       <Section heading="9. Changes to this policy">
         <p>If we make material changes, we will announce them in the app before they take effect. Continuing to use Rifav after a change means you accept the updated policy.</p>
+      </Section>
+      <Section heading="10. Delete your account and data">
+        <p>You can delete your account and all of your data at any time inside the app: <strong>Settings → Account → Delete my account</strong>. Deletion is permanent and removes your profile, posts, comments, messages, stories, follows, notifications and push subscriptions.</p>
+        <p>If you cannot access the app, email <a className="text-brand-violet hover:underline" href="mailto:rifathosen24x@gmail.com">rifathosen24x@gmail.com</a> from the email address on your account with the subject "Delete my Rifav account", and we will delete your account and data. See also our <Link to="/delete-account" className="text-brand-violet hover:underline">account deletion page</Link>.</p>
+      </Section>
+      <Section heading="11. Contact">
+        <p>Rifav is operated by Rifat Hosen, Bangladesh. For privacy questions, data requests or account deletion, contact <a className="text-brand-violet hover:underline" href="mailto:rifathosen24x@gmail.com">rifathosen24x@gmail.com</a>.</p>
       </Section>
     </LegalShell>
   )
@@ -135,6 +143,39 @@ export function CommunityGuidelines() {
       </Section>
       <Section heading="A note on kindness">
         <p>Behind every profile is a person. Disagree with ideas, not people; assume good faith; and remember that a kind comment can make someone's whole day. That's the vibe Rifav is here for.</p>
+      </Section>
+    </LegalShell>
+  )
+}
+
+
+/** Public account-deletion page — Google Play requires a web URL where
+ *  users can request account/data deletion without the app installed. */
+export function DeleteAccountPage() {
+  return (
+    <LegalShell
+      title="Delete your Rifav account"
+      intro="You can permanently delete your Rifav account and all of your data at any time. Deletion cannot be undone."
+    >
+      <Section heading="Option 1 — Delete inside the app (fastest)">
+        <p>Open Rifav, log in, and go to <strong>Settings → Account → Delete my account</strong>, then confirm. Your account is deleted immediately.</p>
+        <p><Link to="/login" className="text-brand-violet hover:underline">Log in to Rifav</Link></p>
+      </Section>
+      <Section heading="Option 2 — Request deletion by email">
+        <p>
+          If you cannot access the app, email{' '}
+          <a className="text-brand-violet hover:underline" href="mailto:rifathosen24x@gmail.com?subject=Delete%20my%20Rifav%20account">rifathosen24x@gmail.com</a>{' '}
+          from the email address registered on your account, with the subject "Delete my Rifav account" and your
+          username. We will verify the request and delete your account and data, normally within 7 days, and
+          confirm by reply email.
+        </p>
+      </Section>
+      <Section heading="What gets deleted">
+        <p>Deleting your account permanently removes: your profile and login, posts, photos and voice posts, comments, likes and reactions, stories (Vibes) and highlights, messages you sent, follows and follow requests, group memberships, bookmarks, notifications, reports you filed, and push-notification subscriptions.</p>
+        <p>Content other people created (for example their comments on your posts) is removed with your posts. Backups, where they exist, are purged on the provider's normal rotation schedule. We keep no copy of your personal data after deletion, except where the law requires it.</p>
+      </Section>
+      <Section heading="Before you delete">
+        <p>If you want a copy of your data first, use <strong>Settings → Account → Download my data</strong> in the app before deleting.</p>
       </Section>
     </LegalShell>
   )

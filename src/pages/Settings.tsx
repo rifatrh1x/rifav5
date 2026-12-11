@@ -97,11 +97,27 @@ export default function Settings() {
     setMessage('Your data download has started.')
   }
 
+  const [deleting, setDeleting] = useState(false)
+
   async function deleteAccount() {
-    if (!user) return
-    // Deletes all of the user's content (cascades from the profile row), then signs out.
-    // The auth record itself is removed by the admin cleanup described in the README.
-    await supabase.from('profiles').delete().eq('id', user.id)
+    if (!user || deleting) return
+    setDeleting(true)
+    setError(null)
+    // Play Store requirement: in-app account deletion must delete the
+    // account AND its data. delete_my_account() (play-store-compliance.sql)
+    // is a SECURITY DEFINER function that deletes the auth user row, which
+    // cascades to the profile and everything the user created.
+    const { error: rpcError } = await supabase.rpc('delete_my_account')
+    if (rpcError) {
+      // Fallback until the SQL is applied: deleting the profile row
+      // cascades to posts/comments/messages/etc., then sign out.
+      const { error: profileError } = await supabase.from('profiles').delete().eq('id', user.id)
+      if (profileError) {
+        setDeleting(false)
+        setError(`Could not delete your account: ${profileError.message}. Email rifathosen24x@gmail.com and we will delete it for you.`)
+        return
+      }
+    }
     await signOut()
   }
 
@@ -286,8 +302,8 @@ export default function Settings() {
                 <EyeOff className="h-4 w-4" /> This permanently deletes your profile, posts, comments and messages. Are you sure?
               </p>
               <div className="flex gap-2">
-                <button type="button" className="rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white" onClick={() => void deleteAccount()}>
-                  Yes, delete everything
+                <button type="button" disabled={deleting} className="rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" onClick={() => void deleteAccount()}>
+                  {deleting ? 'Deleting…' : 'Yes, delete everything'}
                 </button>
                 <button type="button" className="btn-ghost text-sm" onClick={() => setConfirmDelete(false)}>Cancel</button>
               </div>
@@ -302,6 +318,7 @@ export default function Settings() {
           <Link to="/privacy" className="rounded-xl px-2 py-1.5 text-brand-violet hover:bg-zinc-100 hover:underline dark:hover:bg-zinc-800">Privacy Policy</Link>
           <Link to="/terms" className="rounded-xl px-2 py-1.5 text-brand-violet hover:bg-zinc-100 hover:underline dark:hover:bg-zinc-800">Terms of Service</Link>
           <Link to="/guidelines" className="rounded-xl px-2 py-1.5 text-brand-violet hover:bg-zinc-100 hover:underline dark:hover:bg-zinc-800">Community Guidelines</Link>
+          <Link to="/delete-account" className="rounded-xl px-2 py-1.5 text-brand-violet hover:bg-zinc-100 hover:underline dark:hover:bg-zinc-800">Delete your account</Link>
           {profile.is_admin && (
             <Link to="/admin" className="rounded-xl px-2 py-1.5 text-brand-violet hover:bg-zinc-100 hover:underline dark:hover:bg-zinc-800">Moderation dashboard</Link>
           )}

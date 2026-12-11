@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Camera, Check, CheckCheck, ImagePlus, Info, MoreHorizontal, PenSquare, Send, Trash2, UserPlus, Users, X } from 'lucide-react'
+import { ArrowLeft, Ban, Camera, Check, CheckCheck, ImagePlus, Info, MoreHorizontal, PenSquare, Send, Trash2, UserPlus, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { CHAT_THEMES, localNickname, localTheme, setLocalNickname, setLocalTheme, themeById } from '../lib/chatPrefs'
 import { onPresenceChange } from '../lib/presence'
@@ -13,7 +13,9 @@ import VerifiedBadge from '../components/VerifiedBadge'
 import { RichText } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 import { ChatListSkeleton } from '../components/Skeletons'
-import { MessageCircle } from 'lucide-react'
+import { Flag, MessageCircle } from 'lucide-react'
+import ReportDialog from '../components/ReportDialog'
+import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
 
 function peerOf(conv: ConversationWithPeers, myId: string): Profile | undefined {
   return conv.members.find((m) => m.id !== myId) ?? conv.members[0]
@@ -215,6 +217,8 @@ export default function Messages() {
   const [creatingGroup, setCreatingGroup] = useState(false)
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const [showInfo, setShowInfo] = useState(false)
+  const [showReportPeer, setShowReportPeer] = useState(false)
+  const blockedIds = useBlockedIds()
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set())
   useEffect(() => onPresenceChange(setOnlineIds), [])
   const [peopleQuery, setPeopleQuery] = useState('')
@@ -705,12 +709,47 @@ export default function Messages() {
                       : peerOnlineNow ? 'Active now' : 'Active on Rifav'}
                 </p>
               </div>
+              {activeConv.kind === 'direct' && peerOf(activeConv, user.id) && (
+                <>
+                  <button type="button" className="btn-ghost shrink-0 !p-2 text-red-500"
+                    aria-label={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock this user' : 'Block this user'}
+                    title={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock' : 'Block'}
+                    onClick={async () => {
+                      const peer = peerOf(activeConv, user.id)!
+                      const err = blockedIds.has(peer.id)
+                        ? await unblockUser(user.id, peer.id)
+                        : await blockUser(user.id, peer.id)
+                      if (err) { setChatError(`Could not update block: ${err}`); return }
+                      void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
+                      void queryClient.invalidateQueries({ queryKey: ['blocked'] })
+                    }}>
+                    <Ban className="h-5 w-5" />
+                  </button>
+                  <button type="button" className="btn-ghost shrink-0 !p-2 text-red-500"
+                    aria-label="Report this user" title="Report"
+                    onClick={() => setShowReportPeer(true)}>
+                    <Flag className="h-5 w-5" />
+                  </button>
+                </>
+              )}
               <button type="button" className="btn-ghost shrink-0 !p-2" aria-label="Chat settings, members, nicknames and theme"
                 onClick={() => setShowInfo(true)}>
                 <Info className="h-5 w-5" />
               </button>
             </header>
 
+            {activeConv.kind === 'direct' && peerOf(activeConv, user.id) && blockedIds.has(peerOf(activeConv, user.id)!.id) && (
+              <p className="bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">
+                You blocked this user. Their posts are hidden from you. Tap the block icon above to unblock.
+              </p>
+            )}
+            {showReportPeer && activeConv.kind === 'direct' && peerOf(activeConv, user.id) && (
+              <ReportDialog
+                target={{ reportedUserId: peerOf(activeConv, user.id)!.id }}
+                label={`@${peerOf(activeConv, user.id)!.username}`}
+                onClose={() => setShowReportPeer(false)}
+              />
+            )}
             {activeConv.is_request && activeConv.created_by !== user.id && (
               <div className="flex items-center justify-between gap-2 bg-brand-gradient-soft px-4 py-2 text-sm">
                 <span>This person isn't following you back yet.</span>
