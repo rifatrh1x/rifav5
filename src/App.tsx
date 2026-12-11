@@ -3,6 +3,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-r
 import { useAuth } from './context/AuthContext'
 import { GuestGateProvider } from './context/GuestGate'
 import Layout from './components/Layout'
+import { PageSkeleton } from './components/Skeletons'
 
 const Login = lazy(() => import('./pages/Login'))
 const Signup = lazy(() => import('./pages/Signup'))
@@ -24,6 +25,7 @@ const TagPage = lazy(() => import('./pages/Trending').then((m) => ({ default: m.
 const PrivacyPolicy = lazy(() => import('./pages/Legal').then((m) => ({ default: m.PrivacyPolicy })))
 const TermsOfService = lazy(() => import('./pages/Legal').then((m) => ({ default: m.TermsOfService })))
 const CommunityGuidelines = lazy(() => import('./pages/Legal').then((m) => ({ default: m.CommunityGuidelines })))
+const DeleteAccountPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.DeleteAccountPage })))
 
 function Splash() {
   return (
@@ -40,7 +42,13 @@ function Splash() {
 function PublicShell({ children }: { children: ReactNode }) {
   const { loading } = useAuth()
   if (loading) return <Splash />
-  return <Layout>{children}</Layout>
+  // Inner Suspense: a lazy page chunk loads inside the mounted Layout, so
+  // the header/nav stay put and only the content area shows a skeleton.
+  return (
+    <Layout>
+      <Suspense fallback={<PageSkeleton />}>{children}</Suspense>
+    </Layout>
+  )
 }
 
 function LoginGatePanel() {
@@ -86,7 +94,11 @@ function AccountOnly({ children }: { children: ReactNode }) {
       </Layout>
     )
   }
-  return <Layout>{children}</Layout>
+  return (
+    <Layout>
+      <Suspense fallback={<PageSkeleton />}>{children}</Suspense>
+    </Layout>
+  )
 }
 
 function GuestOnly({ children }: { children: ReactNode }) {
@@ -127,6 +139,7 @@ export default function App() {
           <Route path="/privacy" element={<PrivacyPolicy />} />
           <Route path="/terms" element={<TermsOfService />} />
           <Route path="/guidelines" element={<CommunityGuidelines />} />
+          <Route path="/delete-account" element={<DeleteAccountPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
