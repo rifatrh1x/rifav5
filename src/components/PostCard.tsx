@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import {
-  Bookmark, Eye, Heart, Languages, MessageCircle, MoreHorizontal, Pencil, Repeat2, Send, Share2, Trash2,
+  Ban, Bookmark, Eye, Flag, Heart, Languages, MessageCircle, MoreHorizontal, Pencil, Repeat2, Send, Share2, Trash2,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -12,6 +12,8 @@ import { REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuthor } from '..
 import Avatar from './Avatar'
 import VerifiedBadge from './VerifiedBadge'
 import VoicePlayer from './VoicePlayer'
+import ReportDialog, { type ReportTarget } from './ReportDialog'
+import { blockUser, useBlockedIds } from '../lib/moderation'
 
 function timeAgo(iso: string): string {
   const s = Math.max(1, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
@@ -103,6 +105,8 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   // surface a short message under the action bar instead.
   const [actionError, setActionError] = useState<string | null>(null)
   const [shareCopied, setShareCopied] = useState(false)
+  const [reportTarget, setReportTarget] = useState<{ target: ReportTarget; label: string } | null>(null)
+  const blockedIds = useBlockedIds()
   const [repostBusy, setRepostBusy] = useState(false)
 
   const focusMode = profile?.focus_mode ?? false
@@ -385,7 +389,17 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
     }
   }
 
+  async function blockAuthor() {
+    if (!user) return
+    const err = await blockUser(user.id, post.author_id)
+    if (err) { setActionError(`Could not block: ${err}`); return }
+    void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
+    void queryClient.invalidateQueries({ queryKey: ['blocked'] })
+    invalidatePost()
+  }
+
   const renderComment = (c: CommentWithAuthor, depth: number) => (
+    blockedIds.has(c.author_id) && c.author_id !== user?.id ? null : (
     <div key={c.id} className={depth > 0 ? 'ml-8 border-l-2 border-zinc-200 pl-3 dark:border-zinc-800' : ''}>
       <div className="flex gap-2 py-2">
         <Avatar profile={c.author} size="sm" />
@@ -403,11 +417,23 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           >
             Reply
           </button>
+          {c.author_id !== user?.id && (
+            <button
+              type="button"
+              className="ml-3 mt-0.5 text-xs font-medium text-zinc-500 hover:text-red-500"
+              onClick={() => { if (!requireAuth()) return; setReportTarget({ target: { commentId: c.id, reportedUserId: c.author_id }, label: 'comment' }) }}
+            >
+              Report
+            </button>
+          )}
         </div>
       </div>
       {c.replies?.map((r) => renderComment(r, depth + 1))}
     </div>
+    )
   )
+
+  if (blockedIds.has(post.author_id) && post.author_id !== user?.id) return null
 
   return (
     <motion.article
@@ -520,6 +546,22 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
                     >
                       <Languages className="h-4 w-4" /> {translated ? 'Hide translation' : 'Translate post'}
                     </button>
+                    <button
+                      type="button" role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      onClick={() => { setShowMenu(false); if (!requireAuth()) return; setReportTarget({ target: { postId: post.id, reportedUserId: post.author_id }, label: 'post' }) }}
+                    >
+                      <Flag className="h-4 w-4" /> Report post
+                    </button>
+                    {!post.is_anonymous && (
+                      <button
+                        type="button" role="menuitem"
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        onClick={() => { setShowMenu(false); if (!requireAuth()) return; void blockAuthor() }}
+                      >
+                        <Ban className="h-4 w-4" /> Block @{post.author.username}
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -739,6 +781,9 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             </button>
           </form>
         </div>
+      )}
+      {reportTarget && (
+        <ReportDialog target={reportTarget.target} label={reportTarget.label} onClose={() => setReportTarget(null)} />
       )}
     </motion.article>
   )
