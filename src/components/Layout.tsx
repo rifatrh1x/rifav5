@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sun, TrendingUp, UserPlus, Users,
+  Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sparkles, Sun, TrendingUp, UserPlus, Users,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { installSoundUnlock, playPopSound } from '../lib/sound'
@@ -30,6 +30,7 @@ const NAV = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/discover', label: 'Discover', icon: Compass },
   { to: '/reels', label: 'Reels', icon: Clapperboard },
+  { to: '/milr', label: 'Milr AI', icon: Sparkles },
   { to: '/search', label: 'Search', icon: Search },
   { to: '/messages', label: 'Messages', icon: MessageCircle },
   { to: '/groups', label: 'Groups', icon: Users },
@@ -139,6 +140,18 @@ export default function Layout({ children }: { children: ReactNode }) {
               />
             </div>
           </form>
+          <NavLink
+            to="/milr"
+            className={({ isActive }) =>
+              `flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-bold text-white shadow-soft transition active:scale-95 ${
+                isActive ? 'bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] ring-2 ring-[#ff6402]/40' : 'bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] hover:opacity-95'
+              }`
+            }
+            aria-label="Chat with Milr, Rifav's AI"
+          >
+            <Sparkles className="h-4 w-4" />
+            Milr
+          </NavLink>
           {profile ? (
             <Link to={`/profile/${profile.username}`} className="shrink-0" aria-label="Your profile">
               <Avatar profile={profile} size="sm" />
