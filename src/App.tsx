@@ -18,6 +18,7 @@ const Bookmarks = lazy(() => import('./pages/Bookmarks'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Admin = lazy(() => import('./pages/Admin'))
 const Reels = lazy(() => import('./pages/Reels'))
+const Milr = lazy(() => import('./pages/Milr'))
 const InvitePage = lazy(() => import('./pages/Invite').then((m) => ({ default: m.InvitePage })))
 const JoinPage = lazy(() => import('./pages/Invite').then((m) => ({ default: m.JoinPage })))
 const TrendingPage = lazy(() => import('./pages/Trending').then((m) => ({ default: m.TrendingPage })))
@@ -123,6 +124,7 @@ export default function App() {
           <Route path="/" element={<PublicShell><Feed /></PublicShell>} />
           <Route path="/discover" element={<PublicShell><Discover /></PublicShell>} />
           <Route path="/reels" element={<PublicShell><Reels /></PublicShell>} />
+          <Route path="/milr" element={<PublicShell><Milr /></PublicShell>} />
           <Route path="/trending" element={<PublicShell><TrendingPage /></PublicShell>} />
           <Route path="/tag/:tag" element={<PublicShell><TagPage /></PublicShell>} />
           <Route path="/join" element={<PublicShell><JoinPage /></PublicShell>} />
