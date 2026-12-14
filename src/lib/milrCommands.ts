@@ -12,6 +12,7 @@ export type MilrCommand =
   | { kind: 'postDraft'; text: string }
   | { kind: 'messageDraft'; who: string; text: string }
   | { kind: 'blocked' }
+  | { kind: 'askPage' }
   | { kind: 'help' }
 
 export function commandLang(text: string): 'bn' | 'en' {
@@ -50,6 +51,13 @@ const FOLLOWUP = [
   'khule dao', 'open koro', 'niye jaw', 'niye jao',
 ]
 
+export type RecentMessage = string | { role?: string; text: string }
+
+/** Destination named in a piece of text, if any (for follow-up context). */
+export function destinationFromText(text: string) {
+  return targetFromText(text.toLowerCase())
+}
+
 function targetFromText(lower: string) {
   if (/আমার প্রোফাইল|my profile|amar profile/.test(lower)) {
     return { kind: 'navigate' as const, path: '/profile', labelEn: 'your profile', labelBn: 'তোমার প্রোফাইল', needsAuth: true, ownProfile: true }
@@ -70,7 +78,7 @@ const BLOCKED = [
   'account delete', 'post delete', 'password change',
 ]
 
-export function parseMilrCommand(raw: string, recentTexts: string[] = []): MilrCommand | null {
+export function parseMilrCommand(raw: string, recentTexts: RecentMessage[] = []): MilrCommand | null {
   const text = raw.trim()
   if (!text) return null
   const lower = text.toLowerCase()
@@ -133,11 +141,23 @@ export function parseMilrCommand(raw: string, recentTexts: string[] = []): MilrC
   // --- Context follow-up: "তুমি নিজেই ওপেন করো" after talking about Reels
   const isFollowup = FOLLOWUP.some((f) => lower.includes(f)) ||
     /^(যাও|খোলো|খুলো|open|go|yes|হ্যাঁ)[.!]?$/.test(lower)
-  if (isFollowup && recentTexts.length > 0) {
-    for (const prev of [...recentTexts].reverse()) {
-      const found = targetFromText(prev.toLowerCase())
+  if (isFollowup) {
+    // Prefer the destination from the most recent USER message (what they
+    // asked about), then any assistant mention. Long how-to replies name
+    // several places; the user's own words are the reliable signal.
+    const norm = recentTexts.map((m) =>
+      typeof m === 'string' ? { role: '', text: m } : { role: m.role ?? '', text: m.text })
+    for (const prev of [...norm].reverse().filter((m) => m.role === 'user')) {
+      const found = targetFromText(prev.text.toLowerCase())
       if (found) return found
     }
+    for (const prev of [...norm].reverse()) {
+      const found = targetFromText(prev.text.toLowerCase())
+      if (found) return found
+    }
+    // Explicit "open it yourself" with no context: ask which page with
+    // buttons — never fall through to a model refusal.
+    return { kind: 'askPage' }
   }
 
   return null
