@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { GuestGateProvider } from './context/GuestGate'
@@ -40,7 +40,8 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { failed: boo
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
   componentDidCatch(error: Error) {
-    const chunkError = /loading chunk|dynamically imported module|importing a module script failed/i.test(error?.message ?? '')
+    const chunkError = /loading chunk|dynamically imported module|importing a module script failed|failed to fetch/i.test(error?.message ?? '')
+      || error?.name === 'ChunkLoadError'
     if (chunkError && !sessionStorage.getItem('rifav_chunk_reload')) {
       sessionStorage.setItem('rifav_chunk_reload', '1')
       window.location.reload()
@@ -61,10 +62,31 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { failed: boo
   }
 }
 
+/** Mounts only once the lazy page inside the same Suspense has actually
+ *  resolved and rendered — clears the one-shot chunk-reload guard so a
+ *  later deploy can auto-reload again, without risking a reload loop
+ *  while the chunk is still failing. */
+function ChunkGuardReset() {
+  useEffect(() => { sessionStorage.removeItem('rifav_chunk_reload') }, [])
+  return null
+}
+
+/**
+ * Lazy page inside the mounted Layout: error boundary + Suspense with an
+ * in-shell skeleton, keyed by pathname so a failed page's error state
+ * never sticks when navigating to another route.
+ * (Regression 2026-12-14: this component accidentally rendered ITSELF
+ * instead of <Suspense>, infinitely recursing — every shell page hung /
+ * blanked on the new deploy, Groups first noticed via Milr command.)
+ */
 function SafeSuspense({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation()
   return (
-    <PageErrorBoundary>
-      <SafeSuspense>{children}</SafeSuspense>
+    <PageErrorBoundary key={pathname}>
+      <Suspense fallback={<PageSkeleton />}>
+        <ChunkGuardReset />
+        {children}
+      </Suspense>
     </PageErrorBoundary>
   )
 }
