@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useNavigate } from 'react-router-dom'
 import { Copy, Check, Mic, Plus, Send, Sparkles, Square } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
-import { parseMilrCommand, commandLang, voiceErrorMessage, COMMAND_EXAMPLES } from '../lib/milrCommands'
+import { parseMilrCommand, commandLang, voiceErrorMessage, destinationFromText, COMMAND_EXAMPLES } from '../lib/milrCommands'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { Profile } from '../types/database'
@@ -31,6 +31,7 @@ const WELCOME =
 
 type Card =
   | { type: 'nav'; path: string; label: string }
+  | { type: 'askPage' }
   | { type: 'postDraft'; text: string; state: 'pending' | 'posting' | 'done' | 'cancelled' }
   | { type: 'messageDraft'; who: string; text: string; state: 'resolving' | 'choose' | 'pending' | 'sending' | 'done' | 'cancelled' | 'notfound'; person?: Profile; choices?: Profile[] }
 
@@ -110,7 +111,22 @@ export default function Milr() {
 
   /** Returns true when the input was handled as a command. */
   async function handleCommand(text: string, base: LocalMessage[], viaVoice: boolean): Promise<boolean> {
-    const cmd = parseMilrCommand(text, base.slice(0, -1).slice(-8).map((m) => m.text))
+    // Persist the last destination the user mentioned so a follow-up
+    // ("তুমি নিজেই ওপেন করো") still resolves after history clears.
+    const mentioned = destinationFromText(text)
+    if (mentioned) {
+      try { localStorage.setItem('rifav_milr_last_dest', JSON.stringify(mentioned)) } catch { /* ignore */ }
+    }
+    let storedDest: { role: string; text: string }[] = []
+    try {
+      const rawDest = localStorage.getItem('rifav_milr_last_dest')
+      if (rawDest) {
+        const d = JSON.parse(rawDest) as { labelEn?: string; labelBn?: string }
+        storedDest = [{ role: 'user', text: `${d.labelEn ?? ''} ${d.labelBn ?? ''}` }]
+      }
+    } catch { /* ignore */ }
+    const recent = [...storedDest, ...base.slice(0, -1).slice(-8).map((m) => ({ role: m.role, text: m.text }))]
+    const cmd = parseMilrCommand(text, recent)
     if (!cmd) return false
     const lang = commandLang(text)
     const bn = lang === 'bn'
@@ -130,6 +146,12 @@ export default function Milr() {
       reply((bn ? 'আমাকে কমান্ড দিতে পারো, যেমন:\n' : 'You can give me commands like:\n') +
         COMMAND_EXAMPLES.map((e) => `• ${e}`).join('\n') +
         (bn ? '\nপোস্ট বা মেসেজ পাঠানোর আগে আমি সবসময় তোমার অনুমতি নেব।' : '\nI always ask for your confirmation before posting or sending.'))
+      return true
+    }
+
+    if (cmd.kind === 'askPage') {
+      reply(bn ? 'অবশ্যই! কোন পেজটা খুলব বেছে নাও:' : 'Of course! Which page should I open?',
+        { type: 'askPage' })
       return true
     }
 
@@ -432,6 +454,22 @@ export default function Milr() {
   }
 
   function renderCard(card: Card, index: number) {
+    if (card.type === 'askPage') {
+      const pages = [
+        { path: '/reels', label: 'Reels' }, { path: '/groups', label: 'Groups' },
+        { path: '/messages', label: 'Messages' }, { path: '/notifications', label: 'Notifications' },
+        { path: '/', label: 'Home' }, { path: '/settings', label: 'Settings' },
+      ]
+      return (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {pages.map((pg) => (
+            <button key={pg.path} type="button"
+              className="rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-4 py-2 text-sm font-bold text-white shadow-soft transition active:scale-95"
+              onClick={() => navigate(pg.path)}>{pg.label} →</button>
+          ))}
+        </div>
+      )
+    }
     if (card.type === 'nav') {
       return (
         <button

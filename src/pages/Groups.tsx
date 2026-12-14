@@ -61,7 +61,7 @@ export default function Groups() {
   const [savingGroup, setSavingGroup] = useState(false)
   const [showAllMembers, setShowAllMembers] = useState(false)
 
-  const { data: groups, isLoading } = useQuery({
+  const { data: groups, isLoading, isError: groupsError, refetch: refetchGroups } = useQuery({
     queryKey: ['groups'],
     queryFn: async () => {
       const { data, error: err } = await supabase.from('groups').select('*')
@@ -473,6 +473,15 @@ export default function Groups() {
       )}
 
       {isLoading && <ListSkeleton rows={3} label="Loading groups" />}
+      {groupsError && !isLoading && (
+        <div className="card p-6 text-center" role="alert">
+          <p className="font-bold">Groups could not load</p>
+          <p className="mt-1 text-sm text-zinc-500">Check your connection and try again.</p>
+          <button type="button" className="btn-brand mt-4 !px-5 !py-2 text-sm" onClick={() => void refetchGroups()}>
+            Try again
+          </button>
+        </div>
+      )}
       {groups?.length === 0 && (
         <EmptyState
           icon={Users}
