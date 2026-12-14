@@ -74,6 +74,13 @@ export interface PostWithAuthor extends Post {
   author: Profile
   media: PostMedia[]
   poll: Poll | null
+  /**
+   * People who reposted this post (newest first), attached by feed/profile
+   * queries for the "Reposted by …" attribution line. Reposts no longer
+   * appear as separate feed posts — the original carries the attribution.
+   * Optional: PostCard fetches it itself when a query didn't provide it.
+   */
+  reposted_by?: { id: string; display_name: string; username: string }[]
 }
 
 export interface Comment {
@@ -91,6 +98,8 @@ export interface Comment {
 export interface CommentWithAuthor extends Comment {
   author: Profile
   replies?: CommentWithAuthor[]
+  /** Whether the signed-in user liked this comment (likes.comment_id). */
+  liked_by_me?: boolean
 }
 
 export interface Poll {
