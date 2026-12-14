@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Copy, Check, Mic, Plus, Send, Sparkles, Square } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
 import { parseMilrCommand, commandLang, destinationFromText, COMMAND_EXAMPLES } from '../lib/milrCommands'
-import { speakText, startVoiceRecognition, unlockSpeech, type VoiceSession } from '../lib/voice'
+import { speakText, startVoiceRecognition, stopSpeaking, unlockSpeech, type VoiceSession } from '../lib/voice'
 import {
   adjustAutoScrollSpeed, isAutoScrolling, prefersReducedMotion,
   requestAutoScroll, stopAutoScroll,
@@ -75,6 +75,7 @@ export default function Milr() {
   const [streamText, setStreamText] = useState('')
   const [copied, setCopied] = useState(-1)
   const [listening, setListening] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
   const [voiceNote, setVoiceNote] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -93,7 +94,7 @@ export default function Milr() {
   }, [messages, sending, waitNote, streamText, voiceNote])
 
   function speak(text: string, lang: 'bn' | 'en') {
-    speakText(text, lang)
+    speakText(text, lang, setSpeaking)
   }
 
   // A command spoken into the floating mic on another page (post/message
@@ -409,6 +410,7 @@ export default function Milr() {
   }
 
   function startVoice() {
+    if (speaking) { stopSpeaking(); setSpeaking(false); return }
     if (listening) {
       recognitionRef.current?.stop()
       setListening(false)
@@ -617,6 +619,15 @@ export default function Milr() {
           )}
           {listening && (
             <p className="text-center text-sm font-semibold text-[#ff6402]">🎤 Listening… speak now</p>
+          )}
+          {speaking && (
+            <button
+              type="button"
+              onClick={() => { stopSpeaking(); setSpeaking(false) }}
+              className="mx-auto block w-full max-w-sm rounded-2xl bg-red-600 px-4 py-3.5 text-base font-bold text-white transition active:scale-95"
+            >
+              ⏹ থামুন — Stop speaking
+            </button>
           )}
           {voiceNote && <p className="text-center text-sm text-zinc-500">{voiceNote}</p>}
         </div>
