@@ -4,10 +4,14 @@
  * Milr is a standalone AI app of its own, and also a special feature inside
  * Rifav so people can use AI inside social media too.
  *
- * Brain: Pollinations classic API (free, no API key, anonymous tier).
+ * Brain, fastest first:
+ *  1. Server-side Gemini via /api/milr (Vercel function) when Rifat has set
+ *     the GEMINI_API_KEY env var — fast, streamed, for every visitor.
+ *  2. Pollinations classic API (free, no API key, anonymous tier), streamed.
  * Honest limits of the free tier: about one request every 45 seconds per IP
  * and roughly 100 replies per day per IP. askMilr waits out the gap (and one
- * 429 retry) instead of failing, reporting progress through onWait.
+ * 429 retry) instead of failing, reporting progress through onWait, and
+ * streams reply tokens through onToken as they arrive.
  */
 
 export const MILR_SYSTEM_PROMPT = `You are Milr (pronounced roughly "Miller"), an AI friend created by Rifat. Milr is a standalone AI app of its own, and also a special feature inside Rifav, Rifat's social media app (rifav-app.vercel.app/milr), so people can use AI inside social media too. You are completely free for everyone; no login and no API key are needed to chat with you.
@@ -47,15 +51,104 @@ function bumpDaily() {
   localStorage.setItem(DAILY_KEY, JSON.stringify({ day: today, count: milrDailyCount() + 1 }))
 }
 
+interface ChatMessage {
+  role: string
+  content: string
+}
+
+function buildMessages(history: MilrMessage[], cap: number, chars: number): ChatMessage[] {
+  return [
+    { role: 'system', content: MILR_SYSTEM_PROMPT },
+    ...history.slice(-cap).map((m) => ({
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: m.text.slice(0, chars),
+    })),
+  ]
+}
+
+/** Read Server-Sent Events, calling onToken(delta, fullText) per chunk. */
+async function readSse(
+  res: Response,
+  extract: (data: Record<string, unknown>) => string,
+  onToken?: (delta: string, full: string) => void,
+): Promise<string> {
+  if (!res.body) throw new Error('milr-no-stream')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let full = ''
+  for (;;) {
+    const chunk = await reader.read()
+    if (chunk.done) break
+    buffer += decoder.decode(chunk.value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() || ''
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('data:')) continue
+      const data = trimmed.slice(5).trim()
+      if (!data || data === '[DONE]') continue
+      try {
+        const text = extract(JSON.parse(data) as Record<string, unknown>)
+        if (text) {
+          full += text
+          onToken?.(text, full)
+        }
+      } catch {
+        /* skip malformed SSE line */
+      }
+    }
+  }
+  return full.trim()
+}
+
+/**
+ * Fast brain: server-side Gemini through /api/milr. Returns null silently
+ * when unavailable (no env key yet -> 501, local dev, network error) so the
+ * caller falls back to the free brain.
+ */
+async function askServerBrain(
+  history: MilrMessage[],
+  onToken?: (delta: string, full: string) => void,
+): Promise<string | null> {
+  if (typeof location === 'undefined' || !location.protocol.startsWith('http')) return null
+  let res: Response
+  try {
+    res = await fetch('/api/milr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: buildMessages(history, 20, 2000) }),
+    })
+  } catch {
+    return null
+  }
+  if (!res.ok) return null
+  try {
+    const reply = await readSse(res, (d) => (typeof d.delta === 'string' ? d.delta : ''), onToken)
+    return reply || null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Ask Milr. `history` must already include the newest user message.
  * onWait(secondsLeft, busy) is called while waiting out the free-tier gap
  * (busy=false) or after a 429 (busy=true), so the UI can show a countdown.
+ * onToken(delta, fullText) streams the reply as it arrives.
  */
 export async function askMilr(
   history: MilrMessage[],
   onWait?: (secondsLeft: number, busy: boolean) => void,
+  onToken?: (delta: string, full: string) => void,
 ): Promise<string> {
+  // Fast path first: server-side Gemini (no waiting) once the env key is set.
+  const fast = await askServerBrain(history, onToken)
+  if (fast) {
+    bumpDaily()
+    return fast
+  }
+
   const last = Number(localStorage.getItem(LAST_FREE_KEY) || 0)
   let wait = FREE_GAP_MS - (Date.now() - last)
   while (wait > 0) {
@@ -64,20 +157,14 @@ export async function askMilr(
     wait = FREE_GAP_MS - (Date.now() - last)
   }
 
-  const messages = [
-    { role: 'system', content: MILR_SYSTEM_PROMPT },
-    ...history.slice(-16).map((m) => ({
-      role: m.role === 'user' ? 'user' : 'assistant',
-      content: m.text.slice(0, 700), // keep total prompt under free-brain limit
-    })),
-  ]
+  const messages = buildMessages(history, 16, 700) // keep prompt under free-brain limit
 
   for (let attempt = 0; attempt < 2; attempt++) {
     localStorage.setItem(LAST_FREE_KEY, String(Date.now()))
-    const res = await fetch('https://text.pollinations.ai/openai', {
+    let res = await fetch('https://text.pollinations.ai/openai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai-fast', messages, temperature: 0.8 }),
+      body: JSON.stringify({ model: 'openai-fast', messages, temperature: 0.8, stream: true }),
     })
     if (res.status === 429 && attempt === 0) {
       const retryAfter = Number(res.headers.get('Retry-After')) || 45
@@ -90,13 +177,39 @@ export async function askMilr(
       continue
     }
     if (!res.ok) throw new Error(`milr-free-brain-${res.status}`)
-    const data = (await res.json()) as {
-      choices?: { message?: { content?: string } }[]
+    try {
+      const reply = await readSse(
+        res,
+        (d) => {
+          const choices = d.choices as { delta?: { content?: string } }[] | undefined
+          return choices?.[0]?.delta?.content || ''
+        },
+        onToken,
+      )
+      if (reply) {
+        bumpDaily()
+        return reply
+      }
+      throw new Error('milr-free-brain-empty-stream')
+    } catch (streamErr) {
+      if (attempt === 1) throw streamErr
+      // One non-streaming retry if SSE failed before any token.
+      localStorage.setItem(LAST_FREE_KEY, String(Date.now()))
+      res = await fetch('https://text.pollinations.ai/openai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'openai-fast', messages, temperature: 0.8 }),
+      })
+      if (!res.ok) throw new Error(`milr-free-brain-${res.status}`)
+      const data = (await res.json()) as {
+        choices?: { message?: { content?: string } }[]
+      }
+      const reply = String(data.choices?.[0]?.message?.content ?? '').trim()
+      if (!reply) throw new Error('milr-free-brain-empty')
+      onToken?.(reply, reply)
+      bumpDaily()
+      return reply
     }
-    const reply = String(data.choices?.[0]?.message?.content ?? '').trim()
-    if (!reply) throw new Error('milr-free-brain-empty')
-    bumpDaily()
-    return reply
   }
   throw new Error('milr-free-brain-429')
 }
