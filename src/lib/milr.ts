@@ -5,9 +5,11 @@
  * Rifav so people can use AI inside social media too.
  *
  * Brain, fastest first:
- *  1. Server-side Gemini via /api/milr (Vercel function) when Rifat has set
- *     the GEMINI_API_KEY env var — fast, streamed, for every visitor.
- *  2. Pollinations classic API (free, no API key, anonymous tier), streamed.
+ *  1. Server-side Gemini via /api/milr (Vercel function) if the
+ *     GEMINI_API_KEY env var is ever set in the Rifav project.
+ *  2. Standalone Milr brain at milr-gamma.vercel.app/api/chat (CORS-allowed
+ *     for Rifav origins) — same fast Gemini, no second env key needed.
+ *  3. Pollinations classic API (free, no API key, anonymous tier), streamed.
  * Honest limits of the free tier: about one request every 45 seconds per IP
  * and roughly 100 replies per day per IP. askMilr waits out the gap (and one
  * 429 retry) instead of failing, reporting progress through onWait, and
@@ -103,32 +105,39 @@ async function readSse(
 }
 
 /**
- * Fast brain: server-side Gemini through /api/milr. Returns null silently
- * when unavailable (no env key yet -> 501, local dev, network error) so the
- * caller falls back to the free brain.
+ * Fast brain: server-side Gemini. Tries Rifav's own /api/milr first (in case
+ * an env key is added there later), then the standalone Milr brain
+ * cross-origin (CORS-allowed for Rifav). Returns null silently when both are
+ * unavailable (501 no key, local dev, network error) so the caller falls
+ * back to the free brain.
  */
+const SERVER_BRAINS = ['/api/milr', 'https://milr-gamma.vercel.app/api/chat']
+
 async function askServerBrain(
   history: MilrMessage[],
   onToken?: (delta: string, full: string) => void,
 ): Promise<string | null> {
   if (typeof location === 'undefined' || !location.protocol.startsWith('http')) return null
-  let res: Response
-  try {
-    res = await fetch('/api/milr', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: buildMessages(history, 20, 2000) }),
-    })
-  } catch {
-    return null
+  for (const endpoint of SERVER_BRAINS) {
+    let res: Response
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: buildMessages(history, 20, 2000) }),
+      })
+    } catch {
+      continue
+    }
+    if (!res.ok) continue
+    try {
+      const reply = await readSse(res, (d) => (typeof d.delta === 'string' ? d.delta : ''), onToken)
+      if (reply) return reply
+    } catch {
+      /* try next brain */
+    }
   }
-  if (!res.ok) return null
-  try {
-    const reply = await readSse(res, (d) => (typeof d.delta === 'string' ? d.delta : ''), onToken)
-    return reply || null
-  } catch {
-    return null
-  }
+  return null
 }
 
 /**
