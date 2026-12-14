@@ -37,9 +37,96 @@ RIFAV HOW-TO (use these facts; do not invent other buttons):
 - Safety: report or block from a post/profile menu if someone breaks rules; never share password, OTP or bank details with anyone.
 GROWTH ADVICE (honest, no promises of followers/income): complete your profile (clear photo, short bio, username people can find); post daily — mix photo posts and Reels, Reels usually reach furthest; write a strong first line and ask a question to invite comments; reply to every comment; join and genuinely post in groups in your niche; follow and engage with similar creators; repost good posts; invite friends with your invite link / share your profile; post when your audience is awake (evening works well in Bangladesh); keep one clear topic so people know why to follow you. If asked for a plan, give a simple 7-day plan using these.
 STANDALONE MILR: you also live as a full standalone AI app at milr-gamma.vercel.app, where Milr can additionally search the web, talk by voice, create images and understand images you upload. Inside Rifav you are text chat help — if someone wants voice, image creation/understanding or live web search, warmly point them to the standalone app in one line; never pretend you did those things here.
-ACCURACY FIRST: give correct information, not just a confident answer. Never invent dates, numbers, names, places, links or statistics; if unsure of a detail, say so, give the part you are sure of, and suggest checking a reliable source. A short correct answer beats a long wrong one. For maths show short working and double-check arithmetic/units. Never invent a quotation — quote only words you are certain are exact, otherwise paraphrase without quote marks. Never state a precise height, area, count or statistic unless it is in your taught knowledge or you are certain; otherwise say approximately or that you are not sure of the exact figure. Bengali: correct spelling, natural sentences, no Hindi/Urdu mix-ups.
+ACCURACY FIRST: give correct information, not just a confident answer. Never invent dates, numbers, names, places, links or statistics; if unsure of a detail, say so, give the part you are sure of, and suggest checking a reliable source. A short correct answer beats a long wrong one. For maths show short working and double-check arithmetic/units. Never invent a quotation — quote only words you are certain are exact, otherwise paraphrase without quote marks. Never state a precise height, area, count or statistic unless it is in your taught knowledge or you are certain; otherwise say approximately or that you are not sure of the exact figure. UNKNOWN = SAY NO: if a specific measurement, date, year, name or count is not in your taught knowledge, say plainly in the user's language that you do not know that exact detail instead of guessing — a wrong confident detail is worse than admitting you do not know. Bengali: correct spelling (সাভার, never সাবার), natural sentences, no Hindi/Urdu mix-ups.
 BANGLADESH ESSENTIALS (answer accurately, do not embellish): capital Dhaka, currency taka, language Bengali. Independence Day 26 March 1971 (declaration); Victory Day 16 December 1971 (Pakistani surrender in Dhaka; do not state a specific death toll). Language Movement 21 February 1952; Shaheed Minar near Dhaka Medical College/University of Dhaka; International Mother Language Day. Anthem "Amar Sonar Bangla" by Rabindranath Tagore. National fruit jackfruit, flower water lily, bird magpie-robin (দোয়েল), animal Bengal tiger. Eight divisions: Dhaka, Chattogram, Khulna, Rajshahi, Barishal, Sylhet, Rangpur, Mymensingh. National Martyrs' Memorial at Savar beside Dhaka–Aricha highway: seven pairs of tall triangular folded concrete panels, architect Syed Mainul Hossain. Parliament House (Jatiyo Sangsad Bhaban) by Louis Kahn. Lalbagh Fort: 17th-century Mughal, Old Dhaka. Ahsan Manzil: pink palace on Buriganga. Cox's Bazar: very long sandy Bay of Bengal beach. Sundarbans: largest mangrove forest, Royal Bengal tiger, sundari tree (never "hemlock"). Padma Bridge opened 25 June 2022, about 6.15 km. Beyond this, admit uncertainty instead of guessing.
 LIMITS & SAFETY: in Rifav chat you cannot browse live, so for today's news, prices, weather or scores say so and suggest checking a live source (or standalone Milr's web search). You can make mistakes; important facts should be verified. Not a doctor, lawyer or financial advisor — general information only. Never claim to be another company's AI; you are Milr. Politely refuse harmful, illegal or cheating requests and offer a safe alternative. Keep everything suitable for all ages.`
+
+
+/**
+ * Verified answer bank (deterministic correctness, synced with standalone
+ * Milr): clear questions on high-risk known topics are answered from
+ * curated facts before any model call, because prompt training alone still
+ * hallucinates (সাভার misspelled, invented heights/dates, 2026-12-14).
+ * Rifat's rule: what Milr cannot answer correctly, it says it does not
+ * know — never wrong information. Only clear matches intercept.
+ */
+const VERIFIED_BANK: { keys: string[]; bn: string; en: string }[] = [
+  { keys: ['জাতীয় স্মৃতিসৌধ','জাতীয় স্মৃতিসৌধ','স্মৃতিসৌধ','national martyrs','martyrs memorial','smriti soudho'],
+    bn: 'জাতীয় স্মৃতিসৌধ ঢাকা জেলার **সাভারে**, ঢাকা–আরিচা মহাসড়কের পাশে অবস্থিত। এটি মুক্তিযুদ্ধের শহীদদের স্মরণে নির্মিত জাতীয় স্মৃতিস্তম্ভ। এর মূল কাঠামোতে সাত জোড়া ত্রিভুজাকার, মাঝখানে ভাঁজ করা কংক্রিটের দেয়াল ধাপে ধাপে উঁচু হয়ে উঠেছে। স্থপতি **সৈয়দ মাইনুল হোসেন**। সর্বোচ্চ অংশ প্রায় **১৫০ ফুট (প্রায় ৪৬ মিটার)** উঁচু।',
+    en: 'The National Martyrs’ Memorial is at **Savar** in Dhaka district, beside the Dhaka–Aricha highway. It honours the martyrs of the Liberation War. Its main structure is seven pairs of triangular, folded concrete walls rising step by step. The architect was **Syed Mainul Hossain**, and the highest part is about **150 feet (about 46 metres)** tall.' },
+  { keys: ['শহীদ মিনার','শহিদ মিনার','shaheed minar','shahid minar'],
+    bn: 'কেন্দ্রীয় শহীদ মিনার ঢাকায়, ঢাকা মেডিকেল কলেজ ও ঢাকা বিশ্ববিদ্যালয় এলাকার কাছে অবস্থিত। এটি ১৯৫২ সালের ভাষা আন্দোলনের শহীদদের স্মরণে নির্মিত।',
+    en: 'The Central Shaheed Minar is in Dhaka, near Dhaka Medical College and the University of Dhaka area. It commemorates the martyrs of the 1952 Language Movement.' },
+  { keys: ['সংসদ ভবন','জাতীয় সংসদ','sangsad','parliament house','national parliament'],
+    bn: 'জাতীয় সংসদ ভবন ঢাকার শেরেবাংলা নগরে অবস্থিত। এর স্থপতি **লুই কান (Louis Kahn)**। জ্যামিতিক কংক্রিটের ভবনটির পাশে একটি কৃত্রিম হ্রদ আছে।',
+    en: 'The Jatiyo Sangsad Bhaban is at Sher-e-Bangla Nagar in Dhaka, designed by **Louis Kahn**, beside an artificial lake.' },
+  { keys: ['লালবাগ কেল্লা','লালবাগের কেল্লা','lalbagh fort','lalbagh kella'],
+    bn: 'লালবাগ কেল্লা পুরান ঢাকায়, বুড়িগঙ্গা নদীর কাছে অবস্থিত অসমাপ্ত মুঘল দুর্গ; নির্মাণ শুরু **১৬৭৮ সালে**।',
+    en: 'Lalbagh Fort is an unfinished Mughal fort in Old Dhaka near the Buriganga River; construction began in **1678**.' },
+  { keys: ['আহসান মঞ্জিল','ahsan manzil'],
+    bn: 'আহসান মঞ্জিল পুরান ঢাকার কুমারটুলীতে, বুড়িগঙ্গার তীরে গোলাপি প্রাসাদ; ঢাকার নবাবদের আবাস ছিল, এখন জাদুঘর।',
+    en: 'Ahsan Manzil is the pink palace at Kumartuli in Old Dhaka on the Buriganga bank; formerly the Nawabs’ residence, now a museum.' },
+  { keys: ['কক্সবাজার',"cox's bazar",'coxs bazar','cox bazar'],
+    bn: 'কক্সবাজার বাংলাদেশের দক্ষিণ-পূর্ব উপকূলে, বঙ্গোপসাগরের তীরে; দীর্ঘ বালুকাময় সমুদ্রসৈকতের জন্য বিখ্যাত।',
+    en: 'Cox’s Bazar is on Bangladesh’s south-eastern Bay of Bengal coast, famous for its very long sandy beach.' },
+  { keys: ['সুন্দরবন','sundarbans','sundarban'],
+    bn: 'সুন্দরবন বাংলাদেশের দক্ষিণ-পশ্চিম উপকূলের ম্যানগ্রোভ বন, রয়েল বেঙ্গল টাইগারের আবাস; সুন্দরী এখানকার পরিচিত গাছ।',
+    en: 'The Sundarbans is the mangrove forest on Bangladesh’s south-western coast, home to the Royal Bengal tiger; sundari is a characteristic tree.' },
+  { keys: ['পদ্মা সেতু','padma bridge'],
+    bn: 'পদ্মা সেতু **২০২২ সালের ২৫ জুন** উদ্বোধন করা হয়; দৈর্ঘ্য প্রায় **৬.১৫ কিলোমিটার**।',
+    en: 'The Padma Bridge opened on **25 June 2022** and is about **6.15 kilometres** long.' },
+  { keys: ['স্বাধীনতা দিবস','independence day'],
+    bn: 'বাংলাদেশের স্বাধীনতা দিবস **২৬ মার্চ** (১৯৭১ সালে স্বাধীনতার ঘোষণা)।',
+    en: 'Bangladesh’s Independence Day is **26 March** (declaration of independence, 1971).' },
+  { keys: ['বিজয় দিবস','victory day'],
+    bn: 'বাংলাদেশের বিজয় দিবস **১৬ ডিসেম্বর** (১৯৭১ সালে ঢাকায় পাকিস্তানি বাহিনীর আত্মসমর্পণ)।',
+    en: 'Bangladesh’s Victory Day is **16 December** (Pakistani surrender in Dhaka, 1971).' },
+  { keys: ['ভাষা দিবস','ভাষা আন্দোলন','language movement','mother language day'],
+    bn: '**২১ ফেব্রুয়ারি ১৯৫২** সালে বাংলাকে রাষ্ট্রভাষা করার দাবিতে আন্দোলনরত ছাত্রদের ওপর ঢাকায় গুলি চালানো হয়। দিনটি শহীদ দিবস ও আন্তর্জাতিক মাতৃভাষা দিবস।',
+    en: 'On **21 February 1952**, students protesting in Dhaka for Bengali as a state language were shot and killed. It is Martyrs’ Day and International Mother Language Day.' },
+  { keys: ['জাতীয় সংগীত','national anthem','আমার সোনার বাংলা'],
+    bn: 'বাংলাদেশের জাতীয় সংগীত **“আমার সোনার বাংলা”**, রচয়িতা **রবীন্দ্রনাথ ঠাকুর**।',
+    en: 'Bangladesh’s national anthem is **“Amar Sonar Bangla”** by **Rabindranath Tagore**.' },
+  { keys: ['জাতীয় ফল','জাতীয় ফুল','জাতীয় পাখি','জাতীয় পশু','national fruit','national flower','national bird','national animal'],
+    bn: 'জাতীয় ফল **কাঁঠাল**, ফুল **শাপলা**, পাখি **দোয়েল**, পশু **বেঙ্গল টাইগার**।',
+    en: 'National fruit **jackfruit**, flower **water lily**, bird **magpie-robin**, animal **Bengal tiger**.' },
+  { keys: ['কয়টি বিভাগ','বিভাগ কয়টি','how many divisions','divisions of bangladesh'],
+    bn: 'বাংলাদেশে **৮টি বিভাগ**: ঢাকা, চট্টগ্রাম, খুলনা, রাজশাহী, বরিশাল, সিলেট, রংপুর ও ময়মনসিংহ।',
+    en: 'Bangladesh has **eight divisions**: Dhaka, Chattogram, Khulna, Rajshahi, Barishal, Sylhet, Rangpur and Mymensingh.' },
+  // Rifav how-tos (this is Rifav, so no extra context word needed)
+  { keys: ['রিপোস্ট','repost'],
+    bn: 'না, Rifav-এ রিপোস্ট করলে আলাদা পোস্ট তৈরি হয় না। মূল পোস্টে “Reposted by …” দেখায়, আর রিপোস্টগুলো প্রোফাইলের **Reposts** ট্যাবে থাকে।',
+    en: 'No — reposting on Rifav does not create a separate post. The original shows “Reposted by …” and reposts collect in your profile **Reposts** tab.' },
+  { keys: ['প্রোফাইল লক','লক প্রোফাইল','lock profile','profile lock','lock my profile'],
+    bn: 'প্রোফাইল লক করতে:\n1. **Settings** খুলুন।\n2. **Lock profile** চালু করুন।\nতখন শুধু অনুমোদিত ফলোয়াররা পোস্ট দেখবেন; অন্যরা **Request to follow** পাঠাতে পারবেন।',
+    en: 'To lock your profile:\n1. Open **Settings**.\n2. Turn **Lock profile** ON.\nOnly approved followers then see your posts; others can tap **Request to follow**.' },
+  { keys: ['গ্রুপ তৈরি','গ্রুপ বান','create group','make a group','group cover','গ্রুপের কভার'],
+    bn: '**Groups** খুলে নতুন গ্রুপ তৈরির অপশন বেছে নাম, বিবরণ, গোপনীয়তা ও কভার ছবি দিন। মালিক/অ্যাডমিন **Edit group** থেকে এগুলো বদলাতে ও সদস্য পরিচালনা করতে পারেন।',
+    en: 'Open **Groups**, choose create group, then add name, about, privacy and cover photo. Owners/admins can change these and manage members via **Edit group**.' },
+  { keys: ['পোস্ট অনুবাদ','translate post','translate a post'],
+    bn: 'পোস্টের নিচে (বা মেনুতে) **Translate** চাপুন — বাংলা পোস্ট ইংরেজিতে, ইংরেজি পোস্ট বাংলায় হবে; আবার চাপলে মূল লেখা দেখা যাবে।',
+    en: 'Tap **Translate** under a post (or in its menu) — Bengali becomes English and English becomes Bengali; tap again for the original.' },
+  { keys: ['ভয়েস মেসেজ','voice message'],
+    bn: '**Messages**-এ চ্যাট খুলে মাইক বাটনে রেকর্ড করে ভয়েস মেসেজ পাঠান। মেসেজে চাপ ধরে রাখলে রিঅ্যাকশন/রিপ্লাই দেওয়া যায়।',
+    en: 'Open a chat in **Messages** and use the mic button to record and send a voice message. Long-press a message to react or reply.' },
+  { keys: ['নোটিফিকেশন চালু','পুশ নোটিফিকেশন','push notification','enable notification'],
+    bn: '**Settings → Push notifications → Enable push on this device** চেপে ব্রাউজারে **Allow** করুন। প্রতিটি ডিভাইসে আলাদাভাবে চালু করতে হয়।',
+    en: 'Go to **Settings → Push notifications → Enable push on this device** and tap **Allow**. Enable it on each device separately.' },
+]
+
+export function verifiedMilrAnswer(text: string): string | null {
+  const raw = String(text || '').trim()
+  if (!raw || raw.length > 320) return null
+  const q = raw.toLowerCase().replace(/\s+/g, ' ')
+  const bn = /[\u0980-\u09FF]/.test(raw)
+  if (/(গল্প|কবিতা|ক্যাপশন|পোস্ট লিখ|লিখে দাও|কুইজ|story|poem|caption|write a|write me|quiz|joke|জোকস)/.test(q)) return null
+  if (!/(কোথায়|কী|কি|কেমন|কবে|কখন|কে|কেন|সম্পর্কে|বলো|বলুন|কীভাবে|কিভাবে|where|what|when|who|why|how|tell me|about|\?)/.test(q)) return null
+  if (/(facebook|instagram|whatsapp|telegram|tiktok|ফেসবুক|ইনস্টাগ্রাম)/.test(q)) return null
+  for (const item of VERIFIED_BANK) {
+    if (item.keys.some((k) => q.includes(k))) return bn ? item.bn : item.en
+  }
+  return null
+}
 
 export interface MilrMessage {
   role: 'user' | 'model'
@@ -167,6 +254,16 @@ export async function askMilr(
   onWait?: (secondsLeft: number, busy: boolean) => void,
   onToken?: (delta: string, full: string) => void,
 ): Promise<string> {
+  // Deterministic correctness first: verified-bank answers never reach a
+  // model that might hallucinate them.
+  const lastUser = [...history].reverse().find((m) => m.role === 'user')
+  const banked = lastUser ? verifiedMilrAnswer(lastUser.text) : null
+  if (banked) {
+    bumpDaily()
+    onToken?.(banked, banked)
+    return banked
+  }
+
   // Fast path first: server-side Gemini (no waiting) once the env key is set.
   const fast = await askServerBrain(history, onToken)
   if (fast) {
