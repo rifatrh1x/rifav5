@@ -1,0 +1,119 @@
+/**
+ * Milr Commands inside Rifav (Rifat approved 2026-12-14): say or write a
+ * command in English, Bengali or romanized Bengali and Milr does it inside
+ * Rifav — open pages, draft a post, draft a message. Deterministic parser
+ * only (no model guessing): clear matches act, everything else falls
+ * through to normal Milr chat. Post/message ALWAYS need confirmation.
+ * Delete / account / settings-changing commands are refused in v1.
+ */
+
+export type MilrCommand =
+  | { kind: 'navigate'; path: string; labelEn: string; labelBn: string; needsAuth?: boolean; ownProfile?: boolean }
+  | { kind: 'postDraft'; text: string }
+  | { kind: 'messageDraft'; who: string; text: string }
+  | { kind: 'blocked' }
+  | { kind: 'help' }
+
+export function commandLang(text: string): 'bn' | 'en' {
+  return /[\u0980-\u09FF]/.test(text) ? 'bn' : 'en'
+}
+
+const NAV_TARGETS: { path: string; en: string; bn: string; keys: string[]; needsAuth?: boolean; ownProfile?: boolean }[] = [
+  { path: '/reels', en: 'Reels', bn: 'Reels', keys: ['reels', 'reel', 'রিলস', 'রিল', 'ভিডিও'] },
+  { path: '/groups', en: 'Groups', bn: 'গ্রুপ', keys: ['groups', 'group', 'গ্রুপ'] },
+  { path: '/messages', en: 'Messages', bn: 'মেসেজ', keys: ['messages', 'message', 'chat', 'inbox', 'মেসেজ', 'চ্যাট', 'ইনবক্স'], needsAuth: true },
+  { path: '/notifications', en: 'Notifications', bn: 'নোটিফিকেশন', keys: ['notifications', 'notification', 'নোটিফিকেশন', 'নোটিফিকেসন'], needsAuth: true },
+  { path: '/settings', en: 'Settings', bn: 'সেটিংস', keys: ['settings', 'setting', 'সেটিংস', 'সেটিং'], needsAuth: true },
+  { path: '/search', en: 'Search', bn: 'সার্চ', keys: ['search', 'সার্চ', 'খোঁজ'] },
+  { path: '/discover', en: 'Discover', bn: 'Discover', keys: ['discover', 'ডিসকভার'] },
+  { path: '/trending', en: 'Trending', bn: 'Trending', keys: ['trending', 'ট্রেন্ডিং'] },
+  { path: '/bookmarks', en: 'Saved', bn: 'সেভ করা', keys: ['bookmarks', 'bookmark', 'saved', 'সেভ', 'বুকমার্ক'], needsAuth: true },
+  { path: '/milr', en: 'Milr', bn: 'Milr', keys: ['milr', 'মিলর'] },
+  { path: '/', en: 'Home', bn: 'হোম', keys: ['home', 'feed', 'হোম', 'ফিড'] },
+]
+
+const NAV_VERBS = [
+  'open', 'go to', 'goto', 'show', 'take me to', 'bring me to',
+  'খোলো', 'খুলো', 'যাও', 'দেখাও', 'নিয়ে যাও', 'নিয়ে যাও', 'চলো',
+  'kholo', 'khulo', 'jaw', 'jao', 'dekhao', 'niye jaw', 'cholo',
+]
+
+const BLOCKED = [
+  'delete my account', 'delete account', 'delete post', 'delete my post',
+  'change password', 'change my password', 'lock my profile now', 'unlock my profile now',
+  'অ্যাকাউন্ট ডিলিট', 'অ্যাকাউন্ট মুছে', 'পোস্ট ডিলিট', 'পোস্ট মুছে',
+  'পাসওয়ার্ড বদল', 'প্রোফাইল লক করো', 'প্রোফাইল আনলক',
+  'account delete', 'post delete', 'password change',
+]
+
+export function parseMilrCommand(raw: string): MilrCommand | null {
+  const text = raw.trim()
+  if (!text) return null
+  const lower = text.toLowerCase()
+
+  const isQuestion = /^(how|what|why|can i|কীভাবে|কিভাবে|কেন)/i.test(text)
+  if (!isQuestion && BLOCKED.some((k) => lower.includes(k))) return { kind: 'blocked' }
+
+  if (/^(help|commands|কমান্ড|সাহায্য)$/i.test(text) ||
+      /what can you do|তুমি কি কি করতে পারো|কি কি কমান্ড/i.test(text)) {
+    return { kind: 'help' }
+  }
+
+  // --- Post draft: "write a post: ...", "পোস্ট লেখো: ...", "post lekho: ..."
+  const postMatch =
+    text.match(/^(?:write|create|make|draft)\s+(?:a\s+)?post\s*(?:saying)?\s*[:\-]\s*([\s\S]+)$/i) ||
+    text.match(/^post\s*[:\-]\s*([\s\S]+)$/i) ||
+    text.match(/^(?:পোস্ট|post)\s*(?:লেখো|লিখো|করো|দাও|lekho|likho|koro|dao)\s*[:\-]?\s+([\s\S]+)$/i) ||
+    text.match(/^(?:একটা|একটি)\s*পোস্ট\s*(?:লেখো|করো|দাও)\s*[:\-]?\s+([\s\S]+)$/i)
+  if (postMatch && postMatch[1].trim().length >= 2) {
+    return { kind: 'postDraft', text: postMatch[1].trim() }
+  }
+
+  // --- Message draft: "send a message to @user: ...", "X-কে মেসেজ পাঠাও: ..."
+  const msgMatch =
+    text.match(/^(?:send\s+(?:a\s+)?message\s+to|message)\s+@?([\p{L}\p{N}_. ]{2,40}?)\s*[:\-]\s*([\s\S]+)$/iu) ||
+    text.match(/^@?([\p{L}\p{N}_.]{2,40}?)(?:-কে|কে)\s*(?:মেসেজ|message)\s*(?:পাঠাও|দাও|pathao|dao)\s*[:\-]?\s+([\s\S]+)$/iu) ||
+    text.match(/^@?([\p{L}\p{N}_.]{2,40}?)\s+ke\s+message\s+(?:pathao|dao)\s*[:\-]?\s+([\s\S]+)$/iu)
+  if (msgMatch && msgMatch[2].trim().length >= 1) {
+    return { kind: 'messageDraft', who: msgMatch[1].trim(), text: msgMatch[2].trim() }
+  }
+
+  // --- Own profile
+  if (/(my profile|আমার প্রোফাইল|amar profile|profile-e jaw|প্রোফাইলে যাও)/i.test(text) &&
+      !/how|কীভাবে|কিভাবে|lock|লক/i.test(text)) {
+    return { kind: 'navigate', path: '/profile', labelEn: 'your profile', labelBn: 'তোমার প্রোফাইল', needsAuth: true, ownProfile: true }
+  }
+
+  // --- Create post composer (no text given)
+  if (/^(create|write|make|new)\s+(a\s+)?post$/i.test(text) ||
+      /^(পোস্ট|post)\s*(লেখো|করো|lekho|koro)$/i.test(text)) {
+    return { kind: 'navigate', path: '/', labelEn: 'the post composer', labelBn: 'পোস্ট লেখার জায়গা', needsAuth: true }
+  }
+
+  // --- Navigation: verb + target, or bare target word
+  const hasVerb = NAV_VERBS.some((v) => lower.includes(v))
+  for (const target of NAV_TARGETS) {
+    const hit = target.keys.some((k) => {
+      if (lower === k) return true
+      if (!hasVerb) return false
+      return new RegExp(`(^|\\s)${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|\\s|ে|তে)`, 'i').test(lower)
+    })
+    if (hit) {
+      return {
+        kind: 'navigate', path: target.path,
+        labelEn: target.en, labelBn: target.bn, needsAuth: target.needsAuth,
+      }
+    }
+  }
+
+  return null
+}
+
+export const COMMAND_EXAMPLES = [
+  'Open Reels',
+  'আমার প্রোফাইলে যাও',
+  'Write a post: আজ মনটা খুব ভালো 😊',
+  'Message @rifathosen: Hello!',
+  'গ্রুপ খোলো',
+  'Open notifications',
+]
