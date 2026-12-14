@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Copy, Check, Mic, Plus, Send, Sparkles, Square } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
 import { parseMilrCommand, commandLang, destinationFromText, COMMAND_EXAMPLES } from '../lib/milrCommands'
-import { speakText, startVoiceRecognition, type VoiceSession } from '../lib/voice'
+import { speakText, startVoiceRecognition, unlockSpeech, type VoiceSession } from '../lib/voice'
 import {
   adjustAutoScrollSpeed, isAutoScrolling, prefersReducedMotion,
   requestAutoScroll, stopAutoScroll,
@@ -416,6 +416,7 @@ export default function Milr() {
       return
     }
     setVoiceNote('')
+    unlockSpeech() // inside the tap gesture, so spoken replies are allowed
     recognitionRef.current = startVoiceRecognition({
       onListeningChange: setListening,
       onInterim: (text) => setVoiceNote(`🎤 ${text}…`),
