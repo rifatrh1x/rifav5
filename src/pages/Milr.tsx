@@ -3,26 +3,27 @@ import { Copy, Check, Plus, Send, Sparkles } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
 
 /**
- * Milr inside Rifav — Rifat's own AI as a special feature of the social app.
- * Milr is also a standalone AI app of its own. Free for everyone, no login
- * or API key needed. English-only UI, like the rest of Rifav.
+ * Milr inside Rifav — the in-app AI guide: knows Rifav deeply, explains
+ * how to use everything and how to grow, and helps write posts. Milr is
+ * also a standalone AI app (voice, images, web search there); here it is
+ * fast text help. Free for everyone, guests included, no login needed.
+ * English-only UI, like the rest of Rifav; replies match the user's
+ * language (Bengali in, Bengali out).
  */
 
 const HISTORY_KEY = 'rifav_milr_history'
 
 const CHIPS = [
+  'How do I grow on Rifav?',
   'Write a post for me',
-  'Give me a photo caption',
-  'Translate this for me',
-  'Give me a post idea for today',
-  'Tell me a funny joke',
-  'What is Rifav?',
-  'Help me study',
-  'Give me a business idea',
+  'How do I lock my profile?',
+  'How do I create a group?',
+  'Give me a Reel idea',
+  'Translate my post',
 ]
 
 const WELCOME =
-  'Hi! I am Milr 😊\nRifat created me as your AI friend — completely free, right here inside Rifav.\n\nChat with me, ask me to write a post or caption, translate something, or ask me anything!'
+  'Hi, I am Milr 😊 Your AI guide inside Rifav — free for everyone.\n\nAsk me how anything on Rifav works, how to grow your profile, or let me write a post, caption or bio for you. You can write in English or বাংলা.'
 
 function loadHistory(): MilrMessage[] {
   try {
@@ -146,7 +147,7 @@ export default function Milr() {
             </h1>
             <p className="truncate text-xs text-zinc-500">
               <span className="mr-1 inline-block h-2 w-2 rounded-full bg-green-500" />
-              Your AI friend • Created by Rifat • Free
+              Your Rifav AI guide • Free
             </p>
           </div>
           <button
@@ -235,7 +236,7 @@ export default function Milr() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Message Milr…"
+            placeholder="Ask Milr anything…"
             className="max-h-32 flex-1 resize-none rounded-[18px] border border-zinc-300 bg-white px-4 py-3 text-base outline-none transition placeholder:text-zinc-400 focus:border-[#ff6402] dark:border-zinc-700 dark:bg-zinc-900"
           />
           <button
@@ -249,7 +250,7 @@ export default function Milr() {
         </form>
       </div>
       <p className="px-2 pb-1 pt-2 text-center text-[11px] text-zinc-400">
-        Milr — created by Rifat • Free forever • Milr can make mistakes, check important information
+        Free inside Rifav • Milr can make mistakes — check important information
       </p>
     </div>
   )
