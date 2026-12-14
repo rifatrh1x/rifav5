@@ -6,6 +6,7 @@ import {
   dismissAutoScrollEnd,
   getAutoScrollState,
   handleAutoScrollRoute,
+  resumeAutoScroll,
   startAutoScroll,
   stopAutoScroll,
   subscribeAutoScroll,
@@ -32,7 +33,7 @@ export default function AutoScrollPill() {
     if (handleAutoScrollRoute(pathname) !== 'start') return
     // Give the feed a moment to mount/render, start from the top.
     const t = window.setTimeout(() => {
-      window.scrollTo({ top: 0, behavior: 'auto' })
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
       startAutoScroll()
     }, 700)
     return () => window.clearTimeout(t)
@@ -45,7 +46,7 @@ export default function AutoScrollPill() {
     return () => window.clearTimeout(t)
   }, [s.ended])
 
-  if (pathname !== '/' || (!s.running && !s.pending && !s.ended)) return null
+  if (pathname !== '/' || (!s.running && !s.pending && !s.paused && !s.ended)) return null
 
   return (
     <div
@@ -54,7 +55,26 @@ export default function AutoScrollPill() {
       role="status"
       aria-label={s.running || s.pending ? 'Auto-scrolling the feed' : 'Reached the end of the feed'}
     >
-      {s.running || s.pending ? (
+      {s.paused ? (
+        <>
+          <span className="whitespace-nowrap text-[13px] font-semibold">Paused</span>
+          <button
+            type="button"
+            className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3.5 py-2 text-[13px] font-bold text-white transition active:scale-95"
+            onClick={() => resumeAutoScroll()}
+          >
+            ▶ Resume
+          </button>
+          <button
+            type="button"
+            aria-label="Stop auto-scroll"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 transition active:scale-90 dark:bg-zinc-900/10"
+            onClick={() => stopAutoScroll('manual')}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </>
+      ) : s.running || s.pending ? (
         <>
           <ChevronsDown className="h-4 w-4 animate-bounce text-[#ff8a3d]" aria-hidden />
           <span className="hidden whitespace-nowrap text-[13px] font-semibold sm:inline">
