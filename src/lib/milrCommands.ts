@@ -33,10 +33,34 @@ const NAV_TARGETS: { path: string; en: string; bn: string; keys: string[]; needs
 ]
 
 const NAV_VERBS = [
-  'open', 'go to', 'goto', 'show', 'take me to', 'bring me to',
-  'খোলো', 'খুলো', 'যাও', 'দেখাও', 'নিয়ে যাও', 'নিয়ে যাও', 'চলো',
-  'kholo', 'khulo', 'jaw', 'jao', 'dekhao', 'niye jaw', 'cholo',
+  'open', 'go to', 'goto', 'show', 'take me to', 'bring me to', 'i want to see',
+  'খোলো', 'খুলো', 'খুলে দাও', 'খুলে', 'ওপেন', 'ওপেন করো', 'ওপেন করে দাও',
+  'যাও', 'যেতে চাই', 'দেখাও', 'দেখতে চাই', 'দেখব', 'নিয়ে যাও', 'নিয়ে যাও',
+  'নিয়ে চলো', 'চলো', 'ঢুকো', 'ঢুকতে চাই',
+  'kholo', 'khulo', 'khule dao', 'open koro', 'jaw', 'jao', 'jete chai',
+  'dekhao', 'dekhte chai', 'niye jaw', 'niye jao', 'cholo', 'dhuko',
 ]
+
+// Follow-ups with no destination named ("তুমি নিজেই ওপেন করো", "open it"):
+// resolve against the most recent destination mentioned in the chat.
+const FOLLOWUP = [
+  'তুমি নিজেই', 'নিজেই ওপেন', 'নিজেই খোলো', 'ওপেন করো', 'ওপেন করে দাও',
+  'খুলে দাও', 'খোলো', 'খুলো', 'নিয়ে যাও', 'নিয়ে যাও', 'নিয়ে চলো',
+  'open it', 'open that', 'take me there', 'go there', 'yes open', 'হ্যাঁ খোলো',
+  'khule dao', 'open koro', 'niye jaw', 'niye jao',
+]
+
+function targetFromText(lower: string) {
+  if (/আমার প্রোফাইল|my profile|amar profile/.test(lower)) {
+    return { kind: 'navigate' as const, path: '/profile', labelEn: 'your profile', labelBn: 'তোমার প্রোফাইল', needsAuth: true, ownProfile: true }
+  }
+  for (const target of NAV_TARGETS) {
+    if (target.keys.some((k) => lower.includes(k))) {
+      return { kind: 'navigate' as const, path: target.path, labelEn: target.en, labelBn: target.bn, needsAuth: target.needsAuth }
+    }
+  }
+  return null
+}
 
 const BLOCKED = [
   'delete my account', 'delete account', 'delete post', 'delete my post',
@@ -46,7 +70,7 @@ const BLOCKED = [
   'account delete', 'post delete', 'password change',
 ]
 
-export function parseMilrCommand(raw: string): MilrCommand | null {
+export function parseMilrCommand(raw: string, recentTexts: string[] = []): MilrCommand | null {
   const text = raw.trim()
   if (!text) return null
   const lower = text.toLowerCase()
@@ -106,7 +130,36 @@ export function parseMilrCommand(raw: string): MilrCommand | null {
     }
   }
 
+  // --- Context follow-up: "তুমি নিজেই ওপেন করো" after talking about Reels
+  const isFollowup = FOLLOWUP.some((f) => lower.includes(f)) ||
+    /^(যাও|খোলো|খুলো|open|go|yes|হ্যাঁ)[.!]?$/.test(lower)
+  if (isFollowup && recentTexts.length > 0) {
+    for (const prev of [...recentTexts].reverse()) {
+      const found = targetFromText(prev.toLowerCase())
+      if (found) return found
+    }
+  }
+
   return null
+}
+
+/** Visible, honest voice-error messages (BN + EN) — never silent failure. */
+export function voiceErrorMessage(error: string): string {
+  switch (error) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return '🎤 মাইক বন্ধ আছে — ঠিকানার পাশের 🔒 চাপো → Permissions → Microphone → Allow, তারপর আবার মাইক চাপো। (Microphone blocked — allow it, then tap the mic again.)'
+    case 'no-speech':
+      return '🎤 কিছু শুনতে পাইনি — মাইকের কাছে এসে আবার বলো, বা লিখে দাও। (I could not hear you — try again or type it.)'
+    case 'audio-capture':
+      return '🎤 মাইক পাওয়া যাচ্ছে না — অন্য অ্যাপ মাইক ব্যবহার করছে কিনা দেখো। (No microphone found.)'
+    case 'network':
+      return '🎤 ভয়েসের জন্য ইন্টারনেট লাগে — সংযোগ দেখে আবার চেষ্টা করো। (Voice needs internet.)'
+    case 'unsupported':
+      return '🎤 এই ব্রাউজারে ভয়েস চলবে না — Chrome ব্যবহার করো, বা লিখে দাও। (Voice needs Chrome.)'
+    default:
+      return '🎤 ভয়েস শুরু হয়নি — আবার চেষ্টা করো, বা লিখে দাও। (Voice did not start — try again or type it.)'
+  }
 }
 
 export const COMMAND_EXAMPLES = [
