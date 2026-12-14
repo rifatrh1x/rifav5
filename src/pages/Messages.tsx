@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Ban, Camera, Check, CheckCheck, ImagePlus, Info, MoreHorizontal, PenSquare, Send, Trash2, UserPlus, Users, X } from 'lucide-react'
+import { ArrowLeft, Ban, Camera, Check, CheckCheck, ChevronDown, Copy, ImagePlus, Info, Mic, MoreHorizontal, PenSquare, Reply, Search, Send, Smile, ThumbsUp, Trash2, UserPlus, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { CHAT_THEMES, localNickname, localTheme, setLocalNickname, setLocalTheme, themeById } from '../lib/chatPrefs'
 import { onPresenceChange } from '../lib/presence'
-import { playPopSound } from '../lib/sound'
+import { playMessageSound } from '../lib/sound'
+import VoiceRecorder, { type RecordedVoice } from '../components/VoiceRecorder'
+import VoicePlayer from '../components/VoicePlayer'
 import { useAuth } from '../context/AuthContext'
 import type { ConversationWithPeers, Message, Profile } from '../types/database'
 import Avatar from '../components/Avatar'
@@ -101,7 +103,7 @@ const ConversationRow = memo(function ConversationRow({
             <span className={`block truncate text-xs ${conv.unread_count > 0 ? 'font-semibold text-zinc-800 dark:text-zinc-100' : 'text-zinc-500'}`}>
               {conv.last_message?.sender_id === myId ? 'You: ' : ''}
               {conv.is_request ? 'Message request · ' : ''}
-              {conv.last_message ? (conv.last_message.is_deleted ? 'Message deleted' : conv.last_message.content || '📷 Photo') : 'Say hello 👋'}
+              {previewOf(conv.last_message)}
             </span>
             {conv.unread_count > 0 && (
               <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-brand-pink px-1 text-[11px] font-bold text-white">
@@ -142,6 +144,34 @@ const ConversationRow = memo(function ConversationRow({
     </li>
   )
 })
+
+/** Message row plus the optional voice-duration column (added by the
+ *  Part C SQL; absent until then, so always read it defensively). */
+type ChatMessage = Message & { audio_duration_sec?: number | null }
+type MessageReaction = { message_id: string; user_id: string; emoji: string }
+const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '😡', '👍']
+const EMOJI_PICKER = ['😀','😂','🥰','😍','😊','😎','🤔','😴','😢','😭','😡','🥳','👍','👏','🙏','💪','🔥','❤️','💯','🎉','👀','🤝','🌹','☕','🍕','⚽','🎵','✨','😅','🙂','😉','🤗']
+
+/** Chat-list preview text for a message (photo/voice/deleted aware). */
+function previewOf(msg: Message | null | undefined): string {
+  if (!msg) return 'Say hello 👋'
+  if (msg.is_deleted) return 'Message deleted'
+  if (msg.content) return msg.content
+  if (msg.media_type === 'audio') return '🎤 Voice message'
+  if (msg.media_type === 'image') return '📷 Photo'
+  return 'Message'
+}
+
+/** Date-separator label: Today / Yesterday / weekday / full date. */
+function dayLabel(iso: string): string {
+  const d = new Date(iso)
+  const now = new Date()
+  if (d.toDateString() === now.toDateString()) return 'Today'
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1)
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday'
+  if (now.getTime() - d.getTime() < 7 * 86400_000) return d.toLocaleDateString(undefined, { weekday: 'long' })
+  return d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })
+}
 
 type MoodNote = { user_id: string; emoji: string; text: string; created_at: string }
 
@@ -222,6 +252,13 @@ export default function Messages() {
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set())
   useEffect(() => onPresenceChange(setOnlineIds), [])
   const [peopleQuery, setPeopleQuery] = useState('')
+  const [chatSearch, setChatSearch] = useState('')
+  const [showEmoji, setShowEmoji] = useState(false)
+  const [showVoice, setShowVoice] = useState(false)
+  const [pendingVoice, setPendingVoice] = useState<RecordedVoice | null>(null)
+  const [voiceReset, setVoiceReset] = useState(0)
+  const [sendingVoice, setSendingVoice] = useState(false)
+  const [openMsgMenuId, setOpenMsgMenuId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [typingName, setTypingName] = useState<string | null>(null)
@@ -339,13 +376,34 @@ export default function Messages() {
       // OLDEST messages — in a long chat the newest messages (the
       // whole point of opening it) never loaded at all.
       const { data, error } = await supabase.from('messages')
-        .select('id, conversation_id, sender_id, content, media_url, media_type, reply_to_id, is_deleted, created_at')
+        .select('*')
         .eq('conversation_id', conversationId!)
         .order('created_at', { ascending: false }).limit(100)
       if (error) throw error
-      return ((data ?? []) as unknown as Message[]).reverse()
+      return ((data ?? []) as unknown as ChatMessage[]).reverse()
     },
   })
+
+  // Message reactions (message_reactions table, Part C SQL). Until
+  // that SQL runs the query errors — we then hide reaction chips and
+  // explain on tap instead of breaking the chat.
+  const { data: reactionData } = useQuery({
+    queryKey: ['message-reactions', conversationId],
+    enabled: !!conversationId,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('message_reactions')
+        .select('message_id, user_id, emoji')
+        .eq('conversation_id', conversationId!)
+      if (error) return { rows: [] as MessageReaction[], available: false }
+      return { rows: (data ?? []) as MessageReaction[], available: true }
+    },
+  })
+  const reactionsByMessage = new Map<string, MessageReaction[]>()
+  for (const r of reactionData?.rows ?? []) {
+    const list = reactionsByMessage.get(r.message_id) ?? []
+    list.push(r)
+    reactionsByMessage.set(r.message_id, list)
+  }
 
   const activeConv = conversations?.find((c) => c.id === conversationId)
   const lastMessageId = messages?.[messages.length - 1]?.id
@@ -377,11 +435,14 @@ export default function Messages() {
         (payload) => {
           void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
           const row = payload.new as { sender_id?: string }
-          if (!document.hidden && row.sender_id && row.sender_id !== user?.id) playPopSound()
+          if (!document.hidden && row.sender_id && row.sender_id !== user?.id) playMessageSound()
         })
       .on('postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` },
         () => { void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] }) })
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'message_reactions', filter: `conversation_id=eq.${conversationId}` },
+        () => { void queryClient.invalidateQueries({ queryKey: ['message-reactions', conversationId] }) })
       .on('broadcast', { event: 'typing' }, (payload) => {
         const name = (payload.payload as { name?: string }).name
         if (name) {
@@ -399,7 +460,7 @@ export default function Messages() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages?.length])
+  }, [messages?.length, typingName, conversationId])
 
   async function startChat(person: Profile) {
     if (!user) return
@@ -496,6 +557,7 @@ export default function Messages() {
     const replyId = replyTo?.id ?? null
     setDraft('')
     setReplyTo(null)
+    setShowEmoji(false)
     const { error } = await supabase.from('messages').insert({
       conversation_id: conversationId,
       sender_id: user.id,
@@ -535,6 +597,85 @@ export default function Messages() {
     void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
   }
 
+  /** Quick 👍 when the composer is empty (Messenger's like button). */
+  async function sendLike() {
+    if (!user || !conversationId) return
+    const { error } = await supabase.from('messages').insert({
+      conversation_id: conversationId, sender_id: user.id, content: '👍',
+    })
+    if (error) { setChatError(`Message not sent: ${error.message}`); return }
+    void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
+    void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+  }
+
+  /**
+   * Voice message: upload the recording to the public 'voice' bucket
+   * (same as voice posts), then insert a message with
+   * media_type='audio'. audio_duration_sec is sent when the Part C
+   * SQL has run; if that column does not exist yet the insert is
+   * retried without it, so voice messages work either way.
+   */
+  async function sendVoice() {
+    if (!user || !conversationId || !pendingVoice || sendingVoice) return
+    setSendingVoice(true)
+    try {
+      const { url } = await uploadToBucket('voice', user.id, pendingVoice.blob, pendingVoice.ext)
+      const base = {
+        conversation_id: conversationId, sender_id: user.id, content: '',
+        media_url: url, media_type: 'audio', reply_to_id: replyTo?.id ?? null,
+      }
+      let { error } = await supabase.from('messages')
+        .insert({ ...base, audio_duration_sec: pendingVoice.durationSec })
+      if (error) {
+        // Pre-SQL database: no audio_duration_sec column yet.
+        ;({ error } = await supabase.from('messages').insert(base))
+      }
+      if (error) { setChatError(`Voice message not sent: ${error.message}`); return }
+      setChatError(null)
+      setPendingVoice(null)
+      setReplyTo(null)
+      setShowVoice(false)
+      setVoiceReset((n) => n + 1)
+      void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    } catch (err) {
+      setChatError(`Voice message not sent: ${err instanceof Error ? err.message : 'upload failed'}`)
+    } finally {
+      setSendingVoice(false)
+    }
+  }
+
+  /** Toggle my reaction on a message (same emoji again removes it). */
+  async function toggleReaction(msg: Message, emoji: string) {
+    if (!user || !conversationId) return
+    setOpenMsgMenuId(null)
+    if (reactionData && !reactionData.available) {
+      setChatError('Message reactions need the latest database update — they will work once it runs.')
+      return
+    }
+    const mine = (reactionsByMessage.get(msg.id) ?? []).find((r) => r.user_id === user.id)
+    const { error } = mine?.emoji === emoji
+      ? await supabase.from('message_reactions').delete()
+          .eq('message_id', msg.id).eq('user_id', user.id)
+      : await supabase.from('message_reactions').upsert(
+          { message_id: msg.id, conversation_id: conversationId, user_id: user.id, emoji },
+          { onConflict: 'message_id,user_id' })
+    if (error) {
+      setChatError('Reactions need the latest database update — they will work once it runs.')
+      return
+    }
+    void queryClient.invalidateQueries({ queryKey: ['message-reactions', conversationId] })
+  }
+
+  async function copyMessage(msg: Message) {
+    setOpenMsgMenuId(null)
+    try {
+      await navigator.clipboard.writeText(msg.content)
+    } catch {
+      setChatError('Copy is not available in this browser.')
+    }
+  }
+
   async function acceptRequest() {
     if (!conversationId) return
     const { error } = await supabase.from('conversations').update({ is_request: false }).eq('id', conversationId)
@@ -558,6 +699,15 @@ export default function Messages() {
     ? others.filter((m) => m.username.startsWith(mentionMatch[1].toLowerCase())).slice(0, 5)
     : []
 
+  const chatQuery = chatSearch.trim().toLowerCase()
+  const filteredConversations = (conversations ?? []).filter((conv) => {
+    if (!chatQuery) return true
+    const peer = peerOf(conv, user?.id ?? '')
+    return titleOf(conv, user?.id ?? '').toLowerCase().includes(chatQuery)
+      || (peer?.username ?? '').toLowerCase().includes(chatQuery)
+      || previewOf(conv.last_message).toLowerCase().includes(chatQuery)
+  })
+
   if (!user) return null
 
   return (
@@ -573,6 +723,11 @@ export default function Messages() {
           <button type="button" className="btn-ghost !p-2" aria-label="New message" onClick={() => setShowNew(!showNew)}>
             <PenSquare className="h-5 w-5" />
           </button>
+        </div>
+        <div className="relative mb-2 px-1">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden />
+          <input className="input !pl-9" placeholder="Search chats…" value={chatSearch}
+            onChange={(e) => setChatSearch(e.target.value)} aria-label="Search chats" />
         </div>
         <NotesRow onOpenChat={(person) => void startChat(person)} onEditMine={() => navigate('/')} />
         {showNew && (
@@ -656,8 +811,11 @@ export default function Messages() {
             )}
           />
         )}
+        {chatSearch.trim() && conversations && filteredConversations.length === 0 && (
+          <p className="px-2 py-4 text-center text-sm text-zinc-500">No chats match “{chatSearch.trim()}”.</p>
+        )}
         <ul className="space-y-1">
-          {conversations?.map((conv) => (
+          {filteredConversations.map((conv) => (
             <ConversationRow
               key={conv.id}
               conv={conv}
@@ -773,81 +931,176 @@ export default function Messages() {
                   </button>
                 </div>
               )}
-              {messages?.map((msg) => {
+              {messages?.map((msg, i) => {
                 const mine = msg.sender_id === user.id
                 const sender = activeConv.members.find((m) => m.id === msg.sender_id)
                 const replied = msg.reply_to_id ? messages.find((m) => m.id === msg.reply_to_id) : undefined
+                // Grouping: consecutive messages from the same person
+                // within 5 minutes share tight corners + one avatar.
+                const prev = messages[i - 1]
+                const next = messages[i + 1]
+                const sameDayPrev = prev && new Date(prev.created_at).toDateString() === new Date(msg.created_at).toDateString()
+                const prevSame = !!prev && sameDayPrev && prev.sender_id === msg.sender_id
+                  && new Date(msg.created_at).getTime() - new Date(prev.created_at).getTime() < 5 * 60_000
+                const nextSame = !!next && next.sender_id === msg.sender_id
+                  && new Date(next.created_at).toDateString() === new Date(msg.created_at).toDateString()
+                  && new Date(next.created_at).getTime() - new Date(msg.created_at).getTime() < 5 * 60_000
+                const msgReactions = reactionsByMessage.get(msg.id) ?? []
+                const reactionSummary = REACTION_EMOJIS
+                  .map((emoji) => ({ emoji, count: msgReactions.filter((r) => r.emoji === emoji).length }))
+                  .filter((r) => r.count > 0)
+                const menuOpen = openMsgMenuId === msg.id
                 return (
-                  <div key={msg.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
-                    <div
-                      className={`group max-w-[78%] rounded-3xl px-3.5 py-2 text-sm shadow-soft ${
-                        mine ? 'rounded-br-md text-white' : 'rounded-bl-md bg-zinc-100 dark:bg-zinc-800'
-                      }`}
-                      style={mine ? { background: activeTheme.bubble } : undefined}
-                    >
-                      {!mine && activeConv.kind === 'group' && (
-                        <p className="mb-0.5 flex items-center gap-1 text-xs font-semibold opacity-80">
-                          {displayNameOf(activeConv, sender)}
-                          <VerifiedBadge profile={sender} className="h-3.5 w-3.5" />
-                        </p>
+                  <div key={msg.id}>
+                    {!sameDayPrev && (
+                      <div className="flex justify-center py-2" aria-label={dayLabel(msg.created_at)}>
+                        <span className="rounded-full bg-zinc-200/80 px-3 py-0.5 text-[11px] font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                          {dayLabel(msg.created_at)}
+                        </span>
+                      </div>
+                    )}
+                    <div className={`group/row flex items-end gap-1.5 ${mine ? 'justify-end' : 'justify-start'} ${msgReactions.length ? 'pb-3' : ''} ${prevSame ? 'mt-0.5' : 'mt-2'}`}>
+                      {!mine && (
+                        <span className="w-7 shrink-0">
+                          {!nextSame && <Avatar profile={sender} size="xs" />}
+                        </span>
                       )}
-                      {replied && (
-                        <p className={`mb-1 rounded-xl px-2 py-1 text-xs ${mine ? 'bg-white/20' : 'bg-zinc-200 dark:bg-zinc-700'}`}>
-                          ↩ {replied.is_deleted ? 'Deleted message' : replied.content.slice(0, 80) || '📷 Photo'}
-                        </p>
-                      )}
-                      {msg.is_deleted
-                        ? <p className="italic opacity-70">This message was deleted</p>
-                        : <>
-                            {msg.media_url && msg.media_type === 'image' && (
-                              <img src={msg.media_url} alt="Shared photo" loading="lazy" decoding="async" className="img-fade mb-1 max-h-56 rounded-2xl bg-zinc-200/70 object-cover dark:bg-zinc-800" />
-                            )}
-                            {msg.media_url && msg.media_type === 'audio' && <audio controls src={msg.media_url} className="mb-1" />}
-                            {msg.content && (
-                              <RichText
-                                text={msg.content}
-                                className="whitespace-pre-wrap break-words text-sm"
-                                linkClassName={mine ? 'font-semibold underline decoration-white/70' : undefined}
-                              />
-                            )}
-                          </>}
-                      <p className={`mt-0.5 flex items-center justify-end gap-1 text-[10px] ${mine ? 'text-white/80' : 'text-zinc-400'}`}>
-                        {new Date(msg.created_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
-                        {mine && (() => {
-                          // ✓ sent · ✓✓ delivered (other person online) ·
-                          // filled ✓✓ + avatar = seen.
-                          const seenBy = seenByFor(msg)
-                          if (seenBy.length > 0) {
-                            return (
-                              <span className="flex items-center gap-0.5" title={`Seen by ${seenBy.map((m) => displayNameOf(activeConv, m)).join(', ')}`}>
-                                <CheckCheck className="h-3 w-3 text-sky-200" aria-label="Seen" />
-                                <Avatar profile={seenBy[0]} size="xxs" />
-                              </span>
-                            )
-                          }
-                          if (peerOnlineNow) return <CheckCheck className="h-3 w-3" aria-label="Delivered" />
-                          return <Check className="h-3 w-3" aria-label="Sent" />
-                        })()}
-                      </p>
-                      {mine && msg.id === lastOwnMessageId && seenByFor(msg).length > 0 && (
-                        <p className="mt-px text-right text-[9px] leading-tight text-white/75">
-                          Seen{activeConv.kind === 'group'
-                            ? ` by ${seenByFor(msg).map((m) => displayNameOf(activeConv, m).split(' ')[0]).join(', ')}`
-                            : ''}
-                        </p>
-                      )}
-                      <span className="mt-0.5 hidden gap-2 group-hover:flex">
-                        <button type="button" className="text-[11px] underline" onClick={() => setReplyTo(msg)}>Reply</button>
-                        {mine && !msg.is_deleted && (
-                          <button type="button" className="flex items-center gap-0.5 text-[11px] underline" onClick={() => void deleteMessage(msg)}>
-                            <Trash2 className="h-3 w-3" /> Delete
+                      <div className="relative max-w-[78%]">
+                        <div
+                          className={`rounded-[20px] px-3.5 py-2 text-sm shadow-soft ${
+                            mine
+                              ? `text-white ${prevSame ? 'rounded-tr-md' : ''} ${nextSame ? 'rounded-br-md' : 'rounded-br-md'}`
+                              : `bg-zinc-100 dark:bg-zinc-800 ${prevSame ? 'rounded-tl-md' : ''} ${nextSame ? 'rounded-bl-md' : 'rounded-bl-md'}`
+                          }`}
+                          style={mine ? { background: activeTheme.bubble } : undefined}
+                        >
+                          {!mine && activeConv.kind === 'group' && !prevSame && (
+                            <p className="mb-0.5 flex items-center gap-1 text-xs font-semibold opacity-80">
+                              {displayNameOf(activeConv, sender)}
+                              <VerifiedBadge profile={sender} className="h-3.5 w-3.5" />
+                            </p>
+                          )}
+                          {replied && (
+                            <p className={`mb-1 rounded-xl px-2 py-1 text-xs ${mine ? 'bg-white/20' : 'bg-zinc-200 dark:bg-zinc-700'}`}>
+                              ↩ {replied.is_deleted ? 'Deleted message' : previewOf(replied).slice(0, 80)}
+                            </p>
+                          )}
+                          {msg.is_deleted
+                            ? <p className="italic opacity-70">This message was deleted</p>
+                            : <>
+                                {msg.media_url && msg.media_type === 'image' && (
+                                  <img src={msg.media_url} alt="Shared photo" loading="lazy" decoding="async" className="img-fade mb-1 max-h-56 rounded-2xl bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+                                )}
+                                {msg.media_url && msg.media_type === 'audio' && (
+                                  <VoicePlayer src={msg.media_url} durationHint={msg.audio_duration_sec ?? null}
+                                    variant={mine ? 'own' : 'other'} />
+                                )}
+                                {msg.content && (
+                                  <RichText
+                                    text={msg.content}
+                                    className="whitespace-pre-wrap break-words text-sm"
+                                    linkClassName={mine ? 'font-semibold underline decoration-white/70' : undefined}
+                                  />
+                                )}
+                              </>}
+                          {!nextSame && (
+                            <p className={`mt-0.5 flex items-center justify-end gap-1 text-[10px] ${mine ? 'text-white/80' : 'text-zinc-400'}`}>
+                              {new Date(msg.created_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                              {mine && (() => {
+                                const seenBy = seenByFor(msg)
+                                if (seenBy.length > 0) {
+                                  return (
+                                    <span className="flex items-center gap-0.5" title={`Seen by ${seenBy.map((m) => displayNameOf(activeConv, m)).join(', ')}`}>
+                                      <CheckCheck className="h-3 w-3 text-sky-200" aria-label="Seen" />
+                                      <Avatar profile={seenBy[0]} size="xxs" />
+                                    </span>
+                                  )
+                                }
+                                if (peerOnlineNow) return <CheckCheck className="h-3 w-3" aria-label="Delivered" />
+                                return <Check className="h-3 w-3" aria-label="Sent" />
+                              })()}
+                            </p>
+                          )}
+                          {mine && msg.id === lastOwnMessageId && seenByFor(msg).length > 0 && (
+                            <p className="mt-px text-right text-[9px] leading-tight text-white/75">
+                              Seen{activeConv.kind === 'group'
+                                ? ` by ${seenByFor(msg).map((m) => displayNameOf(activeConv, m).split(' ')[0]).join(', ')}`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
+                        {reactionSummary.length > 0 && (
+                          <span className={`absolute -bottom-3 ${mine ? 'right-2' : 'left-2'} z-10 flex items-center gap-0.5 rounded-full bg-white px-1.5 py-0.5 text-xs shadow-soft ring-1 ring-zinc-200 dark:bg-zinc-800 dark:ring-zinc-700`}
+                            aria-label={`Reactions: ${reactionSummary.map((r) => `${r.emoji} ${r.count}`).join(', ')}`}>
+                            {reactionSummary.map((r) => (
+                              <span key={r.emoji}>{r.emoji}{r.count > 1 ? <span className="text-[10px] font-semibold"> {r.count}</span> : null}</span>
+                            ))}
+                          </span>
+                        )}
+                        {!msg.is_deleted && (
+                          <button type="button" aria-label="Message options" aria-haspopup="menu" aria-expanded={menuOpen}
+                            className={`absolute top-1 ${mine ? '-left-7' : '-right-7'} rounded-full p-1 text-zinc-400 transition hover:bg-zinc-200 hover:text-zinc-600 dark:hover:bg-zinc-800 ${menuOpen ? 'opacity-100' : 'opacity-0 focus:opacity-100 group-hover/row:opacity-100 max-sm:opacity-60'}`}
+                            onClick={() => setOpenMsgMenuId(menuOpen ? null : msg.id)}>
+                            <ChevronDown className="h-4 w-4" />
                           </button>
                         )}
-                      </span>
+                        {menuOpen && (
+                          <>
+                            <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-20 cursor-default"
+                              onClick={() => setOpenMsgMenuId(null)} />
+                            <div role="menu" aria-label="Message options"
+                              className={`glass modal-pop absolute bottom-full z-30 mb-1 w-56 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700 ${mine ? 'right-0' : 'left-0'}`}>
+                              <div className="flex items-center justify-between px-1 py-1" role="group" aria-label="React to this message">
+                                {REACTION_EMOJIS.map((emoji) => {
+                                  const active = msgReactions.some((r) => r.user_id === user.id && r.emoji === emoji)
+                                  return (
+                                    <button key={emoji} type="button" aria-label={`React with ${emoji}`} aria-pressed={active}
+                                      className={`rounded-full p-1 text-xl transition hover:scale-125 ${active ? 'bg-brand-gradient-soft ring-1 ring-brand-pink' : ''}`}
+                                      onClick={() => void toggleReaction(msg, emoji)}>
+                                      {emoji}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              <button type="button" role="menuitem"
+                                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                                onClick={() => { setReplyTo(msg); setOpenMsgMenuId(null) }}>
+                                <Reply className="h-4 w-4" /> Reply
+                              </button>
+                              {msg.content && (
+                                <button type="button" role="menuitem"
+                                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                                  onClick={() => void copyMessage(msg)}>
+                                  <Copy className="h-4 w-4" /> Copy text
+                                </button>
+                              )}
+                              {mine && !msg.is_deleted && (
+                                <button type="button" role="menuitem"
+                                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                                  onClick={() => { setOpenMsgMenuId(null); void deleteMessage(msg) }}>
+                                  <Trash2 className="h-4 w-4" /> Delete message
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )
               })}
+              {typingName && (
+                <div className="mt-2 flex items-end gap-1.5" aria-live="polite" aria-label={`${typingName} is typing`}>
+                  <span className="w-7 shrink-0">
+                    <Avatar profile={others.find((m) => displayNameOf(activeConv, m) === typingName || m.display_name === typingName)} size="xs" />
+                  </span>
+                  <span className="flex items-center gap-1 rounded-[20px] rounded-bl-md bg-zinc-100 px-3.5 py-3 dark:bg-zinc-800" aria-hidden>
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-zinc-400 [animation-delay:0ms]" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-zinc-400 [animation-delay:150ms]" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-zinc-400 [animation-delay:300ms]" />
+                  </span>
+                </div>
+              )}
               <div ref={bottomRef} />
             </div>
 
@@ -876,22 +1129,67 @@ export default function Messages() {
               )}
               {replyTo && (
                 <p className="mb-2 flex items-center justify-between rounded-xl bg-zinc-100 px-3 py-1.5 text-xs dark:bg-zinc-800">
-                  <span>Replying to: {replyTo.content.slice(0, 60) || '📷 Photo'}</span>
+                  <span>Replying to: {previewOf(replyTo).slice(0, 60)}</span>
                   <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancel reply">✕</button>
                 </p>
               )}
-              <div className="flex items-center gap-2">
+              {showEmoji && (
+                <div className="mb-2 grid grid-cols-8 gap-1 rounded-2xl bg-zinc-100 p-2 dark:bg-zinc-800" role="group" aria-label="Emoji picker">
+                  {EMOJI_PICKER.map((emoji) => (
+                    <button key={emoji} type="button" aria-label={`Add ${emoji}`}
+                      className="rounded-xl p-1.5 text-2xl transition hover:scale-110 hover:bg-white dark:hover:bg-zinc-700"
+                      onClick={() => setDraft((d) => (d + emoji).slice(0, 4000))}>
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {showVoice && (
+                <div className="mb-2">
+                  <VoiceRecorder onChange={setPendingVoice} resetSignal={voiceReset} />
+                  {pendingVoice && (
+                    <button type="button" className="btn-brand w-full !py-2.5 text-sm" disabled={sendingVoice}
+                      onClick={() => void sendVoice()}>
+                      <Send className="h-4 w-4" /> {sendingVoice ? 'Sending voice message…' : `Send voice message (${pendingVoice.durationSec}s)`}
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="flex items-end gap-1.5">
                 <input ref={fileRef} type="file" accept="image/*" hidden
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void sendImage(f) }} />
-                <button type="button" className="btn-ghost !p-2" aria-label="Send a photo" onClick={() => fileRef.current?.click()}>
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void sendImage(f); e.target.value = '' }} />
+                <button type="button" className="btn-ghost shrink-0 !p-2" aria-label="Send a photo" onClick={() => fileRef.current?.click()}>
                   <ImagePlus className="h-5 w-5" />
                 </button>
-                <label className="sr-only" htmlFor="chat-input">Type a message</label>
-                <input id="chat-input" className="input flex-1" placeholder="Message… 😊" value={draft}
-                  onChange={(e) => { setDraft(e.target.value); void broadcastTyping() }} maxLength={4000} />
-                <button type="submit" className="btn-brand !p-3" aria-label="Send message" disabled={!draft.trim()}>
-                  <Send className="h-4 w-4" />
+                <button type="button" className={`btn-ghost shrink-0 !p-2 ${showVoice ? 'text-brand-pink' : ''}`}
+                  aria-label="Record a voice message" aria-expanded={showVoice}
+                  onClick={() => setShowVoice((v) => !v)}>
+                  <Mic className="h-5 w-5" />
                 </button>
+                <label className="sr-only" htmlFor="chat-input">Type a message</label>
+                <textarea id="chat-input" className="input max-h-32 flex-1 resize-none" placeholder="Message… 😊" value={draft} rows={1}
+                  onChange={(e) => { setDraft(e.target.value); void broadcastTyping() }} maxLength={4000}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      e.currentTarget.form?.requestSubmit()
+                    }
+                  }} />
+                <button type="button" className={`btn-ghost shrink-0 !p-2 ${showEmoji ? 'text-brand-pink' : ''}`}
+                  aria-label="Add an emoji" aria-expanded={showEmoji}
+                  onClick={() => setShowEmoji((v) => !v)}>
+                  <Smile className="h-5 w-5" />
+                </button>
+                {draft.trim() ? (
+                  <button type="submit" className="btn-brand shrink-0 !p-3" aria-label="Send message">
+                    <Send className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <button type="button" className="btn-brand shrink-0 !p-3" aria-label="Send a thumbs up"
+                    onClick={() => void sendLike()}>
+                    <ThumbsUp className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </form>
           </>

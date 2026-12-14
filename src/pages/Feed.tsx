@@ -477,11 +477,17 @@ export default function Feed() {
       // Logged in: posts from you and the people you follow.
       // Guests: the public stream (RLS additionally restricts guests to
       // public posts from public accounts).
-      let query = supabase.from('posts').select(POST_SELECT).is('group_id', null)
+      // Reposts are NOT separate feed posts anymore: kind='repost' rows are
+      // excluded here (quotes stay — they carry their own words) and the
+      // original post instead shows a "Reposted by …" attribution line,
+      // attached below. Trade-off: reposting an old post does not bump it
+      // back into followers' feeds; it only adds attribution + count.
+      let query = supabase.from('posts').select(POST_SELECT).is('group_id', null).neq('kind', 'repost')
+      let followedIds: string[] = []
       if (user) {
         const { data: following } = await supabase.from('follows').select('following_id').eq('follower_id', user.id)
-        const authorIds = [user.id, ...(following ?? []).map((f) => f.following_id as string)]
-        query = query.in('author_id', authorIds)
+        followedIds = [user.id, ...(following ?? []).map((f) => f.following_id as string)]
+        query = query.in('author_id', followedIds)
       } else {
         query = query.eq('visibility', 'public')
       }
@@ -489,7 +495,34 @@ export default function Feed() {
         .order('published_at', { ascending: false })
         .range(pageParam * PAGE_SIZE, pageParam * PAGE_SIZE + PAGE_SIZE - 1)
       if (error) throw error
-      return (data ?? []) as unknown as PostWithAuthor[]
+      const page = ((data ?? []) as unknown as PostWithAuthor[]).filter((p) => p.kind !== 'repost')
+      // Attach reposters for the attribution line (one extra query per page,
+      // only for posts that actually have reposts). A locked (private)
+      // reposter is only named to people who follow them (or themselves).
+      const repostedIds = page.filter((p) => p.repost_count > 0).map((p) => p.id)
+      if (repostedIds.length > 0) {
+        const { data: repostRows } = await supabase.from('posts')
+          .select('original_post_id, author:profiles!posts_author_id_fkey(id, display_name, username, is_private)')
+          .eq('kind', 'repost')
+          .in('original_post_id', repostedIds)
+          .order('created_at', { ascending: false })
+          .limit(200)
+        const byOriginal = new Map<string, { id: string; display_name: string; username: string }[]>()
+        for (const row of (repostRows ?? []) as unknown as {
+          original_post_id: string
+          author: { id: string; display_name: string; username: string; is_private: boolean } | null
+        }[]) {
+          if (!row.author) continue
+          if (row.author.is_private && !followedIds.includes(row.author.id)) continue
+          const list = byOriginal.get(row.original_post_id) ?? []
+          if (!list.some((r) => r.id === row.author!.id)) {
+            list.push({ id: row.author.id, display_name: row.author.display_name, username: row.author.username })
+          }
+          byOriginal.set(row.original_post_id, list)
+        }
+        for (const p of page) p.reposted_by = byOriginal.get(p.id) ?? []
+      }
+      return page
     },
     getNextPageParam: (lastPage, allPages) =>
       lastPage.length === PAGE_SIZE ? allPages.length : undefined,

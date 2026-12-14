@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Play, Plus, Settings as SettingsIcon, Share2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react'
+import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Play, Plus, Repeat2, Settings as SettingsIcon, Share2, Sparkles, Trash2, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
@@ -36,7 +36,7 @@ export default function ProfilePage() {
   const [followError, setFollowError] = useState<string | null>(null)
   const [listKind, setListKind] = useState<'followers' | 'following' | null>(null)
   // Facebook-style profile sections: Posts | Photos | Videos.
-  const [tab, setTab] = useState<'posts' | 'photos' | 'videos'>('posts')
+  const [tab, setTab] = useState<'posts' | 'photos' | 'videos' | 'reposts'>('posts')
   const tabsRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   // Dec 10: own-story viewer + highlights.
@@ -58,7 +58,7 @@ export default function ProfilePage() {
 
   const isOwn = !!user && !!profile && user.id === profile.id
 
-  const { data: relation } = useQuery({
+  const { data: relation, isLoading: relationLoading } = useQuery({
     queryKey: ['relation', user?.id, profile?.id],
     enabled: !!user && !!profile && !isOwn,
     queryFn: async () => {
@@ -70,15 +70,49 @@ export default function ProfilePage() {
     },
   })
 
+  // Locked profile (is_private): non-followers see name/photo/bio only.
+  // While the follow relation is still loading we don't flash the lock at
+  // an approved follower; guests are locked straight away.
+  const relationPending = !!user && !isOwn && relationLoading
+  const contentLocked = !!profile && profile.is_private && !isOwn && !relationPending && !relation?.following
+
   const { data: posts, isLoading: postsLoading } = useQuery({
     queryKey: ['profile-posts', profile?.id],
-    enabled: !!profile,
+    enabled: !!profile && !contentLocked && !relationPending,
     queryFn: async () => {
+      // Original posts only — reposts live in their own Reposts tab and
+      // never appear as separate (near-empty) posts here.
       const { data, error } = await supabase.from('posts').select(POST_SELECT)
-        .eq('author_id', profile!.id).is('group_id', null)
+        .eq('author_id', profile!.id).is('group_id', null).neq('kind', 'repost')
         .order('published_at', { ascending: false }).limit(30)
       if (error) throw error
-      return (data ?? []) as unknown as PostWithAuthor[]
+      return ((data ?? []) as unknown as PostWithAuthor[]).filter((p) => p.kind !== 'repost')
+    },
+  })
+
+  // Reposts tab: the original posts this person reposted, newest repost
+  // first, each carrying "Reposted by <this person>" attribution.
+  const { data: reposts, isLoading: repostsLoading } = useQuery({
+    queryKey: ['profile-reposts', profile?.id],
+    enabled: !!profile && tab === 'reposts' && !contentLocked && !relationPending,
+    queryFn: async () => {
+      const { data: rows } = await supabase.from('posts')
+        .select('original_post_id, created_at')
+        .eq('author_id', profile!.id).eq('kind', 'repost')
+        .not('original_post_id', 'is', null)
+        .order('created_at', { ascending: false }).limit(30)
+      const ids = ((rows ?? []) as { original_post_id: string }[]).map((r) => r.original_post_id)
+      if (ids.length === 0) return [] as PostWithAuthor[]
+      const { data, error } = await supabase.from('posts').select(POST_SELECT).in('id', ids)
+      if (error) throw error
+      const byId = new Map(((data ?? []) as unknown as PostWithAuthor[]).map((p) => [p.id, p]))
+      return ids
+        .map((id) => byId.get(id))
+        .filter((p): p is PostWithAuthor => !!p && p.kind !== 'repost')
+        .map((p) => ({
+          ...p,
+          reposted_by: [{ id: profile!.id, display_name: profile!.display_name, username: profile!.username }],
+        }))
     },
   })
 
@@ -127,16 +161,12 @@ export default function ProfilePage() {
     },
   })
 
-  // Private accounts hide their media tabs from non-followers too (the
-  // posts tab already does this; RLS is the backstop either way).
-  const contentLocked = !!profile && profile.is_private && !isOwn && !relation?.following
-
   // Photos / Videos tabs: this person's post media, newest first. The
   // !inner join on posts scopes rows to their own non-group posts, the
   // same set the Posts tab shows. Only fetched when the tab is opened.
   const { data: photos, isLoading: photosLoading } = useQuery({
     queryKey: ['profile-photos', profile?.id],
-    enabled: !!profile && tab === 'photos' && !contentLocked,
+    enabled: !!profile && tab === 'photos' && !contentLocked && !relationPending,
     queryFn: async () => {
       const { data, error } = await supabase.from('post_media')
         .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id)')
@@ -152,7 +182,7 @@ export default function ProfilePage() {
 
   const { data: videos, isLoading: videosLoading } = useQuery({
     queryKey: ['profile-videos', profile?.id],
-    enabled: !!profile && tab === 'videos' && !contentLocked,
+    enabled: !!profile && tab === 'videos' && !contentLocked && !relationPending,
     queryFn: async () => {
       const { data, error } = await supabase.from('post_media')
         .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id)')
@@ -301,7 +331,7 @@ export default function ProfilePage() {
                     className="btn-brand !px-4 !py-2 text-sm"
                     onClick={() => { if (!requireAuth()) return; followMutation.mutate() }}
                   >
-                    {relation?.following ? 'Following' : relation?.requested ? 'Requested' : 'Follow'}
+                    {relation?.following ? 'Following' : relation?.requested ? 'Requested' : profile.is_private ? 'Request to follow' : 'Follow'}
                   </button>
                   <button
                     type="button"
@@ -336,7 +366,11 @@ export default function ProfilePage() {
           <h1 className="flex items-center gap-2 text-2xl font-extrabold">
             {profile.display_name}
             <VerifiedBadge profile={profile} className="h-6 w-6" />
-            {profile.is_private && <ShieldCheck className="h-5 w-5 text-zinc-400" aria-label="Private account" />}
+            {profile.is_private && (
+              <span className="flex items-center gap-1 rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-500 dark:bg-zinc-800" title="Profile locked — only approved followers can see posts, photos and videos">
+                <Lock className="h-3.5 w-3.5" aria-hidden /> Profile locked
+              </span>
+            )}
           </h1>
           {followError && <p role="alert" className="mt-2 text-sm text-red-500">{followError}</p>}
           {blockError && <p role="alert" className="mt-2 text-sm text-red-500">Could not update block: {blockError}</p>}
@@ -344,6 +378,13 @@ export default function ProfilePage() {
             <p className="mt-2 rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">You blocked this user. Their posts are hidden from you. Tap Unblock to undo.</p>
           )}
           <p className="text-zinc-500">@{profile.username}</p>
+          {isOwn && profile.is_private && (
+            <p className="mt-2 flex flex-wrap items-center gap-2 rounded-2xl bg-zinc-100 px-3.5 py-2.5 text-sm dark:bg-zinc-800">
+              <Lock className="h-4 w-4 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1">Your profile is locked — only approved followers can see your posts, photos, videos and follower lists.</span>
+              <Link to="/settings" className="font-semibold text-brand-violet hover:underline">Manage</Link>
+            </p>
+          )}
           {mood && (
             <p className="mt-2 inline-flex items-center gap-2 rounded-full bg-brand-gradient-soft px-3 py-1 text-sm">
               <span aria-hidden>{mood.emoji}</span> {mood.text || 'Feeling this today'}
@@ -362,7 +403,7 @@ export default function ProfilePage() {
               Joined {new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
             </span>
           </div>
-          {(profile.relationship_status || profile.work_experience || profile.education || profile.hobbies) && (
+          {!contentLocked && (profile.relationship_status || profile.work_experience || profile.education || profile.hobbies) && (
             <div className="mt-2 space-y-1 text-sm text-zinc-600 dark:text-zinc-300">
               {profile.relationship_status && (
                 <p className="flex items-center gap-2"><Heart className="h-4 w-4 shrink-0 text-brand-pink" />{profile.relationship_status}</p>
@@ -395,6 +436,11 @@ export default function ProfilePage() {
                 <span><strong>·</strong> followers</span>
                 <span><strong>·</strong> following</span>
               </>
+            ) : contentLocked ? (
+              <>
+                <span title="Follow to see who follows this profile"><strong>{profile.followers_count}</strong> followers</span>
+                <span title="Follow to see who this profile follows"><strong>{profile.following_count}</strong> following</span>
+              </>
             ) : (
               <>
                 <button type="button" className="hover:underline" onClick={() => setListKind('followers')} aria-label={`View all ${profile.followers_count} followers`}>
@@ -406,7 +452,7 @@ export default function ProfilePage() {
               </>
             )}
           </div>
-          {badges && badges.length > 0 && (
+          {!contentLocked && badges && badges.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2" aria-label="Badges">
               {badges.map((b) => (
                 <span key={b.id} title={b.description} className="rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium dark:bg-zinc-800">
@@ -415,7 +461,7 @@ export default function ProfilePage() {
               ))}
             </div>
           )}
-          {(isOwn || (highlights && highlights.length > 0)) && (
+          {!contentLocked && (isOwn || (highlights && highlights.length > 0)) && (
             <div className="mt-3 flex gap-4 overflow-x-auto pb-1" aria-label="Story highlights">
               {isOwn && (
                 <button type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
@@ -450,7 +496,7 @@ export default function ProfilePage() {
       {showReport && (
         <ReportDialog target={{ reportedUserId: profile.id }} label={`@${profile.username}`} onClose={() => setShowReport(false)} />
       )}
-      {listKind && !hideCounts && (
+      {listKind && !hideCounts && !contentLocked && (
         <FollowListModal profile={profile} kind={listKind} onClose={() => setListKind(null)} />
       )}
 
@@ -460,6 +506,7 @@ export default function ProfilePage() {
           { key: 'posts', label: 'Posts', icon: Newspaper },
           { key: 'photos', label: 'Photos', icon: Images },
           { key: 'videos', label: 'Videos', icon: Clapperboard },
+          { key: 'reposts', label: 'Reposts', icon: Repeat2 },
         ] as const).map(({ key, label, icon: Icon }) => (
           <button
             key={key}
@@ -467,7 +514,7 @@ export default function ProfilePage() {
             role="tab"
             aria-selected={tab === key}
             onClick={() => setTab(key)}
-            className={`-mb-px flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm transition ${
+            className={`-mb-px flex flex-1 items-center justify-center gap-1.5 border-b-2 px-2 py-2.5 text-sm transition ${
               tab === key
                 ? 'border-brand-pink font-semibold text-zinc-900 dark:text-white'
                 : 'border-transparent font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -481,17 +528,19 @@ export default function ProfilePage() {
       {tab === 'posts' && !isOwn && blockedIds.has(profile.id) ? (
         <EmptyState icon={Ban} title="You blocked this user" subtitle="Their posts are hidden. Unblock them above to see their posts again." />
       ) : tab === 'posts' && (
+        contentLocked ? (
+          <EmptyState
+            icon={Lock}
+            title="This profile is locked"
+            subtitle={`Only approved followers can see ${profile.display_name}'s posts, photos and videos. Send a follow request and they can approve you.`}
+          />
+        ) : relationPending || postsLoading ? (
+          <PostCardSkeleton />
+        ) : (
         <>
-          {postsLoading && <PostCardSkeleton />}
           {posts?.map((post) => <PostCard key={post.id} post={post} />)}
           {posts?.length === 0 && (
-            profile.is_private && !isOwn && !relation?.following ? (
-              <EmptyState
-                icon={Lock}
-                title="This account is private"
-                subtitle="Follow to see their posts."
-              />
-            ) : isOwn ? (
+            isOwn ? (
               <EmptyState
                 icon={Camera}
                 title="You haven't posted yet"
@@ -507,6 +556,7 @@ export default function ProfilePage() {
             )
           )}
         </>
+        )
       )}
 
       {tab === 'photos' && (
@@ -583,6 +633,28 @@ export default function ProfilePage() {
               ))}
             </div>
           </section>
+        )
+      )}
+
+      {tab === 'reposts' && (
+        contentLocked ? (
+          <EmptyState
+            icon={Lock}
+            title="This profile is locked"
+            subtitle="Only approved followers can see what they reposted. Send a follow request to ask."
+          />
+        ) : relationPending || repostsLoading ? (
+          <PostCardSkeleton />
+        ) : reposts?.length === 0 ? (
+          <EmptyState
+            icon={Repeat2}
+            title="No reposts yet"
+            subtitle={isOwn
+              ? 'Posts you repost will appear here — reposting adds your name to the original post instead of creating a separate post.'
+              : `${profile.display_name} hasn't reposted anything yet.`}
+          />
+        ) : (
+          <>{reposts?.map((post) => <PostCard key={post.id} post={post} />)}</>
         )
       )}
 
@@ -797,9 +869,15 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
             value={hobbies} onChange={(e) => setHobbies(e.target.value)} />
         </div>
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={isPrivate} onChange={(e) => setIsPrivate(e.target.checked)} className="h-4 w-4 accent-pink-500" />
-        Private account (only approved followers can see my posts)
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" checked={isPrivate} onChange={(e) => setIsPrivate(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-pink-500" />
+        <span>
+          <strong className="flex items-center gap-1.5"><Lock className="h-4 w-4" aria-hidden /> Lock profile</strong>
+          <span className="text-zinc-500">
+            Only approved followers can see my posts, photos, videos and follower lists. Everyone else sees
+            just my name, photo and bio, and new followers must request first.
+          </span>
+        </span>
       </label>
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       {notice && <p role="status" className="rounded-2xl bg-brand-gradient-soft px-3 py-2 text-sm">{notice}</p>}

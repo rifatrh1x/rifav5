@@ -23,6 +23,7 @@ export default function Discover() {
         .from('posts')
         .select(POST_SELECT)
         .eq('visibility', 'public')
+        .neq('kind', 'repost')
         .is('group_id', null)
         .order('published_at', { ascending: false })
         .range(pageParam * PAGE_SIZE, pageParam * PAGE_SIZE + PAGE_SIZE - 1)

@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Check, MessageCircle, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
-import { supabase } from '../lib/supabase'
+import { Ban, CalendarDays, Camera, Check, Globe, Info, Lock, MessageCircle, Pencil, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
+import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type Group, type GroupRole, type PostWithAuthor, type Profile } from '../types/database'
@@ -45,6 +45,21 @@ export default function Groups() {
   const [inviteQuery, setInviteQuery] = useState('')
   const [inviteFeedback, setInviteFeedback] = useState<string | null>(null)
   const [invitingId, setInvitingId] = useState<string | null>(null)
+  // Group cover photo (create form) + admin edit-group form.
+  const [coverFile, setCoverFile] = useState<File | null>(null)
+  const [coverPreview, setCoverPreview] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [editingGroup, setEditingGroup] = useState(false)
+  const [editName, setEditName] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [editRules, setEditRules] = useState('')
+  const [editPrivacy, setEditPrivacy] = useState<'public' | 'private'>('public')
+  const [editConfessions, setEditConfessions] = useState(false)
+  const [editCoverFile, setEditCoverFile] = useState<File | null>(null)
+  const [editCoverPreview, setEditCoverPreview] = useState<string | null>(null)
+  const [removeCover, setRemoveCover] = useState(false)
+  const [savingGroup, setSavingGroup] = useState(false)
+  const [showAllMembers, setShowAllMembers] = useState(false)
 
   const { data: groups, isLoading } = useQuery({
     queryKey: ['groups'],
@@ -55,6 +70,13 @@ export default function Groups() {
       return (data ?? []) as unknown as Group[]
     },
   })
+
+  useEffect(() => {
+    if (!selected || !groups) return
+    const fresh = groups.find((g) => g.id === selected.id)
+    if (fresh && fresh !== selected && !editingGroup) setSelected(fresh)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups])
 
   const { data: myMemberships } = useQuery({
     queryKey: ['my-groups', user?.id],
@@ -70,7 +92,8 @@ export default function Groups() {
     enabled: !!selected,
     queryFn: async () => {
       const { data, error: err } = await supabase.from('posts').select(POST_SELECT)
-        .eq('group_id', selected!.id).order('published_at', { ascending: false }).limit(30)
+        .eq('group_id', selected!.id).neq('kind', 'repost')
+        .order('published_at', { ascending: false }).limit(30)
       if (err) throw err
       return (data ?? []) as unknown as PostWithAuthor[]
     },
@@ -118,7 +141,10 @@ export default function Groups() {
   const myRole = selected ? myMemberships?.get(selected.id) : undefined
   const canPost = myRole?.status === 'member'
   const canModerate = canPost && ['owner', 'admin', 'moderator'].includes(myRole?.role ?? '')
-  const canAdmin = canPost && ['owner', 'admin'].includes(myRole?.role ?? '')
+  const isGroupOwner = !!user && !!selected && selected.owner_id === user.id
+  // Owner/admin may edit the group (name, about, cover, privacy). The
+  // groups_update RLS policy enforces the same rule server-side.
+  const canAdmin = (canPost && ['owner', 'admin'].includes(myRole?.role ?? '')) || isGroupOwner
 
   // Approval status of the posts currently shown, so the feed can hide
   // pending/rejected posts from regular members. Scoped to the loaded
@@ -238,31 +264,121 @@ export default function Groups() {
     return status === 'pending' && post.author_id === user?.id
   })
 
+  /** Upload a group cover to the public 'covers' bucket (same bucket as
+   *  profile covers; files live under the uploader's folder per storage
+   *  policy) and return its public URL. */
+  async function uploadGroupCover(file: File): Promise<string> {
+    if (!user) throw new Error('Log in first.')
+    const prepared = await compressImage(file, 1600, 0.85)
+    const { url } = await uploadToBucket('covers', user.id, prepared, 'jpg')
+    return url
+  }
+
+  function pickCover(file: File | undefined, setFile: (f: File | null) => void, setPreview: (u: string | null) => void) {
+    if (!file) return
+    if (!file.type.startsWith('image/')) { setError('Group cover must be an image.'); return }
+    setError(null)
+    setFile(file)
+    setPreview(URL.createObjectURL(file))
+  }
+
+  function openEditGroup() {
+    if (!selected) return
+    setEditName(selected.name)
+    setEditDescription(selected.description ?? '')
+    setEditRules(selected.rules ?? '')
+    setEditPrivacy(selected.privacy)
+    setEditConfessions(selected.allow_confessions)
+    setEditCoverFile(null)
+    setEditCoverPreview(null)
+    setRemoveCover(false)
+    setEditingGroup(true)
+  }
+
+  async function saveGroupEdits(e: FormEvent) {
+    e.preventDefault()
+    if (!selected || savingGroup) return
+    if (editName.trim().length < 2) { setError('Group name must be at least 2 characters.'); return }
+    setSavingGroup(true)
+    setError(null)
+    try {
+      let coverUrl: string | null | undefined
+      if (editCoverFile) coverUrl = await uploadGroupCover(editCoverFile)
+      else if (removeCover) coverUrl = null
+      const { data: updated, error: err } = await supabase.from('groups').update({
+        name: editName.trim(),
+        description: editDescription.trim(),
+        rules: editRules.trim(),
+        privacy: editPrivacy,
+        allow_confessions: editConfessions,
+        ...(coverUrl !== undefined ? { cover_url: coverUrl } : {}),
+      }).eq('id', selected.id).select('*').single()
+      if (err) { setError(`Could not save the group: ${err.message}`); return }
+      setSelected(updated as unknown as Group)
+      setEditingGroup(false)
+      void queryClient.invalidateQueries({ queryKey: ['groups'] })
+    } catch (err) {
+      setError(`Could not upload the cover photo: ${err instanceof Error ? err.message : 'please try again.'}`)
+    } finally {
+      setSavingGroup(false)
+    }
+  }
+
   async function createGroup(e: FormEvent) {
     e.preventDefault()
     if (!requireAuth()) return
-    if (!user) return
+    if (!user || creating) return
     setError(null)
-    const slug = `${slugify(name)}-${Math.random().toString(36).slice(2, 6)}`
-    const { data: group, error: err } = await supabase.from('groups').insert({
-      name: name.trim(), slug, description: description.trim(), rules: rules.trim(),
-      privacy, owner_id: user.id, allow_confessions: confessions,
-    }).select('*').single()
-    if (err) { setError(err.message); return }
-    const { error: memberErr } = await supabase.from('group_members').insert({ group_id: group.id, user_id: user.id, role: 'owner', status: 'member' })
-    if (memberErr) { setError(`The group was created, but adding you as its owner failed: ${memberErr.message}`); return }
-    setShowCreate(false)
-    setName(''); setDescription(''); setRules('')
-    void queryClient.invalidateQueries({ queryKey: ['groups'] })
-    void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
-    setSelected(group as unknown as Group)
+    setCreating(true)
+    try {
+      const slug = `${slugify(name)}-${Math.random().toString(36).slice(2, 6)}`
+      const { data: group, error: err } = await supabase.from('groups').insert({
+        name: name.trim(), slug, description: description.trim(), rules: rules.trim(),
+        privacy, owner_id: user.id, allow_confessions: confessions,
+      }).select('*').single()
+      if (err) { setError(err.message); return }
+      const { error: memberErr } = await supabase.from('group_members').insert({ group_id: group.id, user_id: user.id, role: 'owner', status: 'member' })
+      if (memberErr) { setError(`The group was created, but adding you as its owner failed: ${memberErr.message}`); return }
+      let created = group as unknown as Group
+      if (coverFile) {
+        try {
+          const coverUrl = await uploadGroupCover(coverFile)
+          const { data: withCover, error: coverErr } = await supabase.from('groups')
+            .update({ cover_url: coverUrl }).eq('id', group.id).select('*').single()
+          if (coverErr) throw coverErr
+          created = withCover as unknown as Group
+        } catch (coverErr) {
+          // The group exists and works — only the cover failed. Say so
+          // plainly instead of pretending the whole create failed.
+          setError(`Group created, but the cover photo could not be saved (${coverErr instanceof Error ? coverErr.message : 'upload failed'}). You can add it later with Edit group.`)
+        }
+      }
+      setShowCreate(false)
+      setName(''); setDescription(''); setRules('')
+      setCoverFile(null); setCoverPreview(null)
+      void queryClient.invalidateQueries({ queryKey: ['groups'] })
+      void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
+      setSelected(created)
+    } finally {
+      setCreating(false)
+    }
   }
 
   async function joinLeave(group: Group) {
     if (!requireAuth()) return
     if (!user) return
+    if (group.owner_id === user.id) {
+      setError('You own this group, so you cannot leave it. You can edit it or hand it over by making another member an admin.')
+      return
+    }
     const membership = myMemberships?.get(group.id)
-    const { error: err } = membership?.status === 'member'
+    if (membership?.status === 'banned') {
+      setError('You were removed from this group by its admins.')
+      return
+    }
+    // Member -> leave. Pending request -> cancel it. Otherwise join
+    // (instantly for public groups, by approval for private ones).
+    const { error: err } = membership
       ? await supabase.from('group_members').delete().eq('group_id', group.id).eq('user_id', user.id)
       : await supabase.from('group_members').insert({
           group_id: group.id, user_id: user.id, role: 'member',
@@ -273,6 +389,7 @@ export default function Groups() {
     if (membership?.status === 'member' && selected?.id === group.id) setSelected(null)
     void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
     void queryClient.invalidateQueries({ queryKey: ['groups'] })
+    void queryClient.invalidateQueries({ queryKey: ['group-members', group.id] })
   }
 
   async function openGroupChat(group: Group) {
@@ -339,8 +456,19 @@ export default function Groups() {
               Allow anonymous confessions
             </label>
           </div>
+          <div>
+            <span className="mb-1 block text-sm font-medium">Cover photo <span className="font-normal text-zinc-500">(optional)</span></span>
+            <div className="relative h-28 w-full overflow-hidden rounded-2xl bg-brand-gradient">
+              {coverPreview && <img src={coverPreview} alt="" className="h-full w-full object-cover" />}
+              <label className="absolute bottom-2 right-2 flex cursor-pointer items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70">
+                <Camera className="h-3.5 w-3.5" /> {coverPreview ? 'Change cover' : 'Add cover photo'}
+                <input type="file" accept="image/*" hidden aria-label="Group cover photo"
+                  onChange={(e) => pickCover(e.target.files?.[0], setCoverFile, setCoverPreview)} />
+              </label>
+            </div>
+          </div>
           {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
-          <button type="submit" className="btn-brand">Create group</button>
+          <button type="submit" className="btn-brand" disabled={creating}>{creating ? 'Creating…' : 'Create group'}</button>
         </form>
       )}
 
@@ -367,20 +495,33 @@ export default function Groups() {
           {groups?.map((group) => {
             const membership = myMemberships?.get(group.id)
             return (
-              <li key={group.id} className="card flex items-center gap-3 p-4">
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand-gradient text-lg font-bold text-white">
-                  {group.name.slice(0, 1).toUpperCase()}
-                </span>
-                <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setSelected(group)}>
-                  <span className="block truncate font-semibold">{group.name}</span>
-                  <span className="block truncate text-sm text-zinc-500">
-                    {group.privacy === 'private' ? '🔒 Private' : '🌍 Public'} · {group.member_count} members
+              <li key={group.id} className="card overflow-hidden">
+                <button type="button" className="relative block h-24 w-full bg-brand-gradient text-left" onClick={() => setSelected(group)} aria-label={`Open ${group.name}`}>
+                  {group.cover_url && <img src={group.cover_url} alt="" loading="lazy" decoding="async" className="img-fade h-full w-full object-cover" />}
+                </button>
+                <div className="flex items-center gap-3 p-4">
+                  <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand-gradient text-lg font-bold text-white">
+                    {group.name.slice(0, 1).toUpperCase()}
                   </span>
-                  {group.description && <span className="block truncate text-sm text-zinc-500">{group.description}</span>}
-                </button>
-                <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => void joinLeave(group)}>
-                  {membership?.status === 'member' ? 'Leave' : membership?.status === 'pending' ? 'Requested' : 'Join'}
-                </button>
+                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setSelected(group)}>
+                    <span className="block truncate font-semibold">{group.name}</span>
+                    <span className="flex items-center gap-1 truncate text-sm text-zinc-500">
+                      {group.privacy === 'private'
+                        ? <><Lock className="h-3.5 w-3.5 shrink-0" aria-hidden /> Private group</>
+                        : <><Globe className="h-3.5 w-3.5 shrink-0" aria-hidden /> Public group</>}
+                      {' · '}{group.member_count} {group.member_count === 1 ? 'member' : 'members'}
+                    </span>
+                    {group.description && <span className="block truncate text-sm text-zinc-500">{group.description}</span>}
+                  </button>
+                  {user?.id === group.owner_id ? (
+                    <span className="shrink-0 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-500 dark:bg-zinc-800">Owner</span>
+                  ) : (
+                    <button type="button" className="btn-brand shrink-0 !px-4 !py-2 text-sm" onClick={() => void joinLeave(group)}
+                      title={membership?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
+                      {membership?.status === 'member' ? 'Leave' : membership?.status === 'pending' ? 'Requested' : 'Join'}
+                    </button>
+                  )}
+                </div>
               </li>
             )
           })}
@@ -390,45 +531,165 @@ export default function Groups() {
       {selected && (
         <div className="space-y-4">
           <section className="card overflow-hidden" aria-label="Group details">
-            <div className="h-28 w-full bg-brand-gradient">
+            <div className="relative h-36 w-full bg-brand-gradient sm:h-48">
               {selected.cover_url && <img src={selected.cover_url} alt="" decoding="async" className="img-fade h-full w-full object-cover" />}
+              {canAdmin && (
+                <button
+                  type="button"
+                  className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70"
+                  onClick={openEditGroup}
+                >
+                  <Camera className="h-3.5 w-3.5" /> {selected.cover_url ? 'Edit cover' : 'Add cover photo'}
+                </button>
+              )}
             </div>
             <div className="p-4">
               <button type="button" className="mb-2 text-sm font-medium text-brand-violet hover:underline" onClick={() => setSelected(null)}>
                 ← All groups
               </button>
               <h2 className="text-xl font-bold">{selected.name}</h2>
-              <p className="text-sm text-zinc-500">
-                {selected.privacy === 'private' ? '🔒 Private' : '🌍 Public'} · {selected.member_count} members
-                {myRole && <> · You're a {myRole.role}</>}
+              <p className="flex flex-wrap items-center gap-1 text-sm text-zinc-500">
+                {selected.privacy === 'private'
+                  ? <><Lock className="h-3.5 w-3.5" aria-hidden /> Private group</>
+                  : <><Globe className="h-3.5 w-3.5" aria-hidden /> Public group</>}
+                {' · '}{selected.member_count} {selected.member_count === 1 ? 'member' : 'members'}
+                {myRole?.status === 'member' && <> · You're a {myRole.role}</>}
+                {myRole?.status === 'pending' && <> · Join requested</>}
               </p>
-              {selected.description && <p className="mt-2">{selected.description}</p>}
-              {selected.rules && (
-                <p className="mt-2 flex gap-2 rounded-2xl bg-zinc-100 p-3 text-sm dark:bg-zinc-800">
-                  <Shield className="h-4 w-4 shrink-0" /> {selected.rules}
-                </p>
-              )}
               <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => void joinLeave(selected)}>
-                  {myRole?.status === 'member' ? 'Leave group' : 'Join group'}
-                </button>
+                {isGroupOwner ? (
+                  <span className="flex items-center rounded-full bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-500 dark:bg-zinc-800">You own this group</span>
+                ) : (
+                  <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => void joinLeave(selected)}
+                    title={myRole?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
+                    {myRole?.status === 'member' ? 'Leave group' : myRole?.status === 'pending' ? 'Requested — tap to cancel' : 'Join group'}
+                  </button>
+                )}
+                {canAdmin && (
+                  <button type="button" className="btn-ghost border border-zinc-300 !px-4 dark:border-zinc-700" onClick={openEditGroup} aria-expanded={editingGroup}>
+                    <Pencil className="h-4 w-4" /> Edit group
+                  </button>
+                )}
                 {canPost && (
                   <button type="button" className="btn-ghost border border-zinc-300 !px-4 dark:border-zinc-700" onClick={() => void openGroupChat(selected)}>
                     <MessageCircle className="h-4 w-4" /> Group chat
                   </button>
                 )}
               </div>
-              {members && members.length > 0 && (
-                <div className="mt-4">
-                  <h3 className="mb-2 text-sm font-semibold text-zinc-500">Members</h3>
-                  <div className="flex flex-wrap gap-2">
-                    {members.map((m) => (
-                      <span key={m.profile.id} className="flex items-center gap-1.5 rounded-full bg-zinc-100 py-1 pl-1 pr-3 text-xs dark:bg-zinc-800">
-                        <Avatar profile={m.profile} size="xs" /> {m.profile.display_name}
-                        {m.role !== 'member' && <em className="text-brand-pink">· {m.role}</em>}
-                      </span>
-                    ))}
+
+              {editingGroup && canAdmin && (
+                <form onSubmit={saveGroupEdits} className="mt-4 space-y-3 rounded-2xl border border-zinc-200 p-4 dark:border-zinc-800" aria-label="Edit group">
+                  <h3 className="flex items-center gap-2 font-semibold"><Pencil className="h-4 w-4 text-brand-violet" /> Edit group</h3>
+                  <div>
+                    <span className="mb-1 block text-sm font-medium">Cover photo</span>
+                    <div className="relative h-28 w-full overflow-hidden rounded-2xl bg-brand-gradient">
+                      {(editCoverPreview || (!removeCover && selected.cover_url)) && (
+                        <img src={editCoverPreview ?? selected.cover_url ?? ''} alt="" className="h-full w-full object-cover" />
+                      )}
+                      <label className="absolute bottom-2 right-2 flex cursor-pointer items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70">
+                        <Camera className="h-3.5 w-3.5" /> Change cover
+                        <input type="file" accept="image/*" hidden aria-label="New group cover photo"
+                          onChange={(e) => { setRemoveCover(false); pickCover(e.target.files?.[0], setEditCoverFile, setEditCoverPreview) }} />
+                      </label>
+                    </div>
+                    {selected.cover_url && !editCoverFile && !removeCover && (
+                      <button type="button" className="mt-1.5 text-xs font-medium text-red-500 hover:underline" onClick={() => setRemoveCover(true)}>
+                        Remove cover photo
+                      </button>
+                    )}
+                    {removeCover && <p className="mt-1.5 text-xs text-zinc-500">Cover will be removed when you save.</p>}
                   </div>
+                  <div>
+                    <label className="mb-1 block text-sm font-medium" htmlFor="eg-name">Group name</label>
+                    <input id="eg-name" className="input" required value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={80} />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-sm font-medium" htmlFor="eg-desc">About this group</label>
+                    <textarea id="eg-desc" className="input" rows={3} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} maxLength={500} />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-sm font-medium" htmlFor="eg-rules">Rules</label>
+                    <textarea id="eg-rules" className="input" rows={2} value={editRules} onChange={(e) => setEditRules(e.target.value)} placeholder="Be kind, no spam…" />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-sm">
+                    <label className="flex items-center gap-2">
+                      Privacy
+                      <select className="rounded-full bg-zinc-100 px-3 py-1.5 dark:bg-zinc-800" value={editPrivacy}
+                        onChange={(e) => setEditPrivacy(e.target.value as 'public' | 'private')} aria-label="Group privacy">
+                        <option value="public">Public — anyone can join and see posts</option>
+                        <option value="private">Private — admins approve members</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={editConfessions} onChange={(e) => setEditConfessions(e.target.checked)} className="h-4 w-4 accent-pink-500" />
+                      Allow anonymous confessions
+                    </label>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="submit" className="btn-brand !px-4 !py-2 text-sm" disabled={savingGroup}>
+                      {savingGroup ? 'Saving…' : 'Save changes'}
+                    </button>
+                    <button type="button" className="btn-ghost !px-4 text-sm" onClick={() => setEditingGroup(false)}>Cancel</button>
+                  </div>
+                </form>
+              )}
+
+              <div className="mt-5">
+                <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-zinc-500">
+                  <Info className="h-4 w-4" aria-hidden /> About
+                </h3>
+                {selected.description
+                  ? <p className="whitespace-pre-wrap text-sm">{selected.description}</p>
+                  : <p className="text-sm text-zinc-500">No description yet{canAdmin ? ' — add one with Edit group.' : '.'}</p>}
+                <ul className="mt-3 space-y-2 text-sm text-zinc-600 dark:text-zinc-300">
+                  <li className="flex gap-2">
+                    {selected.privacy === 'private'
+                      ? <><Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /><span><strong>Private.</strong> Only members can see who's in the group and what they post. Admins approve new members.</span></>
+                      : <><Globe className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /><span><strong>Public.</strong> Anyone can see who's in the group and what they post, and join instantly.</span></>}
+                  </li>
+                  <li className="flex gap-2">
+                    <Users className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                    <span>{selected.member_count} {selected.member_count === 1 ? 'member' : 'members'}</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <CalendarDays className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                    <span>Created {new Date(selected.created_at).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })}</span>
+                  </li>
+                </ul>
+                {selected.rules && (
+                  <p className="mt-3 flex gap-2 whitespace-pre-wrap rounded-2xl bg-zinc-100 p-3 text-sm dark:bg-zinc-800">
+                    <Shield className="h-4 w-4 shrink-0" aria-hidden /> <span><strong>Group rules.</strong> {selected.rules}</span>
+                  </p>
+                )}
+              </div>
+
+              {members && members.length > 0 && (
+                <div className="mt-5">
+                  <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-zinc-500">
+                    <Users className="h-4 w-4" aria-hidden /> Members · {selected.member_count}
+                  </h3>
+                  <ul className="space-y-2">
+                    {(showAllMembers ? members : members.slice(0, 8)).map((m) => (
+                      <li key={m.user_id}>
+                        <Link to={`/profile/${m.profile.username}`} className="flex items-center gap-3 rounded-2xl px-2 py-1.5 transition hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                          <Avatar profile={m.profile} size="sm" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium">{m.profile.display_name}</span>
+                            <span className="block truncate text-xs text-zinc-500">@{m.profile.username}</span>
+                          </span>
+                          {m.role !== 'member' && (
+                            <span className="shrink-0 rounded-full bg-brand-gradient-soft px-2.5 py-1 text-xs font-semibold capitalize text-brand-pink">{m.role}</span>
+                          )}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                  {members.length > 8 && (
+                    <button type="button" className="mt-2 text-sm font-medium text-brand-violet hover:underline"
+                      onClick={() => setShowAllMembers(!showAllMembers)} aria-expanded={showAllMembers}>
+                      {showAllMembers ? 'Show fewer members' : `See all ${members.length} members`}
+                    </button>
+                  )}
                 </div>
               )}
             </div>

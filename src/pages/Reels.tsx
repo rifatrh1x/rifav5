@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clapperboard, Eye, Heart, MessageCircle, Send, Volume2, VolumeX, X } from 'lucide-react'
+import { Clapperboard, Eye, Heart, MessageCircle, Pause, Play, Send, Share2, Volume2, VolumeX, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
@@ -55,17 +55,17 @@ export default function Reels() {
   })
 
   return (
-    <div className="mx-auto w-full max-w-md">
+    <div className="-mx-2.5 -mt-3 w-auto sm:-mx-5 md:mx-auto md:mt-0 md:w-full md:max-w-md">
       <h1 className="sr-only">Reels</h1>
-      {isLoading && <div className="skeleton h-[70vh] w-full rounded-4xl" aria-label="Loading reels" />}
+      {isLoading && <div className="skeleton mx-2.5 mt-3 h-[70dvh] md:mx-0 md:mt-0" aria-label="Loading reels" />}
       {isError && (
-        <div className="card p-6 text-center">
+        <div className="card mx-2.5 mt-3 p-6 text-center md:mx-0 md:mt-0">
           <p className="font-medium">Reels couldn't load.</p>
           <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
         </div>
       )}
       {posts?.length === 0 && (
-        <div className="card p-8 text-center">
+        <div className="card mx-2.5 mt-3 p-8 text-center md:mx-0 md:mt-0">
           <Clapperboard className="mx-auto h-10 w-10 text-brand-pink" />
           <p className="mt-2 font-semibold">No video posts yet 🎬</p>
           <p className="mt-1 text-sm text-zinc-500">When someone posts a video, it will play here as a Reel.</p>
@@ -74,7 +74,7 @@ export default function Reels() {
       )}
       {posts && posts.length > 0 && (
         <div
-          className="h-[calc(100dvh-9.5rem)] snap-y snap-mandatory overflow-y-auto rounded-4xl bg-black shadow-soft lg:h-[calc(100dvh-4rem)]"
+          className="no-scrollbar relative h-[calc(100dvh-7.75rem)] snap-y snap-mandatory overflow-y-auto bg-black md:h-[calc(100dvh-5rem)] md:rounded-4xl md:shadow-soft"
           aria-label="Video reels"
         >
           {posts.map((post) => (
@@ -113,6 +113,13 @@ function ReelItem({
   const [actionError, setActionError] = useState<string | null>(null)
   const [followState, setFollowState] = useState<'none' | 'following' | 'requested'>('none')
   const [viewCount, setViewCount] = useState(post.view_count)
+  const [playing, setPlaying] = useState(false)
+  const [flash, setFlash] = useState<'play' | 'pause' | 'heart' | null>(null)
+  const [progress, setProgress] = useState(0)
+  const [likeDelta, setLikeDelta] = useState(0)
+  const [captionOpen, setCaptionOpen] = useState(false)
+  const [shareNote, setShareNote] = useState<string | null>(null)
+  const tapTimer = useRef<number | null>(null)
 
   const video = (post.media ?? []).filter((m) => m.media_type === 'video')
     .sort((a, b) => a.position - b.position)[0]
@@ -179,6 +186,7 @@ function ReelItem({
       : await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
     if (error) { setActionError(error.message); return }
     setActionError(null)
+    setLikeDelta((d) => d + (myLike ? -1 : 1))
     void queryClient.invalidateQueries({ queryKey: ['post-like', post.id] })
     void queryClient.invalidateQueries({ queryKey: ['reels'] })
   }
@@ -207,6 +215,49 @@ function ReelItem({
     void queryClient.invalidateQueries({ queryKey: ['reels'] })
   }
 
+  function showFlash(kind: 'play' | 'pause' | 'heart') {
+    setFlash(kind)
+    window.setTimeout(() => setFlash((f) => (f === kind ? null : f)), 700)
+  }
+
+  // Single tap = play/pause, double tap = like (Instagram behaviour).
+  function handleVideoTap() {
+    const vid = videoRef.current
+    if (!vid) return
+    if (tapTimer.current) {
+      window.clearTimeout(tapTimer.current)
+      tapTimer.current = null
+      if (!myLike) void toggleLike()
+      showFlash('heart')
+      return
+    }
+    tapTimer.current = window.setTimeout(() => {
+      tapTimer.current = null
+      if (vid.paused) { void vid.play().catch(() => undefined); showFlash('play') }
+      else { vid.pause(); showFlash('pause') }
+    }, 260)
+  }
+
+  async function shareReel() {
+    const url = `${window.location.origin}/profile/${post.author?.username ?? ''}`
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Rifav Reel', text: post.content ?? undefined, url })
+        return
+      }
+      throw new Error('no native share')
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return
+      try {
+        await navigator.clipboard.writeText(url)
+        setShareNote('Link copied')
+      } catch {
+        setShareNote(url)
+      }
+      window.setTimeout(() => setShareNote(null), 2500)
+    }
+  }
+
   if (!video || !post.author) return null
 
   return (
@@ -219,12 +270,38 @@ function ReelItem({
         muted={muted}
         playsInline
         preload="metadata"
-        onClick={(e) => {
+        onClick={handleVideoTap}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onTimeUpdate={(e) => {
           const v = e.currentTarget
-          if (v.paused) void v.play().catch(() => undefined)
-          else v.pause()
+          if (v.duration > 0) setProgress(v.currentTime / v.duration)
         }}
       />
+
+      {/* Instagram-style top label */}
+      <span className="pointer-events-none absolute left-4 top-3 font-display text-lg font-bold text-white [text-shadow:0_1px_6px_rgba(0,0,0,.7)]">
+        Reels
+      </span>
+
+      {flash && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden>
+          {flash === 'heart' ? (
+            <Heart className="heart-burst h-24 w-24 fill-white text-white drop-shadow-[0_4px_16px_rgba(0,0,0,.5)]" />
+          ) : (
+            <span className="tap-flash rounded-full bg-black/50 p-5 text-white">
+              {flash === 'play' ? <Play className="h-10 w-10 fill-white" /> : <Pause className="h-10 w-10 fill-white" />}
+            </span>
+          )}
+        </div>
+      )}
+      {!playing && !flash && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden>
+          <span className="rounded-full bg-black/40 p-5 text-white">
+            <Play className="h-10 w-10 fill-white" />
+          </span>
+        </div>
+      )}
 
       <button
         type="button"
@@ -241,7 +318,7 @@ function ReelItem({
           <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
             <Heart className={`h-6 w-6 ${myLike ? 'fill-brand-pink text-brand-pink' : ''}`} />
           </span>
-          <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(post.like_count)}</span>
+          <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(Math.max(post.like_count + likeDelta, 0))}</span>
         </button>
         <button type="button" className="flex flex-col items-center gap-1" onClick={() => setShowComments(true)} aria-label="View comments">
           <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
@@ -255,7 +332,18 @@ function ReelItem({
           </span>
           <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(viewCount)}</span>
         </span>
+        <button type="button" className="flex flex-col items-center gap-1 transition active:scale-90" onClick={() => void shareReel()} aria-label="Share this reel">
+          <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
+            <Share2 className="h-6 w-6" />
+          </span>
+          <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">Share</span>
+        </button>
       </div>
+      {shareNote && (
+        <p className="absolute bottom-24 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-4 py-2 text-xs font-medium text-white" role="status">
+          {shareNote}
+        </p>
+      )}
 
       {/* Author + caption */}
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-4 pb-5 pr-20 text-white">
@@ -280,11 +368,27 @@ function ReelItem({
           )}
         </div>
         {post.content && (
-          <div className="mt-2 line-clamp-3 text-white [&_p]:text-white">
-            <RichText text={post.content} />
-          </div>
+          <button
+            type="button"
+            className="mt-2 block w-full text-left"
+            onClick={() => setCaptionOpen((o) => !o)}
+            aria-expanded={captionOpen}
+            aria-label={captionOpen ? 'Show less caption' : 'Show full caption'}
+          >
+            <div className={`${captionOpen ? 'max-h-40 overflow-y-auto' : 'line-clamp-2'} text-white [&_p]:text-white`}>
+              <RichText text={post.content} />
+            </div>
+          </button>
         )}
         {actionError && <p role="alert" className="mt-2 text-xs font-medium text-red-300">{actionError}</p>}
+      </div>
+
+      {/* Playback progress */}
+      <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/20" aria-hidden>
+        <div
+          className="h-full bg-gradient-to-r from-[#ff6402] to-[#f43f5e] transition-[width] duration-150 ease-linear"
+          style={{ width: `${Math.min(progress * 100, 100)}%` }}
+        />
       </div>
 
       {/* Comments sheet */}

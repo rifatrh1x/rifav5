@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, BellRing, Download, Eye, EyeOff, FileText, KeyRound, LogOut, Moon, Settings as SettingsIcon, Trash2, UserPlus, VolumeX } from 'lucide-react'
+import { Ban, BellRing, Download, Eye, EyeOff, FileText, KeyRound, Lock, LogOut, Moon, Settings as SettingsIcon, Trash2, UserPlus, VolumeX } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { disablePush, enablePush, pushPermission, pushSupport } from '../lib/push'
 import { playPopSound, setSoundEnabled, soundEnabled } from '../lib/sound'
@@ -155,9 +155,22 @@ export default function Settings() {
       <section className="card space-y-4 p-5" aria-label="Privacy and wellbeing">
         <h2 className="flex items-center gap-2 font-semibold"><Eye className="h-5 w-5" /> Privacy &amp; wellbeing</h2>
         <label className="flex items-center justify-between gap-3 text-sm">
-          <span><strong>Private account</strong><br /><span className="text-zinc-500">Only approved followers can see your posts.</span></span>
-          <input type="checkbox" className="h-5 w-5 accent-pink-500" checked={profile.is_private}
-            onChange={(e) => void patchProfile({ is_private: e.target.checked }, 'Privacy updated.')} />
+          <span>
+            <strong className="flex items-center gap-1.5"><Lock className="h-4 w-4" /> Lock profile</strong>
+            <span className="text-zinc-500">
+              When your profile is locked, only followers you approve can see your posts, photos, videos and
+              follower lists. People who don't follow you only see your name, profile photo and bio, and new
+              followers must send a request that you accept first. People who already follow you keep their access.
+            </span>
+          </span>
+          <input type="checkbox" className="h-5 w-5 shrink-0 accent-pink-500" checked={profile.is_private}
+            aria-label="Lock profile"
+            onChange={(e) => void patchProfile(
+              { is_private: e.target.checked },
+              e.target.checked
+                ? 'Profile locked 🔒 Only approved followers can see your posts, photos and videos now.'
+                : 'Profile unlocked. Anyone can see your public posts again.',
+            )} />
         </label>
         <label className="flex items-center justify-between gap-3 text-sm">
           <span><strong>Hide follower counts (Only me)</strong><br /><span className="text-zinc-500">Only you can see how many followers you have and how many people you follow. Other people visiting your profile won't see these counts.</span></span>

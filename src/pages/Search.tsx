@@ -57,6 +57,7 @@ export default function Search() {
     enabled,
     queryFn: async () => {
       const { data } = await supabase.from('posts').select(POST_SELECT)
+        .neq('kind', 'repost')
         .ilike('content', `%${q}%`).order('published_at', { ascending: false }).limit(20)
       return (data ?? []) as unknown as PostWithAuthor[]
     },

@@ -23,6 +23,7 @@ export function TrendingPage() {
       const { data, error } = await supabase.from('posts')
         .select('content, published_at')
         .eq('visibility', 'public')
+        .neq('kind', 'repost')
         .is('group_id', null)
         .order('published_at', { ascending: false })
         .limit(300)
@@ -99,6 +100,7 @@ export function TagPage() {
       // Broad server-side pre-filter, then an exact client-side match so
       // #rifav never pulls in posts that only use #rifavapp.
       const { data, error } = await supabase.from('posts').select(POST_SELECT)
+        .neq('kind', 'repost')
         .is('group_id', null)
         .ilike('content', `%#${tag}%`)
         .order('published_at', { ascending: false })
