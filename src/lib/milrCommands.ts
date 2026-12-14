@@ -13,6 +13,9 @@ export type MilrCommand =
   | { kind: 'messageDraft'; who: string; text: string }
   | { kind: 'blocked' }
   | { kind: 'askPage' }
+  | { kind: 'autoScrollStart' }
+  | { kind: 'autoScrollStop' }
+  | { kind: 'autoScrollSpeed'; direction: 'slower' | 'faster' }
   | { kind: 'help' }
 
 export function commandLang(text: string): 'bn' | 'en' {
@@ -110,6 +113,33 @@ export function parseMilrCommand(raw: string, recentTexts: RecentMessage[] = [])
     return { kind: 'messageDraft', who: msgMatch[1].trim(), text: msgMatch[2].trim() }
   }
 
+  // --- Auto-scroll the Home feed (2026-12-14): "ফিড স্ক্রল করো",
+  // "আস্তে আস্তে স্ক্রল করো", "নিচে চলতে থাকো", "scroll the feed",
+  // "auto scroll", "feed scroll koro". Checked before navigation so
+  // "feed" here starts scrolling instead of just opening Home.
+  if (!isQuestion && (
+    /(স্ক্রল|scroll)/i.test(text) ||
+    /নিচে\s*(চলতে থাকো|চলতে থাকুক|নামতে থাকো)/.test(text) ||
+    /আস্তে\s*আস্তে\s*(চলো|চলতে থাকো|নামো)/.test(text) ||
+    /(পোস্ট|ফিড).{0,24}চলতে থাক/.test(text) ||
+    /\bkeep scrolling\b/i.test(text) ||
+    /\b(aste aste|niche)\s+(cholo|cholte thako|scroll)\b/i.test(text)
+  ) && !/(বন্ধ|থাম|stop|bondho|thamo)/i.test(text)) {
+    return { kind: 'autoScrollStart' }
+  }
+  // Stop scrolling: short exact phrases only, so normal chat ("stop
+  // worrying…") is not hijacked.
+  if (/^(থামো|থাম|বন্ধ করো|বন্ধ|স্ক্রল বন্ধ( করো)?|stop( scrolling| scroll)?|thamo|bondho koro|scroll bondho( koro)?)[.!]?$/i.test(text)) {
+    return { kind: 'autoScrollStop' }
+  }
+  // Speed: "আরো আস্তে/ধীরে" slower, "একটু দ্রুত/faster" faster.
+  if (/^(আরো\s*(আস্তে|ধীরে)|ধীরে\s*করো|আস্তে\s*করো|slower|slow down|aro\s*(aste|dhire)|dhire koro)[.!]?$/i.test(text)) {
+    return { kind: 'autoScrollSpeed', direction: 'slower' }
+  }
+  if (/^(একটু\s*দ্রুত|আরো\s*দ্রুত|দ্রুত\s*করো|faster|speed up|ektu druto|aro druto|druto koro)[.!]?$/i.test(text)) {
+    return { kind: 'autoScrollSpeed', direction: 'faster' }
+  }
+
   // --- Own profile
   if (/(my profile|আমার প্রোফাইল|amar profile|profile-e jaw|প্রোফাইলে যাও)/i.test(text) &&
       !/how|কীভাবে|কিভাবে|lock|লক/i.test(text)) {
@@ -189,4 +219,7 @@ export const COMMAND_EXAMPLES = [
   'Message @rifathosen: Hello!',
   'গ্রুপ খোলো',
   'Open notifications',
+  'ফিড স্ক্রল করো',
+  'Scroll the feed',
+  'থামো',
 ]
