@@ -50,6 +50,7 @@ export default function Milr() {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [waitNote, setWaitNote] = useState('')
+  const [streamText, setStreamText] = useState('')
   const [copied, setCopied] = useState(-1)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -61,7 +62,7 @@ export default function Milr() {
   useEffect(() => {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [messages, sending, waitNote])
+  }, [messages, sending, waitNote, streamText])
 
   async function send(text: string) {
     const trimmed = text.trim()
@@ -74,15 +75,23 @@ export default function Milr() {
       return
     }
     setSending(true)
+    setStreamText('')
     setWaitNote('Milr is thinking…')
     try {
-      const reply = await askMilr(next, (secondsLeft, busy) => {
-        setWaitNote(
-          busy
-            ? `Many people are chatting with Milr right now 😅 Waiting ${secondsLeft}s, then I will answer…`
-            : `Milr is thinking… free brain needs a short pause (${secondsLeft}s)`,
-        )
-      })
+      const reply = await askMilr(
+        next,
+        (secondsLeft, busy) => {
+          setWaitNote(
+            busy
+              ? `Many people are chatting with Milr right now 😅 Waiting ${secondsLeft}s, then I will answer…`
+              : `Milr is thinking… free brain needs a short pause (${secondsLeft}s)`,
+          )
+        },
+        (_delta, full) => {
+          setWaitNote('')
+          setStreamText(full)
+        },
+      )
       setMessages([...next, { role: 'model', text: reply }])
     } catch {
       setMessages([
@@ -96,6 +105,7 @@ export default function Milr() {
       ])
     } finally {
       setSending(false)
+      setStreamText('')
       setWaitNote('')
       inputRef.current?.focus()
     }
@@ -175,7 +185,15 @@ export default function Milr() {
               </div>
             ),
           )}
-          {sending && (
+          {sending && streamText && (
+            <div className="flex items-end gap-2">
+              <MilrAvatar size="sm" />
+              <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[18px] rounded-bl-md bg-zinc-100 px-3.5 py-2.5 text-[15px] leading-relaxed dark:bg-zinc-800">
+                {streamText}
+              </div>
+            </div>
+          )}
+          {sending && !streamText && (
             <div className="flex items-end gap-2">
               <MilrAvatar size="sm" />
               <div className="flex items-center gap-2.5 rounded-[18px] rounded-bl-md bg-zinc-100 px-3.5 py-3 dark:bg-zinc-800">
