@@ -56,7 +56,12 @@ function formatTime(sec: number): string {
  * Voice-note player: play/pause button, a real waveform decoded from the audio
  * file, click-to-seek and a progress fill in the brand pink.
  */
-export default function VoicePlayer({ src, durationHint }: { src: string; durationHint?: number | null }) {
+export default function VoicePlayer({ src, durationHint, variant = 'default' }: {
+  src: string
+  durationHint?: number | null
+  /** 'own'/'other' = inside a chat bubble (transparent, bubble-coloured bars). */
+  variant?: 'default' | 'own' | 'other'
+}) {
   const audioRef = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
   const [current, setCurrent] = useState(0)
@@ -90,7 +95,9 @@ export default function VoicePlayer({ src, durationHint }: { src: string; durati
   }
 
   return (
-    <div className="mt-3 flex items-center gap-3 rounded-2xl bg-zinc-100 px-3 py-2.5 dark:bg-zinc-800" aria-label="Voice post player">
+    <div className={variant === 'default'
+        ? 'mt-3 flex items-center gap-3 rounded-2xl bg-zinc-100 px-3 py-2.5 dark:bg-zinc-800'
+        : 'flex min-w-52 items-center gap-2.5 py-0.5'} aria-label="Voice message player">
       <audio
         ref={audioRef}
         src={src}
@@ -104,8 +111,8 @@ export default function VoicePlayer({ src, durationHint }: { src: string; durati
       <button
         type="button"
         onClick={toggle}
-        aria-label={playing ? 'Pause voice post' : 'Play voice post'}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white shadow-soft transition active:scale-95"
+        aria-label={playing ? 'Pause voice message' : 'Play voice message'}
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-soft transition active:scale-95 ${variant === 'own' ? 'bg-white/25 text-white' : 'bg-brand-gradient text-white'}`}
       >
         {playing ? <Pause className="h-5 w-5 fill-white" /> : <Play className="ml-0.5 h-5 w-5 fill-white" />}
       </button>
@@ -123,13 +130,15 @@ export default function VoicePlayer({ src, durationHint }: { src: string; durati
           return (
             <span
               key={i}
-              className={`w-full min-w-[2px] rounded-full transition-colors ${played ? 'bg-brand-pink' : 'bg-zinc-300 dark:bg-zinc-600'}`}
+              className={`w-full min-w-[2px] rounded-full transition-colors ${variant === 'own'
+                  ? (played ? 'bg-white' : 'bg-white/40')
+                  : (played ? 'bg-brand-pink' : 'bg-zinc-300 dark:bg-zinc-600')}`}
               style={{ height: `${Math.round(peak * 100)}%` }}
             />
           )
         })}
       </div>
-      <span className="shrink-0 text-xs font-medium tabular-nums text-zinc-500">
+      <span className={`shrink-0 text-xs font-medium tabular-nums ${variant === 'own' ? 'text-white/90' : 'text-zinc-500'}`}>
         {formatTime(playing || current > 0 ? current : duration)}
       </span>
     </div>

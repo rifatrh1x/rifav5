@@ -124,17 +124,27 @@ export default function Layout({ children }: { children: ReactNode }) {
         <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-3 px-3 sm:px-5">
           <Link to="/" className="flex shrink-0 items-center gap-2" aria-label="Rifav home">
             <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
-            <span className="text-gradient hidden text-2xl font-extrabold tracking-tight min-[420px]:block">Rifav</span>
+            <span className="wordmark hidden text-[26px] leading-none min-[380px]:block">Rifav</span>
           </Link>
-          <form onSubmit={submitHeaderSearch} className="mx-auto w-full max-w-md flex-1" role="search">
+          {/* Compact search pinned to one side (item 2): an icon button on
+              phones, a small pill from sm up — never full-width. */}
+          <div className="flex-1" />
+          <Link
+            to="/search"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-600 transition active:scale-95 dark:bg-zinc-800 dark:text-zinc-300 sm:hidden"
+            aria-label="Search Rifav"
+          >
+            <Search className="h-5 w-5" />
+          </Link>
+          <form onSubmit={submitHeaderSearch} className="hidden w-44 shrink-0 sm:block md:w-52 lg:w-60" role="search">
             <label className="sr-only" htmlFor="header-search">Search Rifav</label>
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-zinc-400" aria-hidden />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden />
               <input
                 id="header-search"
                 type="search"
-                className="w-full rounded-full bg-zinc-100 py-2.5 pl-10 pr-4 text-[15px] outline-none transition placeholder:text-zinc-400 focus:ring-2 focus:ring-brand-pink/50 dark:bg-zinc-800"
-                placeholder="Search Rifav"
+                className="w-full rounded-full bg-zinc-100 py-2 pl-9 pr-3 text-sm outline-none transition placeholder:text-zinc-400 focus:ring-2 focus:ring-brand-pink/50 dark:bg-zinc-800"
+                placeholder="Search"
                 value={headerQuery}
                 onChange={(e) => setHeaderQuery(e.target.value)}
               />
@@ -167,7 +177,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       <aside className="sticky top-14 hidden h-[calc(100vh-3.5rem)] w-64 shrink-0 flex-col gap-1 border-r border-zinc-200/70 p-4 dark:border-zinc-800 md:flex">
         <Link to="/" className="mb-4 flex items-center gap-2 px-2" aria-label="Rifav home">
           <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
-          <span className="text-gradient text-2xl font-extrabold tracking-tight">Rifav</span>
+          <span className="wordmark text-[26px] leading-none">Rifav</span>
         </Link>
         <nav className="flex flex-col gap-1" aria-label="Main">
           {nav.map(({ to, label, icon: Icon }) => (

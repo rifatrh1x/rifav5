@@ -3,15 +3,17 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import {
-  Ban, Bookmark, Eye, Flag, Heart, Languages, MessageCircle, MoreHorizontal, Pencil, Repeat2, Send, Share2, Trash2,
+  Ban, Bookmark, Eye, Flag, Heart, Languages, MessageCircle, MoreHorizontal, Pencil, Play, Repeat2, Send, Share2, Trash2,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
-import { REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
+import { POST_SELECT, REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
 import Avatar from './Avatar'
 import VerifiedBadge from './VerifiedBadge'
 import VoicePlayer from './VoicePlayer'
+import MediaLightbox from './MediaLightbox'
+import VideoFeed, { type VideoFeedItem } from './VideoFeed'
 import ReportDialog, { type ReportTarget } from './ReportDialog'
 import { blockUser, useBlockedIds } from '../lib/moderation'
 
@@ -85,6 +87,116 @@ function buildThreads(rows: CommentWithAuthor[]): CommentWithAuthor[] {
   return roots
 }
 
+function flattenComments(rows: CommentWithAuthor[]): CommentWithAuthor[] {
+  const out: CommentWithAuthor[] = []
+  const walk = (list: CommentWithAuthor[]) => list.forEach((c) => { out.push(c); walk(c.replies ?? []) })
+  walk(rows)
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Post translation: Bangla <-> English.
+// Bangla-script posts translate to English; everything else translates to
+// Bangla. Milr (Rifat's own AI) is tried first — it understands casual
+// Bangla far better than a dictionary API — with the free MyMemory API as
+// fallback. Results are cached per post+direction for the session so
+// toggling never re-pays the request. UI text stays English; only the
+// translated post content itself may be Bangla.
+// ---------------------------------------------------------------------------
+
+/** True when the text is mostly Bangla script (U+0980–U+09FF). */
+export function isBanglaText(text: string): boolean {
+  const bangla = (text.match(/[\u0980-\u09FF]/g) ?? []).length
+  if (bangla === 0) return false
+  const latin = (text.match(/[A-Za-z]/g) ?? []).length
+  return bangla >= latin * 0.5
+}
+
+const translationCache = new Map<string, string>()
+
+async function translateWithMilr(text: string, target: 'English' | 'Bangla'): Promise<string> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 25_000)
+  try {
+    const res = await fetch('https://milr-gamma.vercel.app/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        messages: [
+          {
+            role: 'system',
+            content:
+              `You are a translator. Translate the user's message into ${target}. ` +
+              'Output ONLY the translation — no explanations, no quotes, no preamble. ' +
+              'Keep names, hashtags, @mentions, emojis and line breaks as they are.',
+          },
+          { role: 'user', content: text },
+        ],
+      }),
+    })
+    if (!res.ok || !res.body) throw new Error(`milr-${res.status}`)
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let full = ''
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      buffer += decoder.decode(chunk.value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        const data = trimmed.slice(5).trim()
+        if (!data || data === '[DONE]') continue
+        try {
+          const parsed = JSON.parse(data) as { delta?: string }
+          if (typeof parsed.delta === 'string') full += parsed.delta
+        } catch {
+          /* skip malformed SSE line */
+        }
+      }
+    }
+    const out = full.trim().replace(/^["“]|["”]$/g, '').trim()
+    if (!out) throw new Error('milr-empty')
+    return out
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+async function translateWithMyMemory(text: string, langpair: 'bn|en' | 'en|bn'): Promise<string> {
+  // MyMemory rejects long queries, so translate in sentence-ish chunks.
+  const chunks: string[] = []
+  let rest = text
+  while (rest.length > 400) {
+    let cut = rest.lastIndexOf('. ', 400)
+    if (cut < 120) cut = rest.lastIndexOf(' ', 400)
+    if (cut < 120) cut = 400
+    chunks.push(rest.slice(0, cut + 1))
+    rest = rest.slice(cut + 1)
+  }
+  chunks.push(rest)
+  const parts: string[] = []
+  for (const chunk of chunks) {
+    const res = await fetch(
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=${langpair}`,
+    )
+    const json = (await res.json()) as {
+      responseStatus?: number | string
+      responseData?: { translatedText?: string }
+    }
+    const out = json.responseData?.translatedText?.trim()
+    if (!out || String(json.responseStatus) !== '200' || /QUERY LENGTH|INVALID|MYMEMORY WARNING/i.test(out)) {
+      throw new Error('mymemory-failed')
+    }
+    parts.push(out)
+  }
+  return parts.join(' ').trim()
+}
+
 export default function PostCard({ post }: { post: PostWithAuthor }) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
@@ -92,8 +204,17 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const [showComments, setShowComments] = useState(false)
   const [commentText, setCommentText] = useState('')
   const [replyTo, setReplyTo] = useState<string | null>(null)
+  const [replyText, setReplyText] = useState('')
+  // Optimistic comment-like overrides, keyed by comment id. The DB trigger
+  // on likes(comment_id) maintains comments.like_count; these overrides
+  // just make the tap feel instant and survive until the next refetch.
+  const [commentLikeOverrides, setCommentLikeOverrides] = useState<Record<string, { liked: boolean; count: number }>>({})
   const [showReactions, setShowReactions] = useState(false)
-  const [translated, setTranslated] = useState<string | null>(null)
+  const [translated, setTranslated] = useState<{ text: string; from: 'Bangla' | 'English' } | null>(null)
+  const [translating, setTranslating] = useState(false)
+  // Item 3: photo tap -> MediaLightbox, video tap -> VideoFeed.
+  const [lightboxAt, setLightboxAt] = useState<number | null>(null)
+  const [videoFeedAt, setVideoFeedAt] = useState<number | null>(null)
   const [likeBurst, setLikeBurst] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
@@ -175,6 +296,89 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       return buildThreads((data ?? []) as unknown as CommentWithAuthor[])
     },
   })
+  // "Reposted by …" attribution. Feed/profile queries attach reposted_by
+  // themselves; everywhere else (Discover, bookmarks, shared links…) this
+  // fallback fetches it — only for posts that actually have reposts.
+  // Locked (private) reposters are never named to non-followers here.
+  const { data: fetchedReposters } = useQuery({
+    queryKey: ['post-reposters', post.id],
+    enabled: post.kind !== 'repost' && post.repost_count > 0 && post.reposted_by === undefined,
+    queryFn: async () => {
+      const { data } = await supabase.from('posts')
+        .select('author:profiles!posts_author_id_fkey(id, display_name, username, is_private)')
+        .eq('kind', 'repost').eq('original_post_id', post.id)
+        .order('created_at', { ascending: false }).limit(10)
+      const seen = new Set<string>()
+      const out: { id: string; display_name: string; username: string }[] = []
+      for (const row of (data ?? []) as unknown as {
+        author: { id: string; display_name: string; username: string; is_private: boolean } | null
+      }[]) {
+        if (!row.author || seen.has(row.author.id)) continue
+        if (row.author.is_private && row.author.id !== user?.id) continue
+        seen.add(row.author.id)
+        out.push({ id: row.author.id, display_name: row.author.display_name, username: row.author.username })
+      }
+      return out
+    },
+  })
+  const reposters = post.reposted_by ?? fetchedReposters ?? []
+
+  // A stray kind='repost' row (shared link, old bookmark, a page that
+  // doesn't filter yet) renders its ORIGINAL post with attribution —
+  // never the near-empty repost row itself.
+  const { data: repostOriginal, isLoading: repostOriginalLoading } = useQuery({
+    queryKey: ['repost-original', post.original_post_id],
+    enabled: post.kind === 'repost' && !!post.original_post_id,
+    queryFn: async () => {
+      const { data } = await supabase.from('posts').select(POST_SELECT)
+        .eq('id', post.original_post_id!).maybeSingle()
+      return (data as unknown as PostWithAuthor | null) ?? null
+    },
+  })
+
+  // Which of the loaded comments have I liked? (likes table, comment_id
+  // set — the same table as post likes; no separate comment_likes table.)
+  const flatComments = useMemo(() => flattenComments(comments ?? []), [comments])
+  const { data: myCommentLikes } = useQuery({
+    queryKey: ['comment-likes', post.id, user?.id, flatComments.map((c) => c.id).join(',')],
+    enabled: !!user && showComments && flatComments.length > 0,
+    queryFn: async () => {
+      const { data } = await supabase.from('likes').select('comment_id')
+        .eq('user_id', user!.id)
+        .in('comment_id', flatComments.map((c) => c.id))
+      return new Set(((data ?? []) as { comment_id: string }[]).map((r) => r.comment_id))
+    },
+  })
+
+  // Video feed items: this post's videos first (the tapped one at
+  // videoFeedAt), then other recent public videos so scrolling continues
+  // Facebook-style. Only fetched once a video is tapped.
+  const ownVideos = useMemo(
+    () => [...(post.media ?? [])].filter((m) => m.media_type === 'video').sort((a, b) => a.position - b.position),
+    [post.media],
+  )
+  const { data: moreVideos } = useQuery({
+    queryKey: ['video-feed-more', post.id],
+    enabled: videoFeedAt !== null,
+    queryFn: async () => {
+      const { data } = await supabase.from('post_media')
+        .select('id, url, post:posts!inner(id, content, like_count, comment_count, visibility, author:profiles!posts_author_id_fkey(display_name, username, avatar_url))')
+        .eq('media_type', 'video')
+        .eq('post.visibility', 'public')
+        .neq('post.id', post.id)
+        .order('created_at', { ascending: false })
+        .limit(20)
+      return ((data ?? []) as unknown as {
+        id: string
+        url: string
+        post: {
+          id: string; content: string; like_count: number; comment_count: number
+          author: { display_name: string; username: string; avatar_url: string | null } | null
+        } | null
+      }[]).filter((r) => r.post)
+    },
+  })
+
   const { data: myVote } = useQuery({
     queryKey: ['poll-vote', post.poll?.id, user?.id],
     enabled: !!user && !!post.poll,
@@ -217,25 +421,51 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   })
 
   const commentMutation = useMutation({
-    mutationFn: async () => {
-      if (!user || !commentText.trim()) return
+    mutationFn: async (input: { content: string; parentId: string | null }) => {
+      if (!user || !input.content.trim()) return
       const { error } = await supabase.from('comments').insert({
         post_id: post.id,
         author_id: user.id,
-        parent_id: replyTo,
-        content: commentText.trim(),
+        parent_id: input.parentId,
+        content: input.content.trim(),
       })
       if (error) throw error
     },
-    onSuccess: () => {
-      setCommentText('')
-      setReplyTo(null)
+    onSuccess: (_data, input) => {
+      if (input.parentId) { setReplyText(''); setReplyTo(null) }
+      else setCommentText('')
       setActionError(null)
       void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
       invalidatePost()
     },
     onError: (err: Error) => setActionError(`Could not post your comment: ${err.message}`),
   })
+
+  function commentLikeState(c: CommentWithAuthor): { liked: boolean; count: number } {
+    return commentLikeOverrides[c.id] ?? {
+      liked: myCommentLikes?.has(c.id) ?? false,
+      count: c.like_count,
+    }
+  }
+
+  async function toggleCommentLike(c: CommentWithAuthor) {
+    if (!requireAuth()) return
+    if (!user) return
+    const current = commentLikeState(c)
+    const next = { liked: !current.liked, count: Math.max(0, current.count + (current.liked ? -1 : 1)) }
+    setCommentLikeOverrides((prev) => ({ ...prev, [c.id]: next }))
+    const { error } = current.liked
+      ? await supabase.from('likes').delete().eq('comment_id', c.id).eq('user_id', user.id)
+      : await supabase.from('likes').insert({ comment_id: c.id, user_id: user.id })
+    if (error) {
+      // Roll the optimistic tap back and say so — never fake a like.
+      setCommentLikeOverrides((prev) => ({ ...prev, [c.id]: current }))
+      setActionError(`Could not update your comment like: ${error.message}`)
+      return
+    }
+    setActionError(null)
+    void queryClient.invalidateQueries({ queryKey: ['comment-likes', post.id] })
+  }
 
   const bookmarkMutation = useMutation({
     mutationFn: async () => {
@@ -317,14 +547,27 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
 
   async function translate() {
     if (translated) { setTranslated(null); return }
+    if (!post.content.trim() || translating) return
+    const fromBangla = isBanglaText(post.content)
+    const from = fromBangla ? 'Bangla' : 'English'
+    const cacheKey = `${post.id}:${fromBangla ? 'bn-en' : 'en-bn'}:${post.content.length}:${post.content.slice(0, 40)}`
+    const cached = translationCache.get(cacheKey)
+    if (cached) { setTranslated({ text: cached, from }); return }
+    setTranslating(true)
     try {
-      const res = await fetch(
-        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(post.content)}&langpair=autodetect|en`,
-      )
-      const json = (await res.json()) as { responseData?: { translatedText?: string } }
-      setTranslated(json.responseData?.translatedText ?? 'Translation unavailable right now.')
+      let text: string
+      try {
+        text = await translateWithMilr(post.content, fromBangla ? 'English' : 'Bangla')
+      } catch {
+        text = await translateWithMyMemory(post.content, fromBangla ? 'bn|en' : 'en|bn')
+      }
+      translationCache.set(cacheKey, text)
+      setTranslated({ text, from })
+      setActionError(null)
     } catch {
-      setTranslated('Translation unavailable right now.')
+      setActionError('Translation is unavailable right now — please try again in a moment.')
+    } finally {
+      setTranslating(false)
     }
   }
 
@@ -383,6 +626,8 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       }
       setActionError(null)
       void queryClient.invalidateQueries({ queryKey: ['post-repost', repostTargetId] })
+      void queryClient.invalidateQueries({ queryKey: ['post-reposters', repostTargetId] })
+      void queryClient.invalidateQueries({ queryKey: ['profile-reposts'] })
       invalidatePost()
     } finally {
       setRepostBusy(false)
@@ -398,8 +643,13 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
     invalidatePost()
   }
 
-  const renderComment = (c: CommentWithAuthor, depth: number) => (
-    blockedIds.has(c.author_id) && c.author_id !== user?.id ? null : (
+  const renderComment = (c: CommentWithAuthor, depth: number) => {
+    if (blockedIds.has(c.author_id) && c.author_id !== user?.id) return null
+    const like = commentLikeState(c)
+    const replyCount = c.replies?.length ?? 0
+    return (
+    // Facebook-style threading: replies indent once; deeper replies stay
+    // at the same indent instead of marching off the right edge.
     <div key={c.id} className={depth > 0 ? 'ml-8 border-l-2 border-zinc-200 pl-3 dark:border-zinc-800' : ''}>
       <div className="flex gap-2 py-2">
         <Avatar profile={c.author} size="sm" />
@@ -410,30 +660,135 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
             <span className="text-xs text-zinc-500">@{c.author.username} · {timeAgo(c.created_at)}</span>
           </p>
           <RichText text={c.content} className="whitespace-pre-wrap break-words text-sm" />
-          <button
-            type="button"
-            className="mt-0.5 text-xs font-medium text-zinc-500 hover:text-brand-pink"
-            onClick={() => { if (!requireAuth()) return; setReplyTo(c.id); setCommentText('') }}
-          >
-            Reply
-          </button>
-          {c.author_id !== user?.id && (
+          <div className="mt-0.5 flex flex-wrap items-center gap-3">
             <button
               type="button"
-              className="ml-3 mt-0.5 text-xs font-medium text-zinc-500 hover:text-red-500"
-              onClick={() => { if (!requireAuth()) return; setReportTarget({ target: { commentId: c.id, reportedUserId: c.author_id }, label: 'comment' }) }}
+              aria-label={like.liked ? 'Unlike this comment' : 'Like this comment'}
+              aria-pressed={like.liked}
+              className={`flex items-center gap-1 text-xs font-medium ${like.liked ? 'text-brand-pink' : 'text-zinc-500 hover:text-brand-pink'}`}
+              onClick={() => void toggleCommentLike(c)}
             >
-              Report
+              <Heart className={`h-3.5 w-3.5 ${like.liked ? 'fill-brand-pink' : ''}`} />
+              Like{like.count > 0 ? ` · ${formatCount(like.count)}` : ''}
             </button>
+            <button
+              type="button"
+              className="text-xs font-medium text-zinc-500 hover:text-brand-pink"
+              aria-expanded={replyTo === c.id}
+              onClick={() => {
+                if (!requireAuth()) return
+                setReplyTo(replyTo === c.id ? null : c.id)
+                setReplyText('')
+              }}
+            >
+              Reply{replyCount > 0 ? ` · ${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}` : ''}
+            </button>
+            {c.author_id !== user?.id && (
+              <button
+                type="button"
+                className="text-xs font-medium text-zinc-500 hover:text-red-500"
+                onClick={() => { if (!requireAuth()) return; setReportTarget({ target: { commentId: c.id, reportedUserId: c.author_id }, label: 'comment' }) }}
+              >
+                Report
+              </button>
+            )}
+          </div>
+          {replyTo === c.id && (
+            <form
+              className="mt-2 flex items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!requireAuth()) return
+                commentMutation.mutate({ content: replyText, parentId: c.id })
+              }}
+            >
+              <Avatar profile={profile} size="sm" />
+              <label className="sr-only" htmlFor={`reply-${c.id}`}>Reply to {c.author.display_name}</label>
+              <input
+                id={`reply-${c.id}`}
+                className="input min-w-0 flex-1 !py-2 text-sm"
+                placeholder={`Reply to ${c.author.display_name}…`}
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                maxLength={1000}
+                autoFocus
+              />
+              <button type="button" className="shrink-0 text-xs font-medium text-zinc-500" onClick={() => setReplyTo(null)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn-brand shrink-0 !p-2.5"
+                aria-label="Send reply"
+                disabled={!replyText.trim() || commentMutation.isPending}
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            </form>
           )}
         </div>
       </div>
       {c.replies?.map((r) => renderComment(r, depth + 1))}
     </div>
     )
-  )
+  }
 
   if (blockedIds.has(post.author_id) && post.author_id !== user?.id) return null
+
+  // Repost rows never render as their own post: show the original with a
+  // "Reposted by …" line instead (feed/profile queries already exclude
+  // these rows; this covers shared links and any list that doesn't).
+  if (post.kind === 'repost') {
+    if (repostOriginalLoading) {
+      return <div className="card px-3.5 py-3" aria-label="Loading reposted post"><div className="skeleton h-24 w-full" aria-hidden /></div>
+    }
+    if (!repostOriginal || repostOriginal.kind === 'repost') {
+      return (
+        <div className="card px-3.5 py-3 text-sm text-zinc-500">
+          <span className="flex items-center gap-1.5">
+            <Repeat2 className="h-4 w-4" />
+            {post.author.display_name} reposted a post that is no longer available.
+          </span>
+        </div>
+      )
+    }
+    return (
+      <PostCard
+        post={{
+          ...repostOriginal,
+          reposted_by: [
+            { id: post.author.id, display_name: post.author.display_name, username: post.author.username },
+            ...(repostOriginal.reposted_by ?? []).filter((r) => r.id !== post.author.id),
+          ],
+        }}
+      />
+    )
+  }
+
+  const videoFeedItems: VideoFeedItem[] = [
+    ...ownVideos.map((m) => ({
+      id: m.id,
+      url: m.url,
+      author: post.is_anonymous ? null : post.author,
+      caption: post.content,
+      likeCount: post.like_count,
+      commentCount: post.comment_count,
+      liked: !!myLike,
+      onLike: () => { if (requireAuth()) likeMutation.mutate() },
+      onComment: () => { setVideoFeedAt(null); openComments() },
+      shareUrl: `${window.location.origin}/share/post/${post.id}`,
+      onActive: recordVideoView,
+    })),
+    ...(moreVideos ?? []).map((r) => ({
+      id: r.id,
+      url: r.url,
+      author: r.post!.author,
+      caption: r.post!.content,
+      likeCount: r.post!.like_count,
+      commentCount: r.post!.comment_count,
+      shareUrl: `${window.location.origin}/share/post/${r.post!.id}`,
+    })),
+  ]
 
   return (
     <motion.article
@@ -443,6 +798,21 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       className="card px-3.5 py-3"
       aria-label={`Post by ${post.author.display_name}`}
     >
+      {reposters.length > 0 && (
+        <p className="mb-2 flex flex-wrap items-center gap-1 text-xs font-medium text-zinc-500">
+          <Repeat2 className="h-3.5 w-3.5 text-emerald-500" aria-hidden />
+          Reposted by{' '}
+          {reposters.slice(0, 2).map((r, i) => (
+            <span key={r.id}>
+              {i > 0 && ', '}
+              <Link to={`/profile/${r.username}`} className="font-semibold hover:underline">{r.display_name}</Link>
+            </span>
+          ))}
+          {post.repost_count > Math.min(reposters.length, 2) && (
+            <span> and {post.repost_count - Math.min(reposters.length, 2)} {post.repost_count - Math.min(reposters.length, 2) === 1 ? 'other' : 'others'}</span>
+          )}
+        </p>
+      )}
       <header className="mb-2 flex items-start gap-3">
         <Link to={`/profile/${post.author.username}`}>
           <Avatar profile={post.is_anonymous ? null : post.author} />
@@ -456,7 +826,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           </span>
           <p className="truncate text-sm text-zinc-500">
             {post.is_anonymous ? 'Group confession' : `@${post.author.username}`} · {timeAgo(post.published_at)}
-            {post.kind === 'repost' && ' · reposted'}
+            {post.kind === 'quote' && ' · quote'}
             {post.edited_at && ' · edited'}
           </p>
         </div>
@@ -506,7 +876,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
                       className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); void translate() }}
                     >
-                      <Languages className="h-4 w-4" /> {translated ? 'Hide translation' : 'Translate post'}
+                      <Languages className="h-4 w-4" /> {translating ? 'Translating…' : translated ? 'Hide translation' : !post.content.trim() ? 'Translate post' : isBanglaText(post.content) ? 'Translate to English' : 'Translate to Bangla'}
                     </button>
                     <button
                       type="button" role="menuitem"
@@ -544,7 +914,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
                       className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); void translate() }}
                     >
-                      <Languages className="h-4 w-4" /> {translated ? 'Hide translation' : 'Translate post'}
+                      <Languages className="h-4 w-4" /> {translating ? 'Translating…' : translated ? 'Hide translation' : !post.content.trim() ? 'Translate post' : isBanglaText(post.content) ? 'Translate to English' : 'Translate to Bangla'}
                     </button>
                     <button
                       type="button" role="menuitem"
@@ -597,9 +967,39 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           </div>
         </div>
       ) : (
-        post.content && <RichText text={post.content} />
+        post.content && (
+          <>
+            <RichText text={post.content} />
+            <button
+              type="button"
+              className="mt-1 flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-brand-pink disabled:opacity-60"
+              disabled={translating}
+              aria-expanded={!!translated}
+              onClick={() => void translate()}
+            >
+              <Languages className="h-3.5 w-3.5" />
+              {translating
+                ? 'Translating…'
+                : translated
+                  ? 'Hide translation'
+                  : isBanglaText(post.content)
+                    ? 'See translation (English)'
+                    : 'See translation (Bangla)'}
+            </button>
+          </>
+        )
       )}
-      {translated && <p className="mt-2 rounded-2xl bg-brand-gradient-soft p-3 text-sm">{translated}</p>}
+      {translated && (
+        <div className="mt-2 rounded-2xl bg-brand-gradient-soft p-3">
+          <p className="mb-1 flex items-center justify-between text-xs font-semibold text-zinc-500">
+            <span>Translated from {translated.from}</span>
+            <button type="button" className="font-medium hover:text-brand-pink" onClick={() => setTranslated(null)}>
+              Show original
+            </button>
+          </p>
+          <p className="whitespace-pre-wrap break-words text-sm">{translated.text}</p>
+        </div>
+      )}
       {post.audio_url && <VoicePlayer src={post.audio_url} durationHint={post.audio_duration_sec} />}
 
       {media.length > 0 && (
@@ -607,11 +1007,39 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
         // (negative margins cancel the card padding, no rounded
         // corners), with the counts row + action bar directly beneath.
         <div className={`-mx-4 mt-3 grid gap-0.5 ${media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
-          {media.map((m) =>
+          {media.map((m, i) =>
             m.media_type === 'video' ? (
-              <video key={m.id} src={m.url} controls className="max-h-[32rem] w-full object-cover" onPlay={recordVideoView} />
+              // Tap a video -> full-screen video feed (Part A's VideoFeed),
+              // starting at this video, then other recent videos.
+              <button
+                key={m.id}
+                type="button"
+                className="relative block w-full bg-black text-left"
+                aria-label="Play video full screen"
+                onClick={() => {
+                  recordVideoView()
+                  setVideoFeedAt(Math.max(0, ownVideos.findIndex((v) => v.id === m.id)))
+                }}
+              >
+                <video src={m.url} preload="metadata" muted playsInline className="max-h-[32rem] w-full object-cover" />
+                <span className="absolute inset-0 flex items-center justify-center" aria-hidden>
+                  <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur transition hover:scale-105">
+                    <Play className="ml-0.5 h-7 w-7 fill-white" />
+                  </span>
+                </span>
+              </button>
             ) : (
-              <img key={m.id} src={m.url} alt="" loading="lazy" decoding="async" className="img-fade max-h-[32rem] w-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+              // Tap a photo -> full-screen lightbox with download
+              // (Part A's MediaLightbox), starting at this photo.
+              <button
+                key={m.id}
+                type="button"
+                className="block w-full cursor-zoom-in"
+                aria-label="View photo full screen"
+                onClick={() => setLightboxAt(i)}
+              >
+                <img src={m.url} alt="" loading="lazy" decoding="async" className="img-fade max-h-[32rem] w-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+              </button>
             ),
           )}
         </div>
@@ -760,23 +1188,29 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
           {comments?.map((c) => renderComment(c, 0))}
           <form
             className="mt-2 flex items-center gap-2"
-            onSubmit={(e) => { e.preventDefault(); if (!requireAuth()) return; commentMutation.mutate() }}
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!requireAuth()) return
+              commentMutation.mutate({ content: commentText, parentId: null })
+            }}
           >
             <Avatar profile={profile} size="sm" />
-            <label className="sr-only" htmlFor={`comment-${post.id}`}>{replyTo ? 'Write a reply' : 'Write a comment'}</label>
+            <label className="sr-only" htmlFor={`comment-${post.id}`}>Write a comment</label>
             <input
               ref={commentInputRef}
               id={`comment-${post.id}`}
-              className="input flex-1"
-              placeholder={replyTo ? 'Write a reply…' : 'Add a comment…'}
+              className="input min-w-0 flex-1"
+              placeholder="Add a comment…"
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
               maxLength={1000}
             />
-            {replyTo && (
-              <button type="button" className="text-xs font-medium text-zinc-500" onClick={() => setReplyTo(null)}>Cancel reply</button>
-            )}
-            <button type="submit" className="btn-brand !p-2.5" aria-label="Send comment" disabled={!commentText.trim()}>
+            <button
+              type="submit"
+              className="btn-brand shrink-0 !p-2.5"
+              aria-label="Send comment"
+              disabled={!commentText.trim() || commentMutation.isPending}
+            >
               <Send className="h-4 w-4" />
             </button>
           </form>
@@ -785,6 +1219,20 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
       {reportTarget && (
         <ReportDialog target={reportTarget.target} label={reportTarget.label} onClose={() => setReportTarget(null)} />
       )}
+      <MediaLightbox
+        open={lightboxAt !== null}
+        items={media.map((m) => ({ url: m.url, type: m.media_type }))}
+        initialIndex={lightboxAt ?? 0}
+        author={post.is_anonymous ? null : post.author}
+        caption={post.content || null}
+        onClose={() => setLightboxAt(null)}
+      />
+      <VideoFeed
+        open={videoFeedAt !== null}
+        items={videoFeedItems}
+        initialIndex={videoFeedAt ?? 0}
+        onClose={() => setVideoFeedAt(null)}
+      />
     </motion.article>
   )
 }
