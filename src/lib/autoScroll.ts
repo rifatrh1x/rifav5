@@ -70,6 +70,10 @@ let lastTs = 0
 let bottomSince = 0
 let lastDocHeight = 0
 let forceNextStart = false
+let pendingSince = 0
+
+/** A pending request older than this is stale (user wandered off). */
+export const AUTO_SCROLL_PENDING_TTL_MS = 20_000
 
 function docHeight(): number {
   return Math.max(
@@ -84,7 +88,9 @@ function atBottom(): boolean {
 
 function isPillEvent(e: Event): boolean {
   const t = e.target as HTMLElement | null
-  return !!t?.closest?.('[data-autoscroll-pill]')
+  // The pill, the floating Milr mic (say "থামো" / change speed by voice
+  // without the tap itself stopping the scroll) and the feed toggle.
+  return !!t?.closest?.('[data-autoscroll-pill], [data-milr-voice]')
 }
 
 function onUserInterrupt(e: Event) {
@@ -146,8 +152,36 @@ function tick(ts: number) {
 export function requestAutoScroll(opts: { force?: boolean } = {}): boolean {
   if (prefersReducedMotion() && !opts.force) return false
   forceNextStart = !!opts.force
+  pendingSince = Date.now()
   setState({ pending: true, ended: false })
   return true
+}
+
+/**
+ * Route guard (called by the pill on every route / pending change).
+ * Returns 'start' when Home should consume a pending request.
+ *
+ * REGRESSION 2026-12-14: the guard used to stopAutoScroll('route') on
+ * any non-Home page, which cleared the pending request while the user
+ * was still on /milr (Milr requests, then navigates ~1.1s later) — so
+ * Home arrived with nothing pending, no pill, no scrolling. The guard
+ * now only stops ACTIVE scrolling when leaving Home; a pending request
+ * survives until Home mounts (or goes stale after the TTL).
+ */
+export function handleAutoScrollRoute(pathname: string): 'start' | 'none' {
+  const stale = state.pending && Date.now() - pendingSince > AUTO_SCROLL_PENDING_TTL_MS
+  if (pathname !== '/') {
+    if (state.running) stopAutoScroll('route')
+    if (state.ended) setState({ ended: false })
+    if (stale) setState({ pending: false })
+    return 'none'
+  }
+  if (!state.pending) return 'none'
+  if (stale) {
+    setState({ pending: false })
+    return 'none'
+  }
+  return 'start'
 }
 
 /** Start now (Home mounted). Returns false if reduced-motion blocks it. */
