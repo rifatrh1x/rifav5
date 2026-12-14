@@ -19,6 +19,8 @@ export type AutoScrollStopReason = 'user' | 'bottom' | 'route' | 'manual' | 'hid
 
 export interface AutoScrollState {
   running: boolean
+  /** User dragged the feed: scrolling paused, pill offers Resume. */
+  paused: boolean
   /** A start was requested (e.g. from Milr) and waits for Home. */
   pending: boolean
   speed: number
@@ -30,7 +32,7 @@ export interface AutoScrollState {
 export const AUTO_SCROLL_DEFAULT_SPEED = 80
 /** Phones: taller posts + narrower viewport — 80px/s feels stuck (Rifat
  *  maxed the old 160 cap on mobile and still called it slow). */
-export const AUTO_SCROLL_MOBILE_DEFAULT_SPEED = 150
+export const AUTO_SCROLL_MOBILE_DEFAULT_SPEED = 180
 
 export function defaultAutoScrollSpeed(): number {
   if (typeof window === 'undefined') return AUTO_SCROLL_DEFAULT_SPEED
@@ -43,6 +45,7 @@ export const AUTO_SCROLL_MAX_SPEED = 480
 
 let state: AutoScrollState = {
   running: false,
+  paused: false,
   pending: false,
   speed: AUTO_SCROLL_DEFAULT_SPEED,
   ended: false,
@@ -82,7 +85,7 @@ let bottomSince = 0
 let lastDocHeight = 0
 let forceNextStart = false
 let pendingSince = 0
-let virtualY = 0
+let remainder = 0
 let speedTouched = false
 
 /** A pending request older than this is stale (user wandered off). */
@@ -107,7 +110,22 @@ function isPillEvent(e: Event): boolean {
 
 function onUserInterrupt(e: Event) {
   if (!state.running || isPillEvent(e)) return
-  stopAutoScroll('user')
+  // The user grabbed the feed: PAUSE (pill offers Resume / Stop)
+  // instead of killing auto-scroll outright.
+  pauseAutoScroll()
+}
+
+export function pauseAutoScroll() {
+  if (!state.running) return
+  cancelAnimationFrame(rafId)
+  detachInterruptListeners()
+  setState({ running: false, paused: true, lastStopReason: 'user' })
+}
+
+export function resumeAutoScroll() {
+  if (!state.paused) return
+  setState({ paused: false })
+  startAutoScroll({ force: true })
 }
 
 function onVisibility() {
@@ -151,11 +169,22 @@ function tick(ts: number) {
   } else {
     bottomSince = 0
     lastDocHeight = docHeight()
-    // Accumulate fractionally and scroll to an absolute position:
-    // scrollBy(0, 1.33) rounds per frame on mobile and judders.
-    if (window.scrollY > virtualY + 2) virtualY = window.scrollY
-    virtualY += state.speed * dt
-    window.scrollTo(0, virtualY)
+    /* Advance from the ACTUAL position every frame, in whole pixels,
+       with behavior:'instant'. Two mobile killers fixed here:
+       1. index.css sets html{scroll-behavior:smooth} — a plain
+          scrollTo(0,y) per frame starts a smooth animation that the
+          next frame retargets, so the feed crawled/juddered far below
+          the set speed on phones (laptop masked it).
+       2. The old virtualY target ran ahead of reality whenever layout
+          shifted (images loading) or the user nudged the feed, then
+          yanked the page back down. Actual-position + fractional
+          remainder can never fight the user or the layout. */
+    remainder += state.speed * dt
+    const step = Math.floor(remainder)
+    if (step > 0) {
+      remainder -= step
+      window.scrollTo({ top: window.scrollY + step, behavior: 'instant' as ScrollBehavior })
+    }
   }
   rafId = requestAnimationFrame(tick)
 }
@@ -187,7 +216,7 @@ export function requestAutoScroll(opts: { force?: boolean } = {}): boolean {
 export function handleAutoScrollRoute(pathname: string): 'start' | 'none' {
   const stale = state.pending && Date.now() - pendingSince > AUTO_SCROLL_PENDING_TTL_MS
   if (pathname !== '/') {
-    if (state.running) stopAutoScroll('route')
+    if (state.running || state.paused) stopAutoScroll('route')
     if (state.ended) setState({ ended: false })
     if (stale) setState({ pending: false })
     return 'none'
@@ -206,22 +235,23 @@ export function startAutoScroll(opts: { force?: boolean } = {}): boolean {
   if (prefersReducedMotion() && !opts.force && !forceNextStart) return false
   forceNextStart = false
   if (!speedTouched) setState({ speed: defaultAutoScrollSpeed() })
-  virtualY = window.scrollY
+  remainder = 0
   lastTs = 0
   bottomSince = 0
   lastDocHeight = docHeight()
-  setState({ running: true, pending: false, ended: false, lastStopReason: null })
+  setState({ running: true, paused: false, pending: false, ended: false, lastStopReason: null })
   attachInterruptListeners()
   rafId = requestAnimationFrame(tick)
   return true
 }
 
 export function stopAutoScroll(reason: AutoScrollStopReason = 'manual') {
-  if (!state.running && !state.pending) return
+  if (!state.running && !state.pending && !state.paused) return
   cancelAnimationFrame(rafId)
   detachInterruptListeners()
   setState({
     running: false,
+    paused: false,
     pending: false,
     ended: reason === 'bottom',
     lastStopReason: reason,

@@ -116,55 +116,127 @@ export function startVoiceRecognition(handlers: VoiceHandlers): VoiceSession {
   }
 }
 
-/** Short spoken confirmation for voice commands (bonus, never a blocker).
- * Robust TTS: pick a real voice for the language (bn -> en -> default);
- * an utterance with lang=bn-BD but no Bengali voice installed is silent on
- * many Android phones, so fall back to the fallback voice's own lang.
- * Chunks play sequentially; cancel() is followed by a short delay because
- * speak() in the same tick after cancel() is dropped by Chrome/Android. */
-let speakSeq = 0
-export function speakText(text: string, lang: 'bn' | 'en') {
-  try {
-    const synth = window.speechSynthesis
-    if (!synth) return
-    const clean = text.replace(/[😊🎉✅…🎤]/g, '').trim()
-    if (!clean) return
-    const wantLang = lang === 'bn' ? 'bn-BD' : 'en-US'
-    const voices = synth.getVoices() || []
-    const pick = (l: string) =>
-      voices.find((v) => (v.lang || '').replace('_', '-').toLowerCase() === l.toLowerCase()) ||
-      voices.find((v) => (v.lang || '').toLowerCase().startsWith(l.slice(0, 2))) ||
-      null
-    const voice = pick(wantLang) || pick('en-US') || voices.find((v) => v.default) || voices[0] || null
-    const chunks = clean.match(/[^.!?।\n]{1,170}[.!?।]?/g) || [clean]
-    const seq = ++speakSeq
-    let i = 0
-    const playNext = () => {
-      if (seq !== speakSeq || i >= chunks.length) return
-      const u = new SpeechSynthesisUtterance(chunks[i].trim())
+/** Spoken replies via Milr's server voice (2026-12-14 final fix).
+ * Phone speechSynthesis has no Bengali voice on many phones (silent or
+ * bad) and could not be stopped reliably, so confirmations now play
+ * real audio from milr-gamma /api/tts (CORS allows Rifav origins),
+ * chunk by chunk through one <audio> element. stopSpeaking() interrupts
+ * instantly. speechSynthesis remains only as a fallback. */
+const TTS_URL = 'https://milr-gamma.vercel.app/api/tts'
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='
+let ttsAudio: HTMLAudioElement | null = null
+let activeSpeech: { stopped: boolean; abort: AbortController | null; endResolve: (() => void) | null; onState?: (speaking: boolean) => void } | null = null
+
+function ensureAudio(): HTMLAudioElement {
+  if (!ttsAudio) { ttsAudio = new Audio(); ttsAudio.preload = 'auto' }
+  return ttsAudio
+}
+
+export function isSpeaking(): boolean { return !!activeSpeech }
+
+export function stopSpeaking() {
+  const s = activeSpeech
+  activeSpeech = null
+  if (s) {
+    s.stopped = true
+    try { s.abort?.abort() } catch { /* ignore */ }
+    s.endResolve?.()
+    s.onState?.(false)
+  }
+  if (ttsAudio) {
+    try { ttsAudio.pause(); ttsAudio.removeAttribute('src'); ttsAudio.load() } catch { /* ignore */ }
+  }
+  try { window.speechSynthesis?.cancel() } catch { /* ignore */ }
+}
+
+function fallbackSpeak(chunk: string, lang: 'bn' | 'en', s: NonNullable<typeof activeSpeech>): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      const synth = window.speechSynthesis
+      if (!synth) { resolve(); return }
+      const wantLang = lang === 'bn' ? 'bn-BD' : 'en-US'
+      const voices = synth.getVoices() || []
+      const pick = (l: string) =>
+        voices.find((v) => (v.lang || '').replace('_', '-').toLowerCase() === l.toLowerCase()) ||
+        voices.find((v) => (v.lang || '').toLowerCase().startsWith(l.slice(0, 2))) || null
+      const voice = pick(wantLang) || pick('en-US') || voices.find((v) => v.default) || voices[0] || null
+      const u = new SpeechSynthesisUtterance(chunk)
       u.lang = voice && !pick(wantLang) && voice.lang ? voice.lang.replace('_', '-') : wantLang
       if (voice) u.voice = voice
       u.rate = 0.98
-      let advanced = false
-      const advance = () => { if (!advanced) { advanced = true; i += 1; playNext() } }
-      u.onend = advance
-      u.onerror = advance
+      let settled = false
+      const done = () => { if (!settled) { settled = true; s.endResolve = null; resolve() } }
+      s.endResolve = done
+      u.onend = done
+      u.onerror = done
       synth.speak(u)
       try { synth.resume() } catch { /* ignore */ }
-      window.setTimeout(() => {
-        if (!advanced && !synth.speaking && !synth.pending) advance()
-      }, 1400)
-    }
-    const wasBusy = synth.speaking || synth.pending
-    synth.cancel()
-    if (wasBusy) window.setTimeout(playNext, 90)
-    else playNext()
-  } catch { /* voice is a bonus, never a blocker */ }
+      window.setTimeout(() => { if (!settled && !synth.speaking && !synth.pending) done() }, 1600)
+      window.setTimeout(done, 30000)
+    } catch { resolve() }
+  })
 }
 
-/** Unlock speech synthesis inside a user tap (Android Chrome may refuse
- * speech that starts long after the gesture). Call from tap handlers. */
+export function speakText(text: string, lang: 'bn' | 'en', onState?: (speaking: boolean) => void) {
+  const clean = text.replace(/[*_#>~|`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
+  if (!clean) return
+  stopSpeaking()
+  const s: NonNullable<typeof activeSpeech> = { stopped: false, abort: null, endResolve: null, onState }
+  activeSpeech = s
+  onState?.(true)
+  const chunks = (clean.match(/[^.!?।\n]{1,170}[.!?।]?/g) || [clean]).map((c) => c.trim()).filter(Boolean)
+  void (async () => {
+    for (const chunk of chunks) {
+      if (s.stopped) return
+      let played = false
+      try {
+        const ctrl = new AbortController()
+        s.abort = ctrl
+        const res = await fetch(TTS_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: chunk.slice(0, 200), lang }),
+          signal: ctrl.signal,
+        })
+        if (!res.ok) throw new Error('tts ' + res.status)
+        const blob = await res.blob()
+        if (!blob.size || s.stopped) throw new Error('tts empty')
+        const url = URL.createObjectURL(blob)
+        await new Promise<void>((resolve, reject) => {
+          const a = ensureAudio()
+          let settled = false
+          const done = (err?: Error) => {
+            if (settled) return; settled = true
+            a.onended = null; a.onerror = null; s.endResolve = null
+            URL.revokeObjectURL(url)
+            if (err) reject(err); else resolve()
+          }
+          s.endResolve = () => done()
+          a.onended = () => done()
+          a.onerror = () => done(new Error('audio error'))
+          a.src = url
+          const pr = a.play()
+          if (pr) pr.catch((e) => done(e as Error))
+        })
+        played = true
+      } catch { /* fall through to phone voice */ }
+      if (!played && !s.stopped) await fallbackSpeak(chunk, lang, s)
+    }
+    if (activeSpeech === s) { activeSpeech = null; onState?.(false) }
+  })()
+}
+
+/** Unlock audio + speech inside a user tap (Android Chrome only allows
+ * playback unlocked by a gesture). Call from tap handlers. */
 export function unlockSpeech() {
+  try {
+    const a = ensureAudio()
+    a.muted = true
+    a.src = SILENT_WAV
+    const pr = a.play()
+    if (pr) pr.then(() => { a.pause(); a.muted = false; a.removeAttribute('src') }).catch(() => { a.muted = false })
+    else a.muted = false
+  } catch { /* ignore */ }
   try {
     const synth = window.speechSynthesis
     if (!synth) return
