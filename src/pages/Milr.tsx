@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useNavigate } from 'react-router-dom'
 import { Copy, Check, Mic, Plus, Send, Sparkles, Square } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
-import { parseMilrCommand, commandLang, voiceErrorMessage, destinationFromText, COMMAND_EXAMPLES } from '../lib/milrCommands'
+import { parseMilrCommand, commandLang, destinationFromText, COMMAND_EXAMPLES } from '../lib/milrCommands'
+import { speakText, startVoiceRecognition, type VoiceSession } from '../lib/voice'
 import {
   adjustAutoScrollSpeed, isAutoScrolling, prefersReducedMotion,
   requestAutoScroll, stopAutoScroll,
@@ -77,7 +78,8 @@ export default function Milr() {
   const [voiceNote, setVoiceNote] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const recognitionRef = useRef<{ stop: () => void } | null>(null)
+  const recognitionRef = useRef<VoiceSession | null>(null)
+  const pendingDoneRef = useRef(false)
   const busyRef = useRef(false)
 
   useEffect(() => {
@@ -91,13 +93,26 @@ export default function Milr() {
   }, [messages, sending, waitNote, streamText, voiceNote])
 
   function speak(text: string, lang: 'bn' | 'en') {
-    try {
-      const u = new SpeechSynthesisUtterance(text.replace(/[😊🎉✅…]/g, ''))
-      u.lang = lang === 'bn' ? 'bn-BD' : 'en-US'
-      u.rate = 0.98
-      window.speechSynthesis?.speak(u)
-    } catch { /* voice is a bonus, never a blocker */ }
+    speakText(text, lang)
   }
+
+  // A command spoken into the floating mic on another page (post/message
+  // draft, help, ordinary question) arrives here for its confirmation
+  // card / answer — same pipeline as typing it in this chat.
+  useEffect(() => {
+    if (pendingDoneRef.current) return
+    pendingDoneRef.current = true
+    let pending = ''
+    try {
+      pending = sessionStorage.getItem('rifav_milr_pending_command') || ''
+      sessionStorage.removeItem('rifav_milr_pending_command')
+    } catch { /* ignore */ }
+    if (pending.trim()) {
+      const t = window.setTimeout(() => void send(pending.trim(), true), 350)
+      return () => window.clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   function updateCard(index: number, card: Card) {
     setMessages((prev) => prev.map((m, i) => (i === index ? { ...m, card } : m)))
@@ -396,91 +411,17 @@ export default function Milr() {
   function startVoice() {
     if (listening) {
       recognitionRef.current?.stop()
+      setListening(false)
+      setVoiceNote('')
       return
     }
-    const w = window as unknown as Record<string, unknown>
-    const Ctor = (w.SpeechRecognition || w.webkitSpeechRecognition) as
-      | (new () => Record<string, unknown>) | undefined
-    if (!Ctor) {
-      setVoiceNote(voiceErrorMessage('unsupported'))
-      return
-    }
-    // Start recognition IMMEDIATELY inside the tap (user gesture). Do not
-    // pre-open getUserMedia: awaiting it loses the gesture and holding the
-    // mic stream can block recognition on Chrome/Android — the browser
-    // asks for mic permission itself when recognition starts.
-    let settled = false
-    let triedEnglish = false
-    const launch = (lang: string) => {
-      const rec = new Ctor() as {
-        lang: string; interimResults: boolean; continuous: boolean
-        onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null
-        onerror: ((e: { error: string }) => void) | null
-        onend: (() => void) | null
-        start: () => void; stop: () => void
-      }
-      rec.lang = lang
-      rec.interimResults = true
-      rec.continuous = false
-      const timer = window.setTimeout(() => {
-        if (!settled) {
-          settled = true
-          try { rec.stop() } catch { /* already stopped */ }
-          setListening(false)
-          setVoiceNote(voiceErrorMessage('no-speech'))
-        }
-      }, 9000)
-      rec.onresult = (e) => {
-        let interim = ''
-        let finalText = ''
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const r = e.results[i]
-          if (r.isFinal) finalText += r[0].transcript
-          else interim += r[0].transcript
-        }
-        if (interim.trim()) setVoiceNote(`🎤 ${interim.trim()}…`)
-        if (finalText.trim() && !settled) {
-          settled = true
-          window.clearTimeout(timer)
-          setListening(false)
-          setVoiceNote('')
-          void send(finalText.trim(), true)
-        }
-      }
-      rec.onerror = (e) => {
-        window.clearTimeout(timer)
-        if (settled) return
-        // bn-BD recognition is missing on some phones — one fresh English try.
-        if (!triedEnglish && (e.error === 'language-not-supported' || e.error === 'no-speech' || e.error === 'network')) {
-          triedEnglish = true
-          launch('en-US')
-          return
-        }
-        settled = true
-        setListening(false)
-        setVoiceNote(voiceErrorMessage(e.error))
-      }
-      rec.onend = () => {
-        if (!settled && !triedEnglish) return // English retry may be starting
-        if (!settled) {
-          settled = true
-          window.clearTimeout(timer)
-          setListening(false)
-          setVoiceNote((prev) => prev || voiceErrorMessage('no-speech'))
-        }
-      }
-      recognitionRef.current = rec
-      try {
-        setListening(true)
-        setVoiceNote('')
-        rec.start()
-      } catch {
-        settled = true
-        setListening(false)
-        setVoiceNote(voiceErrorMessage('start-failed'))
-      }
-    }
-    launch('bn-BD')
+    setVoiceNote('')
+    recognitionRef.current = startVoiceRecognition({
+      onListeningChange: setListening,
+      onInterim: (text) => setVoiceNote(`🎤 ${text}…`),
+      onFinal: (text) => { setVoiceNote(''); void send(text, true) },
+      onError: (message) => setVoiceNote(message),
+    })
   }
 
   function onSubmit(e: FormEvent) {

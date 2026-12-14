@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Heart, MessageCircle, Plus, Send, Sparkles, Trash2, X } from 'lucide-react'
+import { ChevronsDown, Heart, MessageCircle, Plus, Send, Sparkles, Square, Trash2, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import {
+  getAutoScrollState, startAutoScroll, stopAutoScroll,
+  subscribeAutoScroll, type AutoScrollState,
+} from '../lib/autoScroll'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type PostWithAuthor, type Profile, type StoryCommentWithAuthor, type StoryWithAuthor } from '../types/database'
@@ -14,6 +18,67 @@ import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 
 const PAGE_SIZE = 10
+
+/**
+ * Auto-scroll toggle on the Home feed (Rifat approved 2026-12-14): tap
+ * and the feed slowly keeps scrolling hands-free (same engine + pill as
+ * the Milr voice command "ফিড স্ক্রল করো"); tap again, the pill's Stop,
+ * or touching the screen stops it. Reduced-motion asks first.
+ */
+function AutoScrollToggle() {
+  const [s, setS] = useState<AutoScrollState>(getAutoScrollState)
+  const [askForce, setAskForce] = useState(false)
+
+  useEffect(() => subscribeAutoScroll(setS), [])
+  useEffect(() => { if (s.running) setAskForce(false) }, [s.running])
+
+  return (
+    <div data-autoscroll-pill className="flex items-center justify-between gap-3 px-1">
+      <p className="min-w-0 truncate text-[13px] font-medium text-zinc-500">
+        {askForce
+          ? 'Reduced motion is on — start anyway?'
+          : 'Hands-free reading, slow and steady'}
+      </p>
+      {askForce && !s.running ? (
+        <span className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            className="rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3.5 py-1.5 text-[13px] font-bold text-white shadow-soft transition active:scale-95"
+            onClick={() => { startAutoScroll({ force: true }); setAskForce(false) }}
+          >
+            Start anyway
+          </button>
+          <button
+            type="button"
+            aria-label="Cancel auto-scroll"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-300 text-zinc-500 transition active:scale-90 dark:border-zinc-700"
+            onClick={() => setAskForce(false)}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          aria-pressed={s.running}
+          className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-bold shadow-soft transition active:scale-95 ${
+            s.running
+              ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+              : 'bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] text-white hover:opacity-95'
+          }`}
+          onClick={() => {
+            if (s.running) stopAutoScroll('manual')
+            else if (!startAutoScroll()) setAskForce(true)
+          }}
+        >
+          {s.running
+            ? <><Square className="h-3.5 w-3.5" /> Stop scrolling</>
+            : <><ChevronsDown className="h-4 w-4" /> Auto-scroll</>}
+        </button>
+      )}
+    </div>
+  )
+}
 
 function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   const { user, profile } = useAuth()
@@ -545,6 +610,7 @@ export default function Feed() {
       <div className="mx-auto w-full max-w-2xl space-y-3">
         <h1 className="sr-only">Your feed</h1>
         <VibesStrip onAddVibe={openStoryComposer} />
+        <AutoScrollToggle />
         <div ref={composerRef} className="scroll-mt-20">
           <PostComposer mode={composerMode} onModeChange={setComposerMode} />
         </div>
