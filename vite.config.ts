@@ -8,11 +8,15 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: false, // registered manually in src/main.tsx with update-reload
       includeAssets: ['favicon.png', 'logo.png', 'icons/icon-192.png', 'icons/apple-touch-icon.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'],
       manifest: false, // we ship a hand-written public/manifest.webmanifest
       workbox: {
         // Adds Web Push handlers (push + notificationclick) to the generated worker.
         importScripts: ['/push-handler.js'],
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         // SPA fallback: in-app routes load the app shell. This used to point at
         // '/offline.html', so EVERY direct navigation (even online, even to real
         // files like the Google verification page) was answered with the
