@@ -1,31 +1,42 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Copy, Check, Plus, Send, Sparkles } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Copy, Check, Mic, Plus, Send, Sparkles, Square } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
+import { parseMilrCommand, commandLang, COMMAND_EXAMPLES } from '../lib/milrCommands'
+import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
+import type { Profile } from '../types/database'
 
 /**
- * Milr inside Rifav — the in-app AI guide: knows Rifav deeply, explains
- * how to use everything and how to grow, and helps write posts. Milr is
- * also a standalone AI app (voice, images, web search there); here it is
- * fast text help. Free for everyone, guests included, no login needed.
- * English-only UI, like the rest of Rifav; replies match the user's
- * language (Bengali in, Bengali out).
+ * Milr inside Rifav — AI guide + Milr Commands (2026-12-14): say or write
+ * a command in English / বাংলা / romanized Bengali and Milr does it inside
+ * Rifav (open pages, draft a post, draft a message — always confirmed
+ * before anything is sent). Voice input via Web Speech API.
+ * English-only UI; replies match the user's language.
  */
 
 const HISTORY_KEY = 'rifav_milr_history'
 
 const CHIPS = [
+  'Open Reels',
   'How do I grow on Rifav?',
   'Write a post for me',
   'How do I lock my profile?',
   'How do I create a group?',
   'Give me a Reel idea',
-  'Translate my post',
 ]
 
 const WELCOME =
-  'Hi, I am Milr 😊 Your AI guide inside Rifav — free for everyone.\n\nAsk me how anything on Rifav works, how to grow your profile, or let me write a post, caption or bio for you. You can write in English or বাংলা.'
+  'Hi, I am Milr 😊 Your AI guide inside Rifav — free for everyone.\n\nAsk me anything, or give me a command: "Open Reels", "আমার প্রোফাইলে যাও", "Write a post: ..." — tap the mic and just say it. I always ask before posting or sending anything.'
 
-function loadHistory(): MilrMessage[] {
+type Card =
+  | { type: 'nav'; path: string; label: string }
+  | { type: 'postDraft'; text: string; state: 'pending' | 'posting' | 'done' | 'cancelled' }
+  | { type: 'messageDraft'; who: string; text: string; state: 'resolving' | 'choose' | 'pending' | 'sending' | 'done' | 'cancelled' | 'notfound'; person?: Profile; choices?: Profile[] }
+
+type LocalMessage = MilrMessage & { card?: Card }
+
+function loadHistory(): LocalMessage[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') as MilrMessage[]
     return Array.isArray(parsed) ? parsed.filter((m) => m && m.text) : []
@@ -47,30 +58,228 @@ function MilrAvatar({ size = 'md' }: { size?: 'sm' | 'md' }) {
 }
 
 export default function Milr() {
-  const [messages, setMessages] = useState<MilrMessage[]>(loadHistory)
+  const navigate = useNavigate()
+  const { user, profile } = useAuth()
+  const [messages, setMessages] = useState<LocalMessage[]>(loadHistory)
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [waitNote, setWaitNote] = useState('')
   const [streamText, setStreamText] = useState('')
   const [copied, setCopied] = useState(-1)
+  const [listening, setListening] = useState(false)
+  const [voiceNote, setVoiceNote] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const recognitionRef = useRef<{ stop: () => void } | null>(null)
+  const busyRef = useRef(false)
 
   useEffect(() => {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(messages.slice(-40)))
+    const plain = messages.map(({ role, text }) => ({ role, text }))
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(plain.slice(-40)))
   }, [messages])
 
   useEffect(() => {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [messages, sending, waitNote, streamText])
+  }, [messages, sending, waitNote, streamText, voiceNote])
 
-  async function send(text: string) {
+  function speak(text: string, lang: 'bn' | 'en') {
+    try {
+      const u = new SpeechSynthesisUtterance(text.replace(/[😊🎉✅…]/g, ''))
+      u.lang = lang === 'bn' ? 'bn-BD' : 'en-US'
+      u.rate = 0.98
+      window.speechSynthesis?.speak(u)
+    } catch { /* voice is a bonus, never a blocker */ }
+  }
+
+  function updateCard(index: number, card: Card) {
+    setMessages((prev) => prev.map((m, i) => (i === index ? { ...m, card } : m)))
+  }
+
+  async function resolvePerson(who: string): Promise<Profile[]> {
+    const clean = who.replace(/^@/, '').trim()
+    const { data: exact } = await supabase
+      .from('profiles').select('*').ilike('username', clean).limit(1)
+    if (exact && exact.length === 1) return exact as Profile[]
+    const { data } = await supabase
+      .from('profiles').select('*')
+      .or(`username.ilike.%${clean}%,display_name.ilike.%${clean}%`)
+      .limit(5)
+    return (data ?? []) as Profile[]
+  }
+
+  /** Returns true when the input was handled as a command. */
+  async function handleCommand(text: string, base: LocalMessage[], viaVoice: boolean): Promise<boolean> {
+    const cmd = parseMilrCommand(text)
+    if (!cmd) return false
+    const lang = commandLang(text)
+    const bn = lang === 'bn'
+    const reply = (replyText: string, card?: Card) => {
+      setMessages([...base, { role: 'model', text: replyText, card }])
+      if (viaVoice) speak(replyText, lang)
+    }
+
+    if (cmd.kind === 'blocked') {
+      reply(bn
+        ? 'দুঃখিত, এই কাজটা আমি এখনো করতে পারি না — অ্যাকাউন্ট, পাসওয়ার্ড বা ডিলিটের মতো সংবেদনশীল কাজ তোমাকে নিজে Settings থেকে করতে হবে। পেজ খোলা, পোস্ট বা মেসেজের খসড়া বানানো — এসব আমি করে দিতে পারি 😊'
+        : "I can't do that yet — sensitive things like deleting, passwords or account settings stay in your own hands in Settings. I can open pages and draft posts or messages for you 😊")
+      return true
+    }
+
+    if (cmd.kind === 'help') {
+      reply((bn ? 'আমাকে কমান্ড দিতে পারো, যেমন:\n' : 'You can give me commands like:\n') +
+        COMMAND_EXAMPLES.map((e) => `• ${e}`).join('\n') +
+        (bn ? '\nপোস্ট বা মেসেজ পাঠানোর আগে আমি সবসময় তোমার অনুমতি নেব।' : '\nI always ask for your confirmation before posting or sending.'))
+      return true
+    }
+
+    if (cmd.kind === 'navigate') {
+      if (cmd.needsAuth && !user) {
+        reply(bn
+          ? `${cmd.labelBn} খুলতে লগইন লাগবে। লগইন করে আবার বলো 😊`
+          : `You need to log in to open ${cmd.labelEn}. Log in and ask me again 😊`,
+          { type: 'nav', path: '/login', label: 'Log in' })
+        return true
+      }
+      const path = cmd.ownProfile && profile ? `/profile/${profile.username}` : cmd.path
+      const label = bn ? cmd.labelBn : cmd.labelEn
+      reply(bn ? `${label} খুলছি…` : `Opening ${label}…`,
+        { type: 'nav', path, label: bn ? `${label} খোলো` : `Open ${label}` })
+      setTimeout(() => navigate(path), 1100)
+      return true
+    }
+
+    if (cmd.kind === 'postDraft') {
+      if (!user) {
+        reply(bn
+          ? 'পোস্ট করতে লগইন লাগবে। লগইন করে আবার বলো, খসড়া বানিয়ে দেব 😊'
+          : 'You need to log in to post. Log in and ask me again — I will draft it for you 😊',
+          { type: 'nav', path: '/login', label: 'Log in' })
+        return true
+      }
+      reply(bn ? 'তোমার পোস্টের খসড়া তৈরি। ঠিক থাকলে Post now চাপো:' : 'Here is your post draft. Tap Post now if it looks right:',
+        { type: 'postDraft', text: cmd.text, state: 'pending' })
+      return true
+    }
+
+    if (cmd.kind === 'messageDraft') {
+      if (!user) {
+        reply(bn ? 'মেসেজ পাঠাতে লগইন লাগবে।' : 'You need to log in to send messages.',
+          { type: 'nav', path: '/login', label: 'Log in' })
+        return true
+      }
+      const index = base.length
+      reply(bn ? `${cmd.who}-কে খুঁজছি…` : `Finding ${cmd.who}…`,
+        { type: 'messageDraft', who: cmd.who, text: cmd.text, state: 'resolving' })
+      const people = (await resolvePerson(cmd.who)).filter((p) => p.id !== user.id)
+      if (people.length === 0) {
+        updateCard(index, { type: 'messageDraft', who: cmd.who, text: cmd.text, state: 'notfound' })
+        setMessages((prev) => prev.map((m, i) => i === index
+          ? { ...m, text: bn ? `"${cmd.who}" নামে কাউকে পেলাম না। Messages খুলে নিজে বেছে নাও:` : `I could not find "${cmd.who}". Open Messages and pick the person:` }
+          : m))
+      } else if (people.length === 1) {
+        updateCard(index, { type: 'messageDraft', who: cmd.who, text: cmd.text, state: 'pending', person: people[0] })
+        setMessages((prev) => prev.map((m, i) => i === index
+          ? { ...m, text: bn ? `${people[0].display_name} (@${people[0].username})-কে এই মেসেজটা পাঠাব?` : `Send this message to ${people[0].display_name} (@${people[0].username})?` }
+          : m))
+      } else {
+        updateCard(index, { type: 'messageDraft', who: cmd.who, text: cmd.text, state: 'choose', choices: people })
+        setMessages((prev) => prev.map((m, i) => i === index
+          ? { ...m, text: bn ? 'একই নামে কয়েকজন আছে — কাকে পাঠাব বেছে নাও:' : 'A few people match — pick who should get it:' }
+          : m))
+      }
+      return true
+    }
+    return false
+  }
+
+  async function confirmPost(index: number, card: Extract<Card, { type: 'postDraft' }>) {
+    if (!user || card.state !== 'pending' || busyRef.current) return
+    busyRef.current = true
+    updateCard(index, { ...card, state: 'posting' })
+    const { error } = await supabase.from('posts').insert({
+      author_id: user.id,
+      content: card.text,
+      kind: 'post',
+      visibility: 'public',
+      group_id: null,
+      published_at: new Date().toISOString(),
+    })
+    busyRef.current = false
+    if (error) {
+      updateCard(index, { ...card, state: 'pending' })
+      setMessages((prev) => [...prev, { role: 'model', text: `Post failed: ${error.message}. Please try again.` }])
+      return
+    }
+    updateCard(index, { ...card, state: 'done' })
+    setMessages((prev) => [...prev, {
+      role: 'model',
+      text: commandLang(card.text) === 'bn' ? 'পোস্ট হয়ে গেছে 🎉' : 'Posted 🎉',
+      card: { type: 'nav', path: '/', label: 'See it on Home' },
+    }])
+  }
+
+  async function confirmMessage(index: number, card: Extract<Card, { type: 'messageDraft' }>) {
+    if (!user || !card.person || card.state !== 'pending' || busyRef.current) return
+    busyRef.current = true
+    updateCard(index, { ...card, state: 'sending' })
+    try {
+      // Reuse an existing direct conversation when there is one.
+      let convId: string | null = null
+      const { data: theirMemberships } = await supabase
+        .from('conversation_members').select('conversation_id').eq('user_id', card.person.id)
+      const ids = (theirMemberships ?? []).map((r) => r.conversation_id as string)
+      if (ids.length > 0) {
+        const { data: convs } = await supabase
+          .from('conversations').select('id').in('id', ids).eq('kind', 'direct')
+        for (const conv of convs ?? []) {
+          const { data: mine } = await supabase
+            .from('conversation_members').select('user_id')
+            .eq('conversation_id', conv.id).eq('user_id', user.id).maybeSingle()
+          if (mine) { convId = conv.id as string; break }
+        }
+      }
+      if (!convId) {
+        const { data: followsBack } = await supabase.from('follows')
+          .select('follower_id').eq('follower_id', card.person.id).eq('following_id', user.id).maybeSingle()
+        convId = crypto.randomUUID()
+        const { error } = await supabase.from('conversations')
+          .insert({ id: convId, kind: 'direct', created_by: user.id, is_request: !followsBack })
+        if (error) throw error
+        const { error: memberError } = await supabase.from('conversation_members').insert([
+          { conversation_id: convId, user_id: user.id },
+          { conversation_id: convId, user_id: card.person.id },
+        ])
+        if (memberError) throw memberError
+      }
+      const { error: msgError } = await supabase.from('messages').insert({
+        conversation_id: convId, sender_id: user.id, content: card.text,
+      })
+      if (msgError) throw msgError
+      updateCard(index, { ...card, state: 'done' })
+      setMessages((prev) => [...prev, {
+        role: 'model',
+        text: commandLang(card.text) === 'bn' ? 'মেসেজ পাঠানো হয়েছে ✅' : 'Message sent ✅',
+        card: { type: 'nav', path: `/messages/${convId}`, label: 'Open chat' },
+      }])
+    } catch (e) {
+      updateCard(index, { ...card, state: 'pending' })
+      setMessages((prev) => [...prev, {
+        role: 'model',
+        text: `Message not sent: ${e instanceof Error ? e.message : 'please try again.'}`,
+      }])
+    } finally {
+      busyRef.current = false
+    }
+  }
+
+  async function send(text: string, viaVoice = false) {
     const trimmed = text.trim()
     if (!trimmed || sending) return
-    const next: MilrMessage[] = [...messages, { role: 'user', text: trimmed }]
+    const next: LocalMessage[] = [...messages, { role: 'user', text: trimmed }]
     setMessages(next)
     setInput('')
+    if (await handleCommand(trimmed, next, viaVoice)) return
     if (milrDailyCount() >= MILR_DAILY_LIMIT) {
       setMessages([...next, { role: 'model', text: "I have reached today's free message limit 😴 Let's talk again tomorrow!" }])
       return
@@ -79,8 +288,9 @@ export default function Milr() {
     setStreamText('')
     setWaitNote('Milr is thinking…')
     try {
+      const plain = next.map(({ role, text: t }) => ({ role, text: t }))
       const reply = await askMilr(
-        next,
+        plain,
         (secondsLeft, busy) => {
           setWaitNote(
             busy
@@ -94,6 +304,7 @@ export default function Milr() {
         },
       )
       setMessages([...next, { role: 'model', text: reply }])
+      if (viaVoice) speak(reply, commandLang(trimmed))
     } catch {
       setMessages([
         ...next,
@@ -109,6 +320,66 @@ export default function Milr() {
       setStreamText('')
       setWaitNote('')
       inputRef.current?.focus()
+    }
+  }
+
+  async function startVoice() {
+    if (listening) {
+      recognitionRef.current?.stop()
+      return
+    }
+    const w = window as unknown as Record<string, unknown>
+    const Ctor = (w.SpeechRecognition || w.webkitSpeechRecognition) as
+      | (new () => Record<string, unknown>) | undefined
+    if (!Ctor) {
+      setVoiceNote('Voice is not supported in this browser — please use Chrome, or type your command.')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      stream.getTracks().forEach((t) => t.stop())
+    } catch {
+      setVoiceNote('Microphone is blocked 🎤 Tap the 🔒 icon in the address bar → Permissions → Microphone → Allow, then tap the mic again.')
+      return
+    }
+    setVoiceNote('')
+    const rec = new Ctor() as {
+      lang: string; interimResults: boolean; continuous: boolean
+      onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
+      onerror: ((e: { error: string }) => void) | null
+      onend: (() => void) | null
+      start: () => void; stop: () => void
+    }
+    rec.lang = 'bn-BD'
+    rec.interimResults = false
+    rec.continuous = false
+    let got = false
+    rec.onresult = (e) => {
+      const transcript = e.results?.[0]?.[0]?.transcript?.trim()
+      if (transcript) {
+        got = true
+        setListening(false)
+        void send(transcript, true)
+      }
+    }
+    rec.onerror = (e) => {
+      setListening(false)
+      if (e.error === 'not-allowed') {
+        setVoiceNote('Microphone is blocked 🎤 Tap the 🔒 icon in the address bar → Permissions → Microphone → Allow, then tap the mic again.')
+      } else if (!got) {
+        // bn-BD recognition is missing on some phones — retry in English.
+        rec.lang = 'en-US'
+        try { setListening(true); rec.start() } catch { setVoiceNote('Could not hear that — please try again or type it.') }
+      }
+    }
+    rec.onend = () => setListening(false)
+    recognitionRef.current = rec
+    try {
+      setListening(true)
+      rec.start()
+    } catch {
+      setListening(false)
+      setVoiceNote('Could not start voice — please try again or type it.')
     }
   }
 
@@ -130,12 +401,80 @@ export default function Milr() {
     setTimeout(() => setCopied(-1), 1500)
   }
 
-  const shown: MilrMessage[] = messages.length === 0 ? [{ role: 'model', text: WELCOME }] : messages
+  function renderCard(card: Card, index: number) {
+    if (card.type === 'nav') {
+      return (
+        <button
+          type="button"
+          className="mt-2 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-4 py-2 text-sm font-bold text-white shadow-soft transition active:scale-95"
+          onClick={() => navigate(card.path)}
+        >
+          {card.label} →
+        </button>
+      )
+    }
+    if (card.type === 'postDraft') {
+      return (
+        <div className="mt-2 rounded-2xl border border-[#ff6402]/40 bg-white p-3 dark:bg-zinc-900">
+          <p className="whitespace-pre-wrap break-words text-[15px]">{card.text}</p>
+          {card.state === 'pending' && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" className="rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-4 py-2 text-sm font-bold text-white active:scale-95"
+                onClick={() => void confirmPost(index, card)}>Post now</button>
+              <button type="button" className="rounded-full border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-zinc-700"
+                onClick={() => { setInput(`Write a post: ${card.text}`); updateCard(index, { ...card, state: 'cancelled' }); inputRef.current?.focus() }}>Edit</button>
+              <button type="button" className="rounded-full border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-zinc-700"
+                onClick={() => updateCard(index, { ...card, state: 'cancelled' })}>Cancel</button>
+            </div>
+          )}
+          {card.state === 'posting' && <p className="mt-2 text-sm text-zinc-500">Posting…</p>}
+          {card.state === 'done' && <p className="mt-2 text-sm font-semibold text-green-600">✅ Posted</p>}
+          {card.state === 'cancelled' && <p className="mt-2 text-sm text-zinc-500">Cancelled</p>}
+        </div>
+      )
+    }
+    // messageDraft
+    return (
+      <div className="mt-2 rounded-2xl border border-[#ff6402]/40 bg-white p-3 dark:bg-zinc-900">
+        <p className="whitespace-pre-wrap break-words text-[15px]">“{card.text}”</p>
+        {card.state === 'resolving' && <p className="mt-2 text-sm text-zinc-500">Finding…</p>}
+        {card.state === 'choose' && card.choices && (
+          <div className="mt-3 flex flex-col gap-2">
+            {card.choices.map((p) => (
+              <button key={p.id} type="button"
+                className="rounded-xl border border-zinc-300 px-3 py-2 text-left text-sm font-semibold dark:border-zinc-700"
+                onClick={() => updateCard(index, { ...card, state: 'pending', person: p })}>
+                {p.display_name} <span className="text-zinc-500">@{p.username}</span>
+              </button>
+            ))}
+            <button type="button" className="rounded-full border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-zinc-700"
+              onClick={() => updateCard(index, { ...card, state: 'cancelled' })}>Cancel</button>
+          </div>
+        )}
+        {card.state === 'pending' && card.person && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className="rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-4 py-2 text-sm font-bold text-white active:scale-95"
+              onClick={() => void confirmMessage(index, card)}>Send to {card.person.display_name}</button>
+            <button type="button" className="rounded-full border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-zinc-700"
+              onClick={() => updateCard(index, { ...card, state: 'cancelled' })}>Cancel</button>
+          </div>
+        )}
+        {card.state === 'sending' && <p className="mt-2 text-sm text-zinc-500">Sending…</p>}
+        {card.state === 'done' && <p className="mt-2 text-sm font-semibold text-green-600">✅ Sent</p>}
+        {card.state === 'cancelled' && <p className="mt-2 text-sm text-zinc-500">Cancelled</p>}
+        {card.state === 'notfound' && (
+          <button type="button" className="mt-3 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-4 py-2 text-sm font-bold text-white active:scale-95"
+            onClick={() => navigate('/messages')}>Open Messages →</button>
+        )}
+      </div>
+    )
+  }
+
+  const shown: LocalMessage[] = messages.length === 0 ? [{ role: 'model', text: WELCOME }] : messages
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col">
       <div className="card flex min-h-[calc(100dvh-11rem)] flex-col overflow-hidden md:min-h-[calc(100dvh-8rem)]">
-        {/* Header */}
         <div className="flex items-center gap-3 border-b border-zinc-200/80 px-4 py-3 dark:border-zinc-800">
           <MilrAvatar />
           <div className="min-w-0 flex-1">
@@ -147,7 +486,7 @@ export default function Milr() {
             </h1>
             <p className="truncate text-xs text-zinc-500">
               <span className="mr-1 inline-block h-2 w-2 rounded-full bg-green-500" />
-              Your Rifav AI guide • Free
+              Your Rifav AI guide • Say it, Milr does it
             </p>
           </div>
           <button
@@ -160,7 +499,6 @@ export default function Milr() {
           </button>
         </div>
 
-        {/* Messages */}
         <div ref={scrollRef} className="flex flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-4 sm:px-4">
           {shown.map((m, i) =>
             m.role === 'user' ? (
@@ -174,6 +512,7 @@ export default function Milr() {
                 <MilrAvatar size="sm" />
                 <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[18px] rounded-bl-md bg-zinc-100 px-3.5 py-2.5 text-[15px] leading-relaxed dark:bg-zinc-800">
                   {m.text}
+                  {m.card && renderCard(m.card, i)}
                 </div>
                 <button
                   type="button"
@@ -207,27 +546,38 @@ export default function Milr() {
               </div>
             </div>
           )}
+          {listening && (
+            <p className="text-center text-sm font-semibold text-[#ff6402]">🎤 Listening… speak now</p>
+          )}
+          {voiceNote && <p className="text-center text-sm text-zinc-500">{voiceNote}</p>}
         </div>
 
-        {/* Quick chips */}
         <div className="flex flex-wrap gap-2 px-3.5 pb-2 sm:px-4">
           {CHIPS.map((chip) => (
             <button
               key={chip}
               type="button"
               className="rounded-full border border-zinc-300 px-3 py-1.5 text-[13px] font-medium transition hover:border-[#ff6402] hover:text-[#ff6402] dark:border-zinc-700"
-              onClick={() => {
-                setInput(chip)
-                inputRef.current?.focus()
-              }}
+              onClick={() => void send(chip)}
             >
               {chip}
             </button>
           ))}
         </div>
 
-        {/* Composer */}
         <form onSubmit={onSubmit} className="flex items-end gap-2 px-3.5 pb-3.5 sm:px-4">
+          <button
+            type="button"
+            onClick={() => void startVoice()}
+            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full border transition active:scale-95 ${
+              listening
+                ? 'border-red-500 bg-red-500 text-white'
+                : 'border-zinc-300 text-[#ff6402] hover:border-[#ff6402] dark:border-zinc-700'
+            }`}
+            aria-label={listening ? 'Stop listening' : 'Voice command'}
+          >
+            {listening ? <Square className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+          </button>
           <label className="sr-only" htmlFor="milr-input">Message Milr</label>
           <textarea
             id="milr-input"
@@ -236,7 +586,7 @@ export default function Milr() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Ask Milr anything…"
+            placeholder="Ask Milr, or say a command…"
             className="max-h-32 flex-1 resize-none rounded-[18px] border border-zinc-300 bg-white px-4 py-3 text-base outline-none transition placeholder:text-zinc-400 focus:border-[#ff6402] dark:border-zinc-700 dark:bg-zinc-900"
           />
           <button
@@ -250,7 +600,7 @@ export default function Milr() {
         </form>
       </div>
       <p className="px-2 pb-1 pt-2 text-center text-[11px] text-zinc-400">
-        Free inside Rifav • Milr can make mistakes — check important information
+        Free inside Rifav • Milr asks before posting or sending • Milr can make mistakes
       </p>
     </div>
   )
