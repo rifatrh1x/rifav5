@@ -50,14 +50,14 @@ export default function AutoScrollPill() {
   return (
     <div
       data-autoscroll-pill
-      className="fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-zinc-900/90 py-1.5 pl-4 pr-1.5 text-white shadow-soft backdrop-blur dark:bg-white/90 dark:text-zinc-900 md:bottom-6"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 items-center gap-1 rounded-full bg-zinc-900/90 py-1 pl-3 pr-1 text-white shadow-soft backdrop-blur dark:bg-white/90 dark:text-zinc-900 sm:gap-1.5 sm:py-1.5 sm:pl-4 sm:pr-1.5 md:bottom-6"
       role="status"
       aria-label={s.running || s.pending ? 'Auto-scrolling the feed' : 'Reached the end of the feed'}
     >
       {s.running || s.pending ? (
         <>
           <ChevronsDown className="h-4 w-4 animate-bounce text-[#ff8a3d]" aria-hidden />
-          <span className="whitespace-nowrap text-[13px] font-semibold">
+          <span className="hidden whitespace-nowrap text-[13px] font-semibold sm:inline">
             {s.running ? 'Auto-scrolling' : 'Starting…'}
           </span>
           <button
