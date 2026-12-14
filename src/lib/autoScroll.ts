@@ -2,7 +2,7 @@
  * Milr auto-scroll (Rifat approved 2026-12-14): say "ফিড স্ক্রল করো" /
  * "scroll the feed" to Milr and the Home feed (all posts) slowly keeps
  * scrolling on its own, hands-free. Singleton engine:
- *  - requestAnimationFrame, ~40 px/s default (adjustable 10–160 px/s)
+ *  - requestAnimationFrame, ~80 px/s default (adjustable 10–480 px/s)
  *  - any user touch / wheel / keypress stops it — never fight the user
  *    (the floating pill's own buttons are exempt)
  *  - pauses at the bottom while the feed loads more; stops with a
@@ -26,9 +26,9 @@ export interface AutoScrollState {
   lastStopReason: AutoScrollStopReason | null
 }
 
-export const AUTO_SCROLL_DEFAULT_SPEED = 40
+export const AUTO_SCROLL_DEFAULT_SPEED = 80
 export const AUTO_SCROLL_MIN_SPEED = 10
-export const AUTO_SCROLL_MAX_SPEED = 160
+export const AUTO_SCROLL_MAX_SPEED = 480
 
 let state: AutoScrollState = {
   running: false,
