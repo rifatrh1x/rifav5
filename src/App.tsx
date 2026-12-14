@@ -3,6 +3,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-r
 import { useAuth } from './context/AuthContext'
 import { GuestGateProvider } from './context/GuestGate'
 import Layout from './components/Layout'
+import AutoScrollPill from './components/AutoScrollPill'
 import { PageSkeleton } from './components/Skeletons'
 
 const Login = lazy(() => import('./pages/Login'))
@@ -229,6 +230,7 @@ export default function App() {
         </Routes>
       </Suspense>
       </PageErrorBoundary>
+      <AutoScrollPill />
     </GuestGateProvider>
   )
 }
