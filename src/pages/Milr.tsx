@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useNavigate } from 'react-router-dom'
 import { Copy, Check, Mic, Plus, Send, Sparkles, Square } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
-import { parseMilrCommand, commandLang, COMMAND_EXAMPLES } from '../lib/milrCommands'
+import { parseMilrCommand, commandLang, voiceErrorMessage, COMMAND_EXAMPLES } from '../lib/milrCommands'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { Profile } from '../types/database'
@@ -110,7 +110,7 @@ export default function Milr() {
 
   /** Returns true when the input was handled as a command. */
   async function handleCommand(text: string, base: LocalMessage[], viaVoice: boolean): Promise<boolean> {
-    const cmd = parseMilrCommand(text)
+    const cmd = parseMilrCommand(text, base.slice(0, -1).slice(-8).map((m) => m.text))
     if (!cmd) return false
     const lang = commandLang(text)
     const bn = lang === 'bn'
@@ -323,7 +323,7 @@ export default function Milr() {
     }
   }
 
-  async function startVoice() {
+  function startVoice() {
     if (listening) {
       recognitionRef.current?.stop()
       return
@@ -332,55 +332,85 @@ export default function Milr() {
     const Ctor = (w.SpeechRecognition || w.webkitSpeechRecognition) as
       | (new () => Record<string, unknown>) | undefined
     if (!Ctor) {
-      setVoiceNote('Voice is not supported in this browser — please use Chrome, or type your command.')
+      setVoiceNote(voiceErrorMessage('unsupported'))
       return
     }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      stream.getTracks().forEach((t) => t.stop())
-    } catch {
-      setVoiceNote('Microphone is blocked 🎤 Tap the 🔒 icon in the address bar → Permissions → Microphone → Allow, then tap the mic again.')
-      return
-    }
-    setVoiceNote('')
-    const rec = new Ctor() as {
-      lang: string; interimResults: boolean; continuous: boolean
-      onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
-      onerror: ((e: { error: string }) => void) | null
-      onend: (() => void) | null
-      start: () => void; stop: () => void
-    }
-    rec.lang = 'bn-BD'
-    rec.interimResults = false
-    rec.continuous = false
-    let got = false
-    rec.onresult = (e) => {
-      const transcript = e.results?.[0]?.[0]?.transcript?.trim()
-      if (transcript) {
-        got = true
+    // Start recognition IMMEDIATELY inside the tap (user gesture). Do not
+    // pre-open getUserMedia: awaiting it loses the gesture and holding the
+    // mic stream can block recognition on Chrome/Android — the browser
+    // asks for mic permission itself when recognition starts.
+    let settled = false
+    let triedEnglish = false
+    const launch = (lang: string) => {
+      const rec = new Ctor() as {
+        lang: string; interimResults: boolean; continuous: boolean
+        onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null
+        onerror: ((e: { error: string }) => void) | null
+        onend: (() => void) | null
+        start: () => void; stop: () => void
+      }
+      rec.lang = lang
+      rec.interimResults = true
+      rec.continuous = false
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true
+          try { rec.stop() } catch { /* already stopped */ }
+          setListening(false)
+          setVoiceNote(voiceErrorMessage('no-speech'))
+        }
+      }, 9000)
+      rec.onresult = (e) => {
+        let interim = ''
+        let finalText = ''
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i]
+          if (r.isFinal) finalText += r[0].transcript
+          else interim += r[0].transcript
+        }
+        if (interim.trim()) setVoiceNote(`🎤 ${interim.trim()}…`)
+        if (finalText.trim() && !settled) {
+          settled = true
+          window.clearTimeout(timer)
+          setListening(false)
+          setVoiceNote('')
+          void send(finalText.trim(), true)
+        }
+      }
+      rec.onerror = (e) => {
+        window.clearTimeout(timer)
+        if (settled) return
+        // bn-BD recognition is missing on some phones — one fresh English try.
+        if (!triedEnglish && (e.error === 'language-not-supported' || e.error === 'no-speech' || e.error === 'network')) {
+          triedEnglish = true
+          launch('en-US')
+          return
+        }
+        settled = true
         setListening(false)
-        void send(transcript, true)
+        setVoiceNote(voiceErrorMessage(e.error))
+      }
+      rec.onend = () => {
+        if (!settled && !triedEnglish) return // English retry may be starting
+        if (!settled) {
+          settled = true
+          window.clearTimeout(timer)
+          setListening(false)
+          setVoiceNote((prev) => prev || voiceErrorMessage('no-speech'))
+        }
+      }
+      recognitionRef.current = rec
+      try {
+        setListening(true)
+        setVoiceNote('')
+        rec.start()
+      } catch {
+        settled = true
+        setListening(false)
+        setVoiceNote(voiceErrorMessage('start-failed'))
       }
     }
-    rec.onerror = (e) => {
-      setListening(false)
-      if (e.error === 'not-allowed') {
-        setVoiceNote('Microphone is blocked 🎤 Tap the 🔒 icon in the address bar → Permissions → Microphone → Allow, then tap the mic again.')
-      } else if (!got) {
-        // bn-BD recognition is missing on some phones — retry in English.
-        rec.lang = 'en-US'
-        try { setListening(true); rec.start() } catch { setVoiceNote('Could not hear that — please try again or type it.') }
-      }
-    }
-    rec.onend = () => setListening(false)
-    recognitionRef.current = rec
-    try {
-      setListening(true)
-      rec.start()
-    } catch {
-      setListening(false)
-      setVoiceNote('Could not start voice — please try again or type it.')
-    }
+    launch('bn-BD')
   }
 
   function onSubmit(e: FormEvent) {
@@ -568,7 +598,7 @@ export default function Milr() {
         <form onSubmit={onSubmit} className="flex items-end gap-2 px-3.5 pb-3.5 sm:px-4">
           <button
             type="button"
-            onClick={() => void startVoice()}
+            onClick={startVoice}
             className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full border transition active:scale-95 ${
               listening
                 ? 'border-red-500 bg-red-500 text-white'
