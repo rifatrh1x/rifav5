@@ -1,3 +1,5 @@
+@import url('https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -23,7 +25,7 @@
   }
   .btn-ghost {
     @apply inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 font-medium
-      text-zinc-600 transition hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800;
+      text-zinc-600 transition hover:bg-zinc-200/70 active:scale-[.98] dark:text-zinc-300 dark:hover:bg-zinc-800;
   }
   .card {
     @apply rounded-3xl border border-zinc-200/80 bg-white shadow-soft dark:border-zinc-800 dark:bg-zinc-900;
@@ -43,6 +45,76 @@
   .text-gradient {
     @apply bg-brand-gradient bg-clip-text text-transparent;
   }
+  /* Premium Rifav wordmark (item 1): Sora, tight tracking, warm
+     orange-to-rose gradient echoing the unchanged orange "r" icon.
+     Brighter stops in dark mode so it stays vivid on zinc-950. */
+  .wordmark {
+    font-family: 'Sora', Inter, system-ui, sans-serif;
+    font-weight: 800;
+    letter-spacing: -0.045em;
+    background-image: linear-gradient(92deg, #ff6402 0%, #f43f5e 55%, #9333ea 115%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .dark .wordmark {
+    background-image: linear-gradient(92deg, #ff8a3d 0%, #fb7185 55%, #c084fc 115%);
+  }
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ---- Polish pass: micro-animations (CSS-first) ---- */
+@keyframes page-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes modal-pop {
+  from { opacity: 0; transform: scale(.96) translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes overlay-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes img-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/* Gentle fade/slide-up when route content mounts (wrapper in Layout). */
+.page-enter {
+  animation: page-enter .3s ease both;
+}
+/* Dialogs, sheets and menus pop instead of appearing abruptly. */
+.modal-pop {
+  animation: modal-pop .18s ease-out both;
+}
+.overlay-fade {
+  animation: overlay-fade .18s ease-out both;
+}
+/* Images fade in over their placeholder instead of popping in harshly.
+   Pair with a bg-zinc placeholder class on the <img> itself. */
+.img-fade {
+  animation: img-fade .45s ease both;
+}
+
+/* Respect users who prefer reduced motion: kill every animation and
+   transition added here (and the smooth scrolling from the base layer). */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }
 
 /* Thin, friendly scrollbars */
@@ -58,3 +130,29 @@
   background: rgba(236, 72, 153, 0.45);
   border-radius: 999px;
 }
+
+/* ---- Splash (item 6): minimal, subtle, fast-feeling ---- */
+@keyframes splash-in {
+  from { opacity: 0; transform: scale(.92) translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes splash-bar {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+.splash-in { animation: splash-in .45s cubic-bezier(.22,1,.36,1) both; }
+.splash-bar { animation: splash-bar 1.1s ease-in-out infinite; }
+
+/* ---- Reels / VideoFeed double-tap heart burst ---- */
+@keyframes heart-burst {
+  0% { opacity: 0; transform: scale(.4) rotate(-8deg); }
+  25% { opacity: 1; transform: scale(1.15) rotate(3deg); }
+  55% { opacity: 1; transform: scale(.95); }
+  100% { opacity: 0; transform: scale(1.25) translateY(-18px); }
+}
+.heart-burst { animation: heart-burst .7s ease-out both; }
+@keyframes tap-flash {
+  from { opacity: .9; transform: scale(.8); }
+  to { opacity: 0; transform: scale(1.3); }
+}
+.tap-flash { animation: tap-flash .45s ease-out both; }

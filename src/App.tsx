@@ -28,13 +28,32 @@ const TermsOfService = lazy(() => import('./pages/Legal').then((m) => ({ default
 const CommunityGuidelines = lazy(() => import('./pages/Legal').then((m) => ({ default: m.CommunityGuidelines })))
 const DeleteAccountPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.DeleteAccountPage })))
 
+/**
+ * Minimal premium splash (item 6) — only for the brief auth check on
+ * login/signup routes. Public/account pages never block on it: they
+ * render the Layout shell with a skeleton while auth resolves, so the
+ * app feels instant instead of staring at a full-screen gradient.
+ */
 function Splash() {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-brand-gradient">
-      <img src="/logo.png" alt="Rifav" className="h-20 w-20 rounded-3xl shadow-soft" />
-      <p className="text-xl font-bold text-white">Rifav</p>
-      <p className="text-sm text-white/80">Loading your vibe…</p>
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-white dark:bg-zinc-950" role="status" aria-label="Loading Rifav">
+      <div className="splash-in flex flex-col items-center">
+        <img src="/logo.png" alt="" className="h-[72px] w-[72px] rounded-[22px] shadow-soft" />
+        <p className="wordmark mt-4 text-3xl leading-none">Rifav</p>
+        <div className="mt-6 h-1 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800" aria-hidden>
+          <div className="splash-bar h-full w-1/3 rounded-full bg-gradient-to-r from-[#ff6402] to-[#f43f5e]" />
+        </div>
+      </div>
     </div>
+  )
+}
+
+/** Light in-shell fallback while auth resolves — header/nav stay put. */
+function ShellSkeleton() {
+  return (
+    <Layout>
+      <PageSkeleton />
+    </Layout>
   )
 }
 
@@ -42,7 +61,7 @@ function Splash() {
  *  are gated inside the pages/components themselves. */
 function PublicShell({ children }: { children: ReactNode }) {
   const { loading } = useAuth()
-  if (loading) return <Splash />
+  if (loading) return <ShellSkeleton />
   // Inner Suspense: a lazy page chunk loads inside the mounted Layout, so
   // the header/nav stay put and only the content area shows a skeleton.
   return (
@@ -87,7 +106,7 @@ function LoginGatePanel() {
  *  place of the content instead of being bounced to /login. */
 function AccountOnly({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
-  if (loading) return <Splash />
+  if (loading) return <ShellSkeleton />
   if (!user) {
     return (
       <Layout>
@@ -117,7 +136,7 @@ function GuestOnly({ children }: { children: ReactNode }) {
 export default function App() {
   return (
     <GuestGateProvider>
-      <Suspense fallback={<Splash />}>
+      <Suspense fallback={<div className="mx-auto w-full max-w-2xl px-3 pt-4"><PageSkeleton /></div>}>
         <Routes>
           <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
           <Route path="/signup" element={<GuestOnly><Signup /></GuestOnly>} />
