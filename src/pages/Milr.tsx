@@ -3,6 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { Copy, Check, Mic, Plus, Send, Sparkles, Square } from 'lucide-react'
 import { askMilr, milrDailyCount, MILR_DAILY_LIMIT, type MilrMessage } from '../lib/milr'
 import { parseMilrCommand, commandLang, voiceErrorMessage, destinationFromText, COMMAND_EXAMPLES } from '../lib/milrCommands'
+import {
+  adjustAutoScrollSpeed, isAutoScrolling, prefersReducedMotion,
+  requestAutoScroll, stopAutoScroll,
+} from '../lib/autoScroll'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { Profile } from '../types/database'
@@ -24,6 +28,7 @@ const CHIPS = [
   'How do I lock my profile?',
   'How do I create a group?',
   'Give me a Reel idea',
+  'ফিড স্ক্রল করো',
 ]
 
 const WELCOME =
@@ -32,6 +37,7 @@ const WELCOME =
 type Card =
   | { type: 'nav'; path: string; label: string }
   | { type: 'askPage' }
+  | { type: 'autoScrollConfirm' }
   | { type: 'postDraft'; text: string; state: 'pending' | 'posting' | 'done' | 'cancelled' }
   | { type: 'messageDraft'; who: string; text: string; state: 'resolving' | 'choose' | 'pending' | 'sending' | 'done' | 'cancelled' | 'notfound'; person?: Profile; choices?: Profile[] }
 
@@ -146,6 +152,48 @@ export default function Milr() {
       reply((bn ? 'আমাকে কমান্ড দিতে পারো, যেমন:\n' : 'You can give me commands like:\n') +
         COMMAND_EXAMPLES.map((e) => `• ${e}`).join('\n') +
         (bn ? '\nপোস্ট বা মেসেজ পাঠানোর আগে আমি সবসময় তোমার অনুমতি নেব।' : '\nI always ask for your confirmation before posting or sending.'))
+      return true
+    }
+
+    if (cmd.kind === 'autoScrollStart') {
+      // Respect reduced-motion: ask first, "Start anyway" forces it.
+      if (prefersReducedMotion()) {
+        reply(bn
+          ? 'তোমার ডিভাইসে নড়াচড়া কমানোর (reduced motion) সেটিং চালু আছে, তাই নিজে থেকে স্ক্রল শুরু করিনি। তবু চাইলে নিচের বাটনে চাপো:'
+          : 'Your device has reduced-motion turned on, so I did not start scrolling by itself. Tap below if you still want it:',
+          { type: 'autoScrollConfirm' })
+        return true
+      }
+      requestAutoScroll()
+      reply(bn
+        ? 'ঠিক আছে, ফিড আস্তে আস্তে চলছে — থামাতে বলো "থামো", বা পর্দায় হাত দিলেই থেমে যাবে 😊'
+        : 'Okay, the feed will slowly keep scrolling — say "stop" or just touch the screen to stop it 😊',
+        { type: 'nav', path: '/', label: bn ? 'ফিডে যাও' : 'Go to feed' })
+      setTimeout(() => navigate('/'), 1100)
+      return true
+    }
+
+    if (cmd.kind === 'autoScrollStop') {
+      const was = isAutoScrolling()
+      stopAutoScroll('manual')
+      reply(was
+        ? (bn ? 'থামিয়ে দিলাম ✅' : 'Stopped ✅')
+        : (bn ? 'এখন তো স্ক্রল চলছে না। চালু করতে বলো "ফিড স্ক্রল করো" 😊'
+              : 'Nothing is scrolling right now. Say "scroll the feed" to start 😊'))
+      return true
+    }
+
+    if (cmd.kind === 'autoScrollSpeed') {
+      if (!isAutoScrolling()) {
+        reply(bn
+          ? 'এখন স্ক্রল চলছে না। আগে বলো "ফিড স্ক্রল করো", তারপর গতি বদলাতে পারবে 😊'
+          : 'Nothing is scrolling right now. Say "scroll the feed" first, then I can change the speed 😊')
+        return true
+      }
+      const speed = adjustAutoScrollSpeed(cmd.direction)
+      reply(cmd.direction === 'slower'
+        ? (bn ? `আরো আস্তে করে দিলাম (${speed} px/s) 🐢` : `Slower now (${speed} px/s) 🐢`)
+        : (bn ? `একটু দ্রুত করে দিলাম (${speed} px/s) ⚡` : `Faster now (${speed} px/s) ⚡`))
       return true
     }
 
@@ -468,6 +516,17 @@ export default function Milr() {
               onClick={() => navigate(pg.path)}>{pg.label} →</button>
           ))}
         </div>
+      )
+    }
+    if (card.type === 'autoScrollConfirm') {
+      return (
+        <button
+          type="button"
+          className="mt-2 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-4 py-2 text-sm font-bold text-white shadow-soft transition active:scale-95"
+          onClick={() => { requestAutoScroll({ force: true }); navigate('/') }}
+        >
+          Start scrolling anyway →
+        </button>
       )
     }
     if (card.type === 'nav') {
