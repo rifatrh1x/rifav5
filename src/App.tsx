@@ -4,7 +4,6 @@ import { useAuth } from './context/AuthContext'
 import { GuestGateProvider } from './context/GuestGate'
 import Layout from './components/Layout'
 import AutoScrollPill from './components/AutoScrollPill'
-import MilrVoiceButton from './components/MilrVoiceButton'
 import { PageSkeleton } from './components/Skeletons'
 
 const Login = lazy(() => import('./pages/Login'))
@@ -232,7 +231,6 @@ export default function App() {
       </Suspense>
       </PageErrorBoundary>
       <AutoScrollPill />
-      <MilrVoiceButton />
     </GuestGateProvider>
   )
 }
