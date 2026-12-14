@@ -116,12 +116,62 @@ export function startVoiceRecognition(handlers: VoiceHandlers): VoiceSession {
   }
 }
 
-/** Short spoken confirmation for voice commands (bonus, never a blocker). */
+/** Short spoken confirmation for voice commands (bonus, never a blocker).
+ * Robust TTS: pick a real voice for the language (bn -> en -> default);
+ * an utterance with lang=bn-BD but no Bengali voice installed is silent on
+ * many Android phones, so fall back to the fallback voice's own lang.
+ * Chunks play sequentially; cancel() is followed by a short delay because
+ * speak() in the same tick after cancel() is dropped by Chrome/Android. */
+let speakSeq = 0
 export function speakText(text: string, lang: 'bn' | 'en') {
   try {
-    const u = new SpeechSynthesisUtterance(text.replace(/[😊🎉✅…🎤]/g, ''))
-    u.lang = lang === 'bn' ? 'bn-BD' : 'en-US'
-    u.rate = 0.98
-    window.speechSynthesis?.speak(u)
+    const synth = window.speechSynthesis
+    if (!synth) return
+    const clean = text.replace(/[😊🎉✅…🎤]/g, '').trim()
+    if (!clean) return
+    const wantLang = lang === 'bn' ? 'bn-BD' : 'en-US'
+    const voices = synth.getVoices() || []
+    const pick = (l: string) =>
+      voices.find((v) => (v.lang || '').replace('_', '-').toLowerCase() === l.toLowerCase()) ||
+      voices.find((v) => (v.lang || '').toLowerCase().startsWith(l.slice(0, 2))) ||
+      null
+    const voice = pick(wantLang) || pick('en-US') || voices.find((v) => v.default) || voices[0] || null
+    const chunks = clean.match(/[^.!?।\n]{1,170}[.!?।]?/g) || [clean]
+    const seq = ++speakSeq
+    let i = 0
+    const playNext = () => {
+      if (seq !== speakSeq || i >= chunks.length) return
+      const u = new SpeechSynthesisUtterance(chunks[i].trim())
+      u.lang = voice && !pick(wantLang) && voice.lang ? voice.lang.replace('_', '-') : wantLang
+      if (voice) u.voice = voice
+      u.rate = 0.98
+      let advanced = false
+      const advance = () => { if (!advanced) { advanced = true; i += 1; playNext() } }
+      u.onend = advance
+      u.onerror = advance
+      synth.speak(u)
+      try { synth.resume() } catch { /* ignore */ }
+      window.setTimeout(() => {
+        if (!advanced && !synth.speaking && !synth.pending) advance()
+      }, 1400)
+    }
+    const wasBusy = synth.speaking || synth.pending
+    synth.cancel()
+    if (wasBusy) window.setTimeout(playNext, 90)
+    else playNext()
   } catch { /* voice is a bonus, never a blocker */ }
+}
+
+/** Unlock speech synthesis inside a user tap (Android Chrome may refuse
+ * speech that starts long after the gesture). Call from tap handlers. */
+export function unlockSpeech() {
+  try {
+    const synth = window.speechSynthesis
+    if (!synth) return
+    synth.getVoices()
+    const u = new SpeechSynthesisUtterance('Milr')
+    u.volume = 0
+    synth.speak(u)
+    synth.resume()
+  } catch { /* ignore */ }
 }
