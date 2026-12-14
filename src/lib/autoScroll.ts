@@ -3,7 +3,8 @@
  * "scroll the feed" to Milr and the Home feed (all posts) slowly keeps
  * scrolling on its own, hands-free. Singleton engine:
  *  - requestAnimationFrame, ~80 px/s default (adjustable 10–480 px/s)
- *  - any user touch / wheel / keypress stops it — never fight the user
+ *  - user drag / wheel / keypress stops it — never fight the user;
+ *    a simple tap (Like/Comment) does NOT stop it
  *    (the floating pill's own buttons are exempt)
  *  - pauses at the bottom while the feed loads more; stops with a
  *    "reached the end" state if nothing new arrives
@@ -27,6 +28,16 @@ export interface AutoScrollState {
 }
 
 export const AUTO_SCROLL_DEFAULT_SPEED = 80
+/** Phones: taller posts + narrower viewport — 80px/s feels stuck (Rifat
+ *  maxed the old 160 cap on mobile and still called it slow). */
+export const AUTO_SCROLL_MOBILE_DEFAULT_SPEED = 150
+
+export function defaultAutoScrollSpeed(): number {
+  if (typeof window === 'undefined') return AUTO_SCROLL_DEFAULT_SPEED
+  const small = window.matchMedia('(max-width: 767px)').matches
+  const touch = window.matchMedia('(pointer: coarse)').matches
+  return small || touch ? AUTO_SCROLL_MOBILE_DEFAULT_SPEED : AUTO_SCROLL_DEFAULT_SPEED
+}
 export const AUTO_SCROLL_MIN_SPEED = 10
 export const AUTO_SCROLL_MAX_SPEED = 480
 
@@ -71,6 +82,8 @@ let bottomSince = 0
 let lastDocHeight = 0
 let forceNextStart = false
 let pendingSince = 0
+let virtualY = 0
+let speedTouched = false
 
 /** A pending request older than this is stale (user wandered off). */
 export const AUTO_SCROLL_PENDING_TTL_MS = 20_000
@@ -88,9 +101,8 @@ function atBottom(): boolean {
 
 function isPillEvent(e: Event): boolean {
   const t = e.target as HTMLElement | null
-  // The pill, the floating Milr mic (say "থামো" / change speed by voice
-  // without the tap itself stopping the scroll) and the feed toggle.
-  return !!t?.closest?.('[data-autoscroll-pill], [data-milr-voice]')
+  // The pill and the feed toggle.
+  return !!t?.closest?.('[data-autoscroll-pill]')
 }
 
 function onUserInterrupt(e: Event) {
@@ -102,7 +114,7 @@ function onVisibility() {
   if (document.hidden && state.running) stopAutoScroll('hidden')
 }
 
-const INTERRUPT_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+const INTERRUPT_EVENTS = ['wheel', 'touchmove', 'keydown'] as const
 
 function attachInterruptListeners() {
   for (const ev of INTERRUPT_EVENTS) {
@@ -139,7 +151,11 @@ function tick(ts: number) {
   } else {
     bottomSince = 0
     lastDocHeight = docHeight()
-    window.scrollBy(0, state.speed * dt)
+    // Accumulate fractionally and scroll to an absolute position:
+    // scrollBy(0, 1.33) rounds per frame on mobile and judders.
+    if (window.scrollY > virtualY + 2) virtualY = window.scrollY
+    virtualY += state.speed * dt
+    window.scrollTo(0, virtualY)
   }
   rafId = requestAnimationFrame(tick)
 }
@@ -189,6 +205,8 @@ export function startAutoScroll(opts: { force?: boolean } = {}): boolean {
   if (state.running) return true
   if (prefersReducedMotion() && !opts.force && !forceNextStart) return false
   forceNextStart = false
+  if (!speedTouched) setState({ speed: defaultAutoScrollSpeed() })
+  virtualY = window.scrollY
   lastTs = 0
   bottomSince = 0
   lastDocHeight = docHeight()
@@ -216,6 +234,7 @@ export function dismissAutoScrollEnd() {
 }
 
 export function setAutoScrollSpeed(pxPerSec: number): number {
+  speedTouched = true
   const speed = Math.round(
     Math.min(AUTO_SCROLL_MAX_SPEED, Math.max(AUTO_SCROLL_MIN_SPEED, pxPerSec)),
   )
