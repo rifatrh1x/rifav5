@@ -23,3 +23,22 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </QueryClientProvider>
   </React.StrictMode>,
 )
+
+// Service worker: register manually so a new deploy takes over promptly.
+// When the new worker claims the page, reload once to pick up the new
+// shell/chunks instead of running the precached previous version
+// (stale-shell blank pages after deploys, 2026-12-14).
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).then((reg) => {
+      window.setInterval(() => { void reg.update().catch(() => undefined) }, 60 * 60 * 1000)
+    }).catch(() => undefined)
+    let refreshing = false
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing || sessionStorage.getItem('rifav_sw_reload')) return
+      refreshing = true
+      sessionStorage.setItem('rifav_sw_reload', '1')
+      window.location.reload()
+    })
+  })
+}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { Component, lazy, Suspense, type ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { GuestGateProvider } from './context/GuestGate'
@@ -27,6 +27,47 @@ const PrivacyPolicy = lazy(() => import('./pages/Legal').then((m) => ({ default:
 const TermsOfService = lazy(() => import('./pages/Legal').then((m) => ({ default: m.TermsOfService })))
 const CommunityGuidelines = lazy(() => import('./pages/Legal').then((m) => ({ default: m.CommunityGuidelines })))
 const DeleteAccountPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.DeleteAccountPage })))
+
+
+/**
+ * Chunk-load / render error boundary. After a deploy, a tab holding the
+ * previous precached shell can request a lazy chunk that no longer
+ * exists; without a boundary that blanked the whole app (Groups white
+ * page, 2026-12-14). Auto-reload once for chunk errors, else show a
+ * friendly retry — never a white page.
+ */
+class PageErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(error: Error) {
+    const chunkError = /loading chunk|dynamically imported module|importing a module script failed/i.test(error?.message ?? '')
+    if (chunkError && !sessionStorage.getItem('rifav_chunk_reload')) {
+      sessionStorage.setItem('rifav_chunk_reload', '1')
+      window.location.reload()
+    }
+  }
+  render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <div className="card mx-auto mt-8 max-w-md p-8 text-center">
+        <p className="text-lg font-extrabold">This page could not load</p>
+        <p className="mt-1 text-sm text-zinc-500">A new version of Rifav may have just arrived. Reload to get it.</p>
+        <button type="button" className="btn-brand mt-5 w-full"
+          onClick={() => { sessionStorage.removeItem('rifav_chunk_reload'); window.location.reload() }}>
+          Reload Rifav
+        </button>
+      </div>
+    )
+  }
+}
+
+function SafeSuspense({ children }: { children: ReactNode }) {
+  return (
+    <PageErrorBoundary>
+      <SafeSuspense>{children}</SafeSuspense>
+    </PageErrorBoundary>
+  )
+}
 
 /**
  * Minimal premium splash (item 6) — only for the brief auth check on
@@ -66,7 +107,7 @@ function PublicShell({ children }: { children: ReactNode }) {
   // the header/nav stay put and only the content area shows a skeleton.
   return (
     <Layout>
-      <Suspense fallback={<PageSkeleton />}>{children}</Suspense>
+      <SafeSuspense>{children}</SafeSuspense>
     </Layout>
   )
 }
@@ -116,7 +157,7 @@ function AccountOnly({ children }: { children: ReactNode }) {
   }
   return (
     <Layout>
-      <Suspense fallback={<PageSkeleton />}>{children}</Suspense>
+      <SafeSuspense>{children}</SafeSuspense>
     </Layout>
   )
 }
@@ -136,6 +177,7 @@ function GuestOnly({ children }: { children: ReactNode }) {
 export default function App() {
   return (
     <GuestGateProvider>
+      <PageErrorBoundary>
       <Suspense fallback={<div className="mx-auto w-full max-w-2xl px-3 pt-4"><PageSkeleton /></div>}>
         <Routes>
           <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
@@ -164,6 +206,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
+      </PageErrorBoundary>
     </GuestGateProvider>
   )
 }
