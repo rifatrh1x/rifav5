@@ -37,7 +37,7 @@ function AutoScrollToggle() {
       <p className="min-w-0 truncate text-[13px] font-medium text-zinc-500">
         {askForce
           ? 'Reduced motion is on — start anyway?'
-          : 'Hands-free reading, slow and steady'}
+          : <><span className="sm:hidden">Hands-free reading</span><span className="hidden sm:inline">Hands-free reading, slow and steady</span></>}
       </p>
       {askForce && !s.running ? (
         <span className="flex shrink-0 items-center gap-2">
