@@ -12,8 +12,8 @@
 
 const MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash'];
 const MAX_MESSAGES = 24;
-const MAX_MESSAGE_CHARS = 8000;
-const MAX_TOTAL_CHARS = 30000;
+const MAX_MESSAGE_CHARS = 16000; // system prompt (knowledge+accuracy) is ~9.8k chars
+const MAX_TOTAL_CHARS = 45000;
 
 function sendJson(res, status, obj) {
   res.statusCode = status;
