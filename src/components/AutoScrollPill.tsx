@@ -5,6 +5,7 @@ import {
   adjustAutoScrollSpeed,
   dismissAutoScrollEnd,
   getAutoScrollState,
+  handleAutoScrollRoute,
   startAutoScroll,
   stopAutoScroll,
   subscribeAutoScroll,
@@ -24,18 +25,17 @@ export default function AutoScrollPill() {
 
   useEffect(() => subscribeAutoScroll(setS), [])
 
-  // Route guard: auto-scroll belongs to the Home feed only.
+  // Route guard: auto-scroll belongs to the Home feed only. A pending
+  // request (made on /milr or via the floating mic) SURVIVES until Home
+  // mounts — only active scrolling stops when leaving Home.
   useEffect(() => {
-    if (pathname !== '/') {
-      stopAutoScroll('route')
-      dismissAutoScrollEnd()
-      return
-    }
-    if (getAutoScrollState().pending) {
-      // Give the feed a moment to mount/render before moving.
-      const t = window.setTimeout(() => startAutoScroll(), 700)
-      return () => window.clearTimeout(t)
-    }
+    if (handleAutoScrollRoute(pathname) !== 'start') return
+    // Give the feed a moment to mount/render, start from the top.
+    const t = window.setTimeout(() => {
+      window.scrollTo({ top: 0, behavior: 'auto' })
+      startAutoScroll()
+    }, 700)
+    return () => window.clearTimeout(t)
   }, [pathname, s.pending])
 
   // "Reached the end" note fades away on its own.
@@ -45,19 +45,21 @@ export default function AutoScrollPill() {
     return () => window.clearTimeout(t)
   }, [s.ended])
 
-  if (pathname !== '/' || (!s.running && !s.ended)) return null
+  if (pathname !== '/' || (!s.running && !s.pending && !s.ended)) return null
 
   return (
     <div
       data-autoscroll-pill
       className="fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-zinc-900/90 py-1.5 pl-4 pr-1.5 text-white shadow-soft backdrop-blur dark:bg-white/90 dark:text-zinc-900 md:bottom-6"
       role="status"
-      aria-label={s.running ? 'Auto-scrolling the feed' : 'Reached the end of the feed'}
+      aria-label={s.running || s.pending ? 'Auto-scrolling the feed' : 'Reached the end of the feed'}
     >
-      {s.running ? (
+      {s.running || s.pending ? (
         <>
           <ChevronsDown className="h-4 w-4 animate-bounce text-[#ff8a3d]" aria-hidden />
-          <span className="whitespace-nowrap text-[13px] font-semibold">Auto-scrolling</span>
+          <span className="whitespace-nowrap text-[13px] font-semibold">
+            {s.running ? 'Auto-scrolling' : 'Starting…'}
+          </span>
           <button
             type="button"
             aria-label="Slower"
