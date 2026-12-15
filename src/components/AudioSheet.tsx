@@ -1,0 +1,131 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { Bookmark, Heart, Music2, Pause, Play, X } from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { POST_SELECT, type PostWithAuthor } from '../types/database'
+import { useSavedMusic, type MusicRef } from '../lib/savedMusic'
+import { useGuestGate } from '../context/GuestGate'
+import Avatar from './Avatar'
+
+/**
+ * Instagram-style audio page (bottom sheet): the song, how many posts used
+ * it, the posts/reels using it, Save, and "Use this audio" which opens the
+ * composer with this music pre-attached. Works for library tracks and for
+ * user-uploaded original audio alike — anyone can reuse it from here.
+ */
+export default function AudioSheet({ track, onClose }: { track: MusicRef; onClose: () => void }) {
+  const navigate = useNavigate()
+  const { requireAuth } = useGuestGate()
+  const { isSaved, toggle } = useSavedMusic()
+  const [playing, setPlaying] = useState(false)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+
+  useEffect(() => () => { audioRef.current?.pause() }, [])
+
+  function preview() {
+    if (playing) { audioRef.current?.pause(); setPlaying(false); return }
+    const a = audioRef.current ?? new Audio(track.url)
+    a.loop = true
+    a.onpause = () => setPlaying(false)
+    audioRef.current = a
+    void a.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+  }
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['audio-uses', track.url],
+    queryFn: async () => {
+      const [{ data: posts, error }, { count }] = await Promise.all([
+        supabase.from('posts').select(POST_SELECT)
+          .eq('music_url', track.url).neq('kind', 'repost')
+          .order('created_at', { ascending: false }).limit(30),
+        supabase.from('posts').select('id', { count: 'exact', head: true })
+          .eq('music_url', track.url).neq('kind', 'repost'),
+      ])
+      if (error) throw error
+      return { posts: (posts ?? []) as unknown as PostWithAuthor[], count: count ?? 0 }
+    },
+  })
+
+  // Original audio uploaded by a user: credit the first person who posted it.
+  const isOriginal = track.artist === 'Your upload' || track.artist.startsWith('@')
+  const firstAuthor = data?.posts.length
+    ? [...data.posts].sort((a, b) => a.created_at.localeCompare(b.created_at))[0].author
+    : null
+  const credit = isOriginal
+    ? (track.artist.startsWith('@') ? `Original audio by ${track.artist}` : firstAuthor ? `Original audio by @${firstAuthor.username}` : 'Original audio')
+    : track.artist
+
+  function useThisAudio() {
+    if (!requireAuth()) return
+    audioRef.current?.pause()
+    sessionStorage.setItem('rifav-use-music', JSON.stringify({
+      url: track.url, title: track.title, artist: track.artist, startSec: 0, volume: 0.8,
+    }))
+    onClose()
+    navigate('/')
+    // If the composer is already mounted (same page), tell it directly.
+    window.dispatchEvent(new CustomEvent('rifav:use-music'))
+  }
+
+  const saved = isSaved(track.url)
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label={`Audio: ${track.title}`}>
+      <div className="modal-pop max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={preview} aria-label={`${playing ? 'Pause' : 'Play'} ${track.title}`} aria-pressed={playing}
+            className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white ${playing ? 'animate-spin [animation-duration:4s]' : ''}`}>
+            {playing ? <Pause className="h-6 w-6" /> : <Play className="h-6 w-6" />}
+          </button>
+          <div className="min-w-0 flex-1">
+            <h2 className="flex items-center gap-1.5 truncate font-bold"><Music2 className="h-4 w-4 shrink-0 text-brand-pink" />{track.title}</h2>
+            <p className="truncate text-sm text-zinc-500">{credit}</p>
+            <p className="text-xs text-zinc-400">
+              {isLoading ? 'Counting posts…' : `${data?.count ?? 0} ${(data?.count ?? 0) === 1 ? 'post' : 'posts'} used this audio`}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close audio page" className="rounded-full bg-zinc-100 p-1.5 dark:bg-zinc-800"><X className="h-5 w-5" /></button>
+        </div>
+
+        <div className="mt-4 flex gap-2">
+          <button type="button" className="btn-brand flex-1 !py-2.5 text-sm" onClick={useThisAudio}>Use this audio</button>
+          <button type="button" onClick={() => toggle(track)} aria-pressed={saved}
+            className={`flex items-center gap-1.5 rounded-full border px-4 py-2.5 text-sm font-semibold ${saved ? 'border-brand-pink text-brand-pink' : 'border-zinc-300 dark:border-zinc-700'}`}>
+            <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} /> {saved ? 'Saved' : 'Save'}
+          </button>
+        </div>
+
+        <h3 className="mt-5 text-sm font-bold">Posts using this audio</h3>
+        <div className="mt-2 space-y-2">
+          {isLoading && <p className="py-4 text-center text-sm text-zinc-500">Loading…</p>}
+          {!isLoading && (data?.posts.length ?? 0) === 0 && (
+            <p className="py-4 text-center text-sm text-zinc-500">No posts yet — be the first to use this audio.</p>
+          )}
+          {data?.posts.map((post) => {
+            const media = post.media?.[0]
+            return (
+              <Link key={post.id} to={`/profile/${post.author.username}`} onClick={onClose}
+                className="flex items-center gap-3 rounded-2xl bg-zinc-100 p-2.5 dark:bg-zinc-800">
+                {media?.media_type === 'image'
+                  ? <img src={media.url} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
+                  : media?.media_type === 'video'
+                    ? <video src={media.url} muted playsInline preload="metadata" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
+                    : <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-brand-gradient-soft text-brand-pink"><Music2 className="h-5 w-5" /></span>}
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 text-sm font-semibold">
+                    <Avatar profile={post.author} size="sm" />
+                    <span className="truncate">{post.author.display_name}</span>
+                    <span className="truncate text-xs font-normal text-zinc-500">@{post.author.username}</span>
+                  </span>
+                  <span className="block truncate text-xs text-zinc-500">{post.content || 'Used this audio'}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1 text-xs text-zinc-500"><Heart className="h-3.5 w-3.5" />{post.like_count}</span>
+              </Link>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}

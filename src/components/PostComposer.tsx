@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, CalendarClock, Camera, Clock, Globe2, ImagePlus, Lock, Mic, Music2, PenLine, StickyNote, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
@@ -76,6 +76,28 @@ export default function PostComposer({
   const [music, setMusic] = useState<SelectedMusic | null>(null)
   const [showMusic, setShowMusic] = useState(false)
 
+  // "Use this audio" from an audio page: music arrives pre-attached.
+  useEffect(() => {
+    if (groupId) return
+    const take = () => {
+      try {
+        const raw = sessionStorage.getItem('rifav-use-music')
+        if (!raw) return
+        sessionStorage.removeItem('rifav-use-music')
+        const m = JSON.parse(raw) as SelectedMusic
+        if (m?.url && m?.title) {
+          setMusic({ url: m.url, title: m.title, artist: m.artist ?? 'Rifav Beats', startSec: 0, volume: 0.8 })
+          setMode('post')
+          document.getElementById('composer-text')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }
+      } catch { /* ignore malformed handoff */ }
+    }
+    take()
+    window.addEventListener('rifav:use-music', take)
+    return () => window.removeEventListener('rifav:use-music', take)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupId])
+
   const mutation = useMutation({
     mutationFn: async () => {
       if (!user) throw new Error('You must be logged in.')
@@ -102,7 +124,7 @@ export default function PostComposer({
           audio_duration_sec: voice?.durationSec ?? null,
           music_url: musicUrl,
           music_title: music?.title ?? null,
-          music_artist: music?.artist ?? null,
+          music_artist: music?.file && profile ? `@${profile.username}` : music?.artist ?? null,
           music_start_sec: music?.startSec ?? 0,
           music_volume: music?.volume ?? 0.8,
           visibility,
@@ -190,7 +212,7 @@ export default function PostComposer({
         musicUrl = (await uploadToBucket('music', user.id, music.file, ext)).url
       }
       const musicFields = {
-        music_url: musicUrl, music_title: music?.title ?? null, music_artist: music?.artist ?? null,
+        music_url: musicUrl, music_title: music?.title ?? null, music_artist: music?.file && profile ? `@${profile.username}` : music?.artist ?? null,
         music_start_sec: music?.startSec ?? 0, music_volume: music?.volume ?? 0.8,
       }
       if (storyFile) {
@@ -367,7 +389,7 @@ export default function PostComposer({
 
           {music && mode === 'post' && (
             <div className="mb-2 flex items-center gap-2">
-              <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} />
+              <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} showActions={false} />
               <button type="button" aria-label="Remove music" onClick={() => setMusic(null)}><X className="h-4 w-4" /></button>
             </div>
           )}
@@ -478,7 +500,7 @@ export default function PostComposer({
               <button type="button" className={`btn-ghost !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
                 <Music2 className="h-5 w-5 text-brand-violet" />
               </button>
-              {music && <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} />}
+              {music && <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} showActions={false} />}
               <span className="text-xs text-zinc-400">{storyText.trim().length}/{STORY_TEXT_MAX}</span>
               <button
                 type="button"

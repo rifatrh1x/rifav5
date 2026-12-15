@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import { Music2, Pause, Play } from 'lucide-react'
+import { Bookmark, Music2, Pause, Play } from 'lucide-react'
+import AudioSheet from './AudioSheet'
+import { useSavedMusic } from '../lib/savedMusic'
 
-/** Instagram-style music sticker: tap to play/pause, shows song + artist. */
-export default function MusicSticker({ url, title, artist, startSec = 0, volume = 0.8, dark = false, autoPlay = false }: {
-  url: string; title: string; artist: string; startSec?: number; volume?: number; dark?: boolean; autoPlay?: boolean
+/**
+ * Instagram-style music sticker: disc tap plays/pauses, tapping the song
+ * name opens the audio page (uses, Save, "Use this audio"), and the
+ * bookmark saves the song. `showActions={false}` in the composer preview.
+ */
+export default function MusicSticker({ url, title, artist, startSec = 0, volume = 0.8, dark = false, autoPlay = false, showActions = true }: {
+  url: string; title: string; artist: string; startSec?: number; volume?: number; dark?: boolean; autoPlay?: boolean; showActions?: boolean
 }) {
   const [playing, setPlaying] = useState(false)
+  const [showAudio, setShowAudio] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const { isSaved, toggle } = useSavedMusic()
+  const saved = isSaved(url)
 
   useEffect(() => {
     const a = new Audio(url)
@@ -22,7 +31,7 @@ export default function MusicSticker({ url, title, artist, startSec = 0, volume 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url])
 
-  function toggle() {
+  function togglePlay() {
     const a = audioRef.current
     if (!a) return
     if (playing) { a.pause(); setPlaying(false) }
@@ -34,21 +43,32 @@ export default function MusicSticker({ url, title, artist, startSec = 0, volume 
   }
 
   return (
-    <button type="button" onClick={toggle} aria-label={`${playing ? 'Pause' : 'Play'} music ${title} by ${artist}`} aria-pressed={playing}
-      className={`inline-flex max-w-full items-center gap-2 rounded-full py-1.5 pl-1.5 pr-3 text-left shadow-soft backdrop-blur transition active:scale-95 ${
+    <>
+      <span className={`inline-flex max-w-full items-center gap-2 rounded-full py-1.5 pl-1.5 pr-2 text-left shadow-soft backdrop-blur ${
         dark ? 'bg-black/55 text-white' : 'bg-zinc-900/85 text-white'}`}>
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-gradient ${playing ? 'animate-spin [animation-duration:3s]' : ''}`}>
-        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+        <button type="button" onClick={togglePlay} aria-label={`${playing ? 'Pause' : 'Play'} music ${title} by ${artist}`} aria-pressed={playing}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-gradient transition active:scale-95 ${playing ? 'animate-spin [animation-duration:3s]' : ''}`}>
+          {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+        </button>
+        <button type="button" disabled={!showActions} onClick={() => setShowAudio(true)}
+          aria-label={`Open audio page for ${title}`} className="min-w-0 text-left disabled:cursor-default">
+          <span className="flex items-center gap-1 truncate text-xs font-bold leading-tight"><Music2 className="h-3 w-3 shrink-0" />{title}</span>
+          <span className="block truncate text-[10px] leading-tight text-white/75">{artist}</span>
+        </button>
+        {playing && (
+          <span className="flex items-end gap-0.5" aria-hidden>
+            {[6, 10, 8, 12].map((h, i) => <span key={i} className="w-0.5 animate-pulse rounded bg-white" style={{ height: h }} />)}
+          </span>
+        )}
+        {showActions && (
+          <button type="button" onClick={() => toggle({ url, title, artist })}
+            aria-label={saved ? `Remove ${title} from saved music` : `Save ${title}`} aria-pressed={saved}
+            className="shrink-0 rounded-full p-1 transition active:scale-90">
+            <Bookmark className={`h-4 w-4 ${saved ? 'fill-current text-brand-pink' : 'text-white/85'}`} />
+          </button>
+        )}
       </span>
-      <span className="min-w-0">
-        <span className="flex items-center gap-1 truncate text-xs font-bold leading-tight"><Music2 className="h-3 w-3 shrink-0" />{title}</span>
-        <span className="block truncate text-[10px] leading-tight text-white/75">{artist}</span>
-      </span>
-      {playing && (
-        <span className="flex items-end gap-0.5" aria-hidden>
-          {[6, 10, 8, 12].map((h, i) => <span key={i} className="w-0.5 animate-pulse rounded bg-white" style={{ height: h }} />)}
-        </span>
-      )}
-    </button>
+      {showAudio && <AudioSheet track={{ url, title, artist }} onClose={() => setShowAudio(false)} />}
+    </>
   )
 }
