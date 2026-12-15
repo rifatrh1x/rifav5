@@ -87,7 +87,7 @@ function AutoScrollToggle() {
 function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
-  const [viewing, setViewing] = useState<StoryWithAuthor | null>(null)
+  const [viewing, setViewing] = useState<StoryWithAuthor[] | null>(null)
   const { data: stories, isLoading: storiesLoading, isError: storiesError, refetch: refetchStories } = useQuery({
     queryKey: ['stories'],
     queryFn: async () => {
@@ -96,29 +96,45 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
         .select('*, author:profiles!stories_author_id_fkey(*)')
         .gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false })
-        .limit(30)
+        .limit(100)
       if (err) throw err
       return (data ?? []) as unknown as StoryWithAuthor[]
     },
   })
 
-  async function openStory(story: StoryWithAuthor) {
-    setViewing(story)
-    if (user && story.author_id !== user.id) {
-      await supabase.from('story_views').upsert({ story_id: story.id, viewer_id: user.id })
-    }
+  // Instagram rule: ONE ring per person, however many stories they
+  // posted. Tapping the ring plays all their stories in order.
+  const groups: { author: Profile; items: StoryWithAuthor[] }[] = []
+  for (const story of stories ?? []) {
+    if (!story.author) continue
+    let g = groups.find((x) => x.author.id === story.author_id)
+    if (!g) { g = { author: story.author, items: [] }; groups.push(g) }
+    g.items.push(story)
   }
+  for (const g of groups) g.items.sort((a, b) => a.created_at.localeCompare(b.created_at))
+  const myGroup = user ? groups.find((g) => g.author.id === user.id) : undefined
+  const others = groups.filter((g) => g.author.id !== user?.id)
 
   return (
     <section aria-label="Vibes — 24 hour stories" className="card px-3.5 py-3">
       <div className="flex gap-3 overflow-x-auto pb-1">
         <div className="flex w-16 shrink-0 flex-col items-center gap-1">
-          <button type="button" className="relative" onClick={() => { if (requireAuth()) onAddVibe() }} aria-label="Add a Vibe — opens the composer in Story mode">
-            <Avatar profile={profile} size="lg" ring />
-            <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-brand-gradient text-white">
+          <span className="relative">
+            <button type="button" className="relative block"
+              onClick={() => { if (!requireAuth()) return; if (myGroup) setViewing(myGroup.items); else onAddVibe() }}
+              aria-label={myGroup ? 'View your stories' : 'Add a Vibe — opens the Story editor'}>
+              {myGroup ? (
+                <span className="block rounded-full bg-brand-gradient p-[2.5px]"><Avatar profile={profile} size="lg" /></span>
+              ) : (
+                <Avatar profile={profile} size="lg" ring />
+              )}
+            </button>
+            <button type="button" aria-label="Add a story"
+              className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-brand-gradient text-white dark:border-zinc-950"
+              onClick={() => { if (requireAuth()) onAddVibe() }}>
               <Plus className="h-3.5 w-3.5" />
-            </span>
-          </button>
+            </button>
+          </span>
           <span className="text-[11px] text-zinc-500">Your Vibe</span>
         </div>
         {storiesLoading && [0, 1, 2].map((i) => (
@@ -133,22 +149,22 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
             <button type="button" className="font-semibold text-brand-pink hover:underline" onClick={() => void refetchStories()}>Retry</button>
           </div>
         )}
-        {(stories ?? []).filter((story) => story.author).map((story) => (
-          <button key={story.id} type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
-            onClick={() => void openStory(story)} aria-label={`View ${story.author.display_name}'s Vibe`}>
+        {others.map((g) => (
+          <button key={g.author.id} type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
+            onClick={() => setViewing(g.items)} aria-label={`View ${g.author.display_name}'s ${g.items.length} ${g.items.length === 1 ? 'story' : 'stories'}`}>
             <span className="rounded-full bg-brand-gradient p-[2.5px]">
-              <Avatar profile={story.author} size="lg" />
+              <Avatar profile={g.author} size="lg" />
             </span>
-            <span className="w-16 truncate text-center text-[11px] text-zinc-500">{story.author.display_name.split(' ')[0]}</span>
+            <span className="w-16 truncate text-center text-[11px] text-zinc-500">{g.author.display_name.split(' ')[0]}</span>
           </button>
         ))}
-        {!storiesLoading && !storiesError && stories?.length === 0 && (
+        {!storiesLoading && !storiesError && others.length === 0 && !myGroup && (
           <p className="self-center text-sm text-zinc-500">No Vibes yet today — be the first to share one!</p>
         )}
       </div>
 
-      {viewing && (
-        <StoryViewer story={viewing} author={viewing.author} onClose={() => setViewing(null)} />
+      {viewing && viewing[0] && (
+        <StoryViewer story={viewing[0]} stories={viewing} author={viewing[0].author} onClose={() => setViewing(null)} />
       )}
     </section>
   )

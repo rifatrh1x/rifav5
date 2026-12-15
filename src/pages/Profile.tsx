@@ -16,6 +16,7 @@ import { Camera, Flag, Lock } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
 import StoryHighlights from '../components/StoryHighlights'
 import StoryViewer from '../components/StoryViewer'
+import MoodNote from '../components/MoodNote'
 import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
 import { useCall } from '../context/CallContext'
 import { peerFromProfile } from '../lib/calls'
@@ -227,16 +228,6 @@ export default function ProfilePage() {
     },
   })
 
-  const { data: mood } = useQuery({
-    queryKey: ['profile-mood', profile?.id],
-    enabled: !!profile,
-    queryFn: async () => {
-      const { data } = await supabase.from('mood_statuses').select('*')
-        .eq('user_id', profile!.id).gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false }).limit(1).maybeSingle()
-      return data
-    },
-  })
 
   const { data: badges } = useQuery({
     queryKey: ['profile-badges', profile?.id],
@@ -249,16 +240,17 @@ export default function ProfilePage() {
   })
 
   // Own active story (Vibe) — powers the ring + tap-to-view on my avatar.
-  const { data: ownStory } = useQuery({
+  const { data: ownStories } = useQuery({
     queryKey: ['own-story', profile?.id],
     enabled: !!profile && isOwn,
     queryFn: async () => {
       const { data } = await supabase.from('stories').select('*')
         .eq('author_id', profile!.id).gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false }).limit(1).maybeSingle()
-      return (data as unknown as Story | null) ?? null
+        .order('created_at', { ascending: true }).limit(50)
+      return (data ?? []) as unknown as Story[]
     },
   })
+  const ownStory = ownStories?.[0] ?? null
 
   // Photos / Videos tabs: this person's post media, newest first. The
   // !inner join on posts scopes rows to their own non-group posts, the
@@ -536,11 +528,7 @@ export default function ProfilePage() {
               <Link to="/settings" className="font-semibold text-brand-violet hover:underline">Manage</Link>
             </p>
           )}
-          {mood && (
-            <p className="mt-2 inline-flex items-center gap-2 rounded-full bg-brand-gradient-soft px-3 py-1 text-sm">
-              <span aria-hidden>{mood.emoji}</span> {mood.text || 'Feeling this today'}
-            </p>
-          )}
+          <MoodNote profileId={profile.id} isOwn={isOwn} />
           {profile.bio && <p className="mt-2 whitespace-pre-wrap break-words">{profile.bio}</p>}
           <div className="mt-2 flex flex-wrap gap-4 text-sm text-zinc-500">
             {profile.location && <span className="flex min-w-0 items-center gap-1"><MapPin className="h-4 w-4 shrink-0" /><span className="break-words">{profile.location}</span></span>}
@@ -770,7 +758,7 @@ export default function ProfilePage() {
       )}
 
       {viewing && (
-        <StoryViewer story={viewing} author={profile} onClose={() => setViewing(null)} />
+        <StoryViewer story={viewing} stories={ownStories} author={profile} onClose={() => setViewing(null)} />
       )}
     </div>
   )

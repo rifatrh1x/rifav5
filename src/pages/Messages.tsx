@@ -177,9 +177,9 @@ type MoodNote = { user_id: string; emoji: string; text: string; created_at: stri
 
 /**
  * Messenger-style Notes row: the latest unexpired mood/note
- * (mood_statuses — set from the composer's Note tab) for me and everyone
+ * (mood_statuses — set from the profile Note) for me and everyone
  * else, as a bubble over each avatar. Tapping someone's note opens a chat
- * with them; tapping mine goes home to edit it in the composer.
+ * with them; tapping mine goes to my profile to edit it.
  */
 function NotesRow({ onOpenChat, onEditMine }: { onOpenChat: (person: Profile) => void; onEditMine: () => void }) {
   const { user } = useAuth()
@@ -757,7 +757,7 @@ export default function Messages() {
           <input className="input !pl-9" placeholder="Search chats…" value={chatSearch}
             onChange={(e) => setChatSearch(e.target.value)} aria-label="Search chats" />
         </div>
-        <NotesRow onOpenChat={(person) => void startChat(person)} onEditMine={() => navigate('/')} />
+        <NotesRow onOpenChat={(person) => void startChat(person)} onEditMine={() => me && navigate(`/profile/${me.username}`)} />
         {showNew && (
           <div className="mb-3 space-y-2 px-1">
             <div className="flex gap-2" role="tablist" aria-label="New conversation type">
