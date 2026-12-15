@@ -118,3 +118,11 @@ export async function disablePush(userId: string): Promise<void> {
     // Best effort — a stale row is cleaned up by the sender when it gets a 410.
   }
 }
+
+/** If permission is already granted, make sure this device is registered. */
+export async function ensurePushSubscription(userId: string): Promise<void> {
+  try {
+    if (pushSupport() !== 'ready' || pushPermission() !== 'granted') return
+    await enablePush(userId)
+  } catch { /* silent: Settings button remains as manual path */ }
+}
