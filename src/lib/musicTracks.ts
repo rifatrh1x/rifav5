@@ -3,6 +3,7 @@ import { compressImage, supabase, uploadToBucket } from './supabase'
 import type { MusicTrack } from './music'
 
 export interface CommunityTrack extends MusicTrack {
+  trackId: string
   ownerId: string
   ownerUsername: string
   source: 'upload' | 'video'
@@ -24,6 +25,7 @@ interface MusicTrackRow {
 function toTrack(row: MusicTrackRow): CommunityTrack {
   return {
     id: `community-${row.id}`,
+    trackId: row.id,
     title: row.title,
     artist: row.artist || (row.owner ? `@${row.owner.username}` : 'Original audio'),
     url: row.audio_url,
@@ -173,4 +175,10 @@ function encodeWav(samples: Int16Array, sampleRate: number): Blob {
   write(36, 'data'); view.setUint32(40, dataSize, true)
   samples.forEach((s, i) => view.setInt16(44 + i * 2, s, true))
   return new Blob([buf], { type: 'audio/wav' })
+}
+
+/** Delete your own uploaded community song (RLS: owner only). */
+export async function deleteTrack(trackId: string): Promise<void> {
+  const { error } = await supabase.from('music_tracks').delete().eq('id', trackId)
+  if (error) throw error
 }

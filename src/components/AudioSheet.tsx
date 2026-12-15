@@ -88,7 +88,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label={`Audio: ${track.title}`}
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="modal-pop max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
+      <div className="modal-pop box-border max-h-[88dvh] w-full min-w-0 max-w-[100vw] overflow-x-hidden overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:max-w-md sm:rounded-3xl">
         <div className="flex items-center gap-3">
           <button type="button" onClick={preview} aria-label={`${playing ? 'Pause' : 'Play'} ${track.title}`} aria-pressed={playing}
             className="relative shrink-0 transition active:scale-95">

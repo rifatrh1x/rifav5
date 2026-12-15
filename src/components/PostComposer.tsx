@@ -450,9 +450,12 @@ export default function PostComposer({
           )}
 
           {music && mode === 'post' && (
-            <div className="mb-2 flex items-center gap-2">
-              <MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} />
-              <button type="button" aria-label="Remove music" onClick={() => setMusic(null)}><X className="h-4 w-4" /></button>
+            <div className="mb-2 flex min-w-0 items-center gap-2">
+              <span className="min-w-0"><MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} /></span>
+              <button type="button" aria-label="Remove music" onClick={() => setMusic(null)}
+                className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-sm font-semibold text-zinc-600 transition active:scale-95 dark:bg-zinc-800 dark:text-zinc-300">
+                <X className="h-4 w-4" /> Remove
+              </button>
             </div>
           )}
           <div className="flex flex-wrap items-center gap-1 border-t border-zinc-200/70 pt-3 dark:border-zinc-800">
@@ -562,7 +565,15 @@ export default function PostComposer({
               <button type="button" className={`btn-ghost min-h-[44px] min-w-[44px] !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
                 <Music2 className="h-5 w-5 text-brand-violet" />
               </button>
-              {music && <MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} />}
+              {music && (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0"><MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} /></span>
+                  <button type="button" aria-label="Remove music from Story" onClick={() => setMusic(null)}
+                    className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-sm font-semibold text-zinc-600 transition active:scale-95 dark:bg-zinc-800 dark:text-zinc-300">
+                    <X className="h-4 w-4" /> Remove
+                  </button>
+                </span>
+              )}
               <span className="text-xs text-zinc-400">{storyText.trim().length}/{STORY_TEXT_MAX}</span>
               <button
                 type="button"

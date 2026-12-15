@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bookmark, Check, ImagePlus, Music2, Pause, Play, Search, Upload, X } from 'lucide-react'
+import { Bookmark, Check, ImagePlus, Music2, Pause, Play, Plus, Search, Trash2, Upload, X } from 'lucide-react'
 import { useSavedMusic } from '../lib/savedMusic'
-import { publishSong, useCommunityTracks } from '../lib/musicTracks'
+import { deleteTrack, publishSong, useCommunityTracks, type CommunityTrack } from '../lib/musicTracks'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { MOODS, MUSIC_LIBRARY, type MusicTrack, type SelectedMusic } from '../lib/music'
@@ -39,6 +39,8 @@ export default function MusicPicker({ value, onChange, onClose }: {
   const [songArtist, setSongArtist] = useState('')
   const [publishing, setPublishing] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const songFileRef = useRef<HTMLInputElement>(null)
   const coverFileRef = useRef<HTMLInputElement>(null)
 
@@ -83,6 +85,21 @@ export default function MusicPicker({ value, onChange, onClose }: {
     (mood === 'All' || mood === 'Saved' || mood === 'Community' || t.mood === mood) &&
     (t.title + ' ' + t.artist + ' ' + t.mood).toLowerCase().includes(query.toLowerCase()))
 
+  async function removeOwnSong(t: CommunityTrack) {
+    setDeletingId(t.trackId)
+    try {
+      await deleteTrack(t.trackId)
+      void queryClient.invalidateQueries({ queryKey: ['music-tracks'] })
+      if (value?.url === t.url) onChange(null)
+      setConfirmDeleteId(null)
+    } catch { /* keep row; user can retry */ } finally { setDeletingId(null) }
+  }
+
+  function select(t: MusicTrack, close = false) {
+    onChange({ url: t.url, title: t.title, artist: t.artist, coverUrl: t.coverUrl, startSec: value?.url === t.url ? value.startSec : 0, volume: value?.volume ?? 0.8 })
+    if (close) onClose()
+  }
+
   async function publish() {
     if (!requireAuth() || !user) return
     if (!songFile) { setUploadError('Choose the song file first (MP3 or M4A).'); return }
@@ -115,22 +132,22 @@ export default function MusicPicker({ value, onChange, onClose }: {
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label="Add music"
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="modal-pop max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
+      <div className="modal-pop box-border max-h-[88dvh] w-full min-w-0 max-w-[100vw] overflow-x-hidden overflow-y-auto rounded-t-3xl bg-white p-4 pb-0 dark:bg-zinc-900 sm:max-w-md sm:rounded-3xl">
         <div className="mb-3 flex items-center gap-2">
           <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-gradient text-white"><Music2 className="h-5 w-5" /></span>
-          <div className="flex-1">
-            <h2 className="font-bold leading-tight">Add music</h2>
-            <p className="text-xs text-zinc-500">Rifav beats + songs from everyone — free to use</p>
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate font-bold leading-tight">Add music</h2>
+            <p className="truncate text-xs text-zinc-500">Rifav beats + songs from everyone — free to use</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close music picker" className="rounded-full bg-zinc-100 p-1.5 dark:bg-zinc-800"><X className="h-5 w-5" /></button>
+          <button type="button" onClick={onClose} aria-label="Close music picker" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800"><X className="h-5 w-5" /></button>
         </div>
 
         <label className="flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-2 dark:bg-zinc-800">
           <Search className="h-4 w-4 text-zinc-400" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search music, artist…" className="w-full bg-transparent text-sm outline-none" aria-label="Search music" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search music, artist…" className="min-w-0 w-full bg-transparent text-sm outline-none" aria-label="Search music" />
         </label>
 
-        <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+        <div className="no-scrollbar mt-3 flex max-w-full gap-1.5 overflow-x-auto pb-1">
           {['All', 'Community', 'Saved', ...MOODS.slice(1)].map((m) => (
             <button key={m} type="button" onClick={() => setMood(m)}
               className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${mood === m ? 'bg-brand-gradient text-white' : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800'}`}>{m}</button>
@@ -140,9 +157,11 @@ export default function MusicPicker({ value, onChange, onClose }: {
         <div className="mt-2 divide-y divide-zinc-100 dark:divide-zinc-800">
           {tracks.map((t) => {
             const selected = value?.url === t.url
-            const owner = 'ownerUsername' in t ? (t as { ownerUsername?: string }).ownerUsername : undefined
+            const community = 'trackId' in t ? (t as CommunityTrack) : null
+            const owner = community?.ownerUsername
+            const mine = !!community && !!user && community.ownerId === user.id
             return (
-              <div key={t.id} className="flex items-center gap-3 py-2.5">
+              <div key={t.id} className={`flex items-center gap-2 rounded-2xl px-2 py-2.5 ${selected ? 'bg-brand-gradient-soft ring-1 ring-brand-pink/40' : ''}`}>
                 <button type="button" onClick={() => preview(t.url, t.id)} aria-label={`Preview ${t.title}`}
                   className="relative shrink-0 transition active:scale-95">
                   <MusicCover coverUrl={t.coverUrl} title={t.title} size={44} />
@@ -150,17 +169,34 @@ export default function MusicPicker({ value, onChange, onClose }: {
                     {playing === t.id ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
                   </span>
                 </button>
-                <button type="button" className="min-w-0 flex-1 text-left"
-                  onClick={() => onChange({ url: t.url, title: t.title, artist: t.artist, coverUrl: t.coverUrl, startSec: value?.startSec ?? 0, volume: value?.volume ?? 0.8 })}>
+                <button type="button" className="min-w-0 flex-1 text-left" aria-pressed={selected}
+                  onClick={() => (selected ? onChange(null) : select(t))}>
                   <span className="block truncate text-sm font-semibold">{t.title}</span>
                   <span className="block truncate text-xs text-zinc-500">
                     {t.artist}{owner ? ` · by @${owner}` : ''} · {t.mood}{t.durationSec ? ' · 0:30' : ''}
                   </span>
                 </button>
-                {selected && <Check className="h-5 w-5 shrink-0 text-emerald-500" />}
+                {mine && (confirmDeleteId === community!.trackId ? (
+                  <button type="button" disabled={deletingId === community!.trackId}
+                    onClick={() => void removeOwnSong(community!)}
+                    className="shrink-0 rounded-full bg-red-500 px-2.5 py-1.5 text-xs font-bold text-white">
+                    {deletingId === community!.trackId ? '…' : 'Delete?'}
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setConfirmDeleteId(community!.trackId)}
+                    aria-label={`Delete your song ${t.title}`}
+                    className="flex h-11 w-9 shrink-0 items-center justify-center rounded-full text-zinc-400 transition active:scale-90">
+                    <Trash2 className="h-[18px] w-[18px]" />
+                  </button>
+                ))}
+                <button type="button" onClick={() => select(t, true)}
+                  aria-label={selected ? `${t.title} selected — tap to add` : `Add ${t.title}`}
+                  className={`flex shrink-0 items-center gap-1 rounded-full px-3 py-2 text-xs font-bold transition active:scale-95 ${selected ? 'bg-emerald-500 text-white' : 'bg-brand-gradient text-white'}`}>
+                  {selected ? <><Check className="h-3.5 w-3.5" /> Added</> : <><Plus className="h-3.5 w-3.5" /> Add</>}
+                </button>
                 <button type="button" onClick={() => toggleSaved({ url: t.url, title: t.title, artist: t.artist, coverUrl: t.coverUrl })}
                   aria-label={isSaved(t.url) ? `Remove ${t.title} from saved music` : `Save ${t.title}`}
-                  aria-pressed={isSaved(t.url)} className="shrink-0 rounded-full p-1.5 transition active:scale-90">
+                  aria-pressed={isSaved(t.url)} className="flex h-11 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-90">
                   <Bookmark className={`h-5 w-5 ${isSaved(t.url) ? 'fill-current text-brand-pink' : 'text-zinc-400'}`} />
                 </button>
               </div>
@@ -255,12 +291,30 @@ export default function MusicPicker({ value, onChange, onClose }: {
               <input type="range" min={0} max={1} step={0.05} value={value.volume} className="w-full accent-pink-500"
                 onChange={(e) => onChange({ ...value, volume: Number(e.target.value) })} aria-label="Music volume" />
             </label>
-            <div className="flex gap-2">
-              <button type="button" className="btn-brand flex-1 !py-2 text-sm" onClick={onClose}>Use this music</button>
-              <button type="button" className="btn-ghost border border-zinc-300 text-sm dark:border-zinc-700" onClick={() => onChange(null)}>Remove</button>
-            </div>
           </div>
         )}
+
+        {/* Sticky confirm bar: always reachable, no scrolling to find Add. */}
+        <div className="sticky bottom-0 -mx-4 mt-4 flex items-center gap-2 border-t border-zinc-100 bg-white/95 px-4 py-3 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95">
+          {value ? (
+            <>
+              <MusicCover coverUrl={value.coverUrl} title={value.title} size={36} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-bold">{value.title}</span>
+                <span className="block truncate text-xs text-zinc-500">{value.artist}</span>
+              </span>
+              <button type="button" onClick={() => onChange(null)} aria-label="Remove selected music"
+                className="flex h-11 shrink-0 items-center gap-1 rounded-full border border-zinc-300 px-3 text-sm font-semibold dark:border-zinc-700">
+                <X className="h-4 w-4" /> Remove
+              </button>
+              <button type="button" className="btn-brand shrink-0 !px-4 !py-2.5 text-sm" onClick={onClose}>
+                <Check className="h-4 w-4" /> Add music
+              </button>
+            </>
+          ) : (
+            <p className="w-full text-center text-sm text-zinc-500">Tap a song, then <b>Add</b> — or tap <b>Add</b> on the song directly.</p>
+          )}
+        </div>
       </div>
     </div>
     , document.body)

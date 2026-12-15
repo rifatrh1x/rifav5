@@ -61,7 +61,7 @@ export default function ReportDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label={`Report ${label}`}>
       <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 cursor-default" onClick={onClose} />
-      <div className="card modal-pop relative w-full max-w-md space-y-3 p-5">
+      <div className="card modal-pop relative w-full min-w-0 max-w-[min(28rem,100vw)] space-y-3 p-5">
         <div className="flex items-center justify-between">
           <h2 className="flex items-center gap-2 font-bold"><Flag className="h-5 w-5 text-red-500" /> Report {label}</h2>
           <button type="button" className="btn-ghost !p-1.5" aria-label="Close report dialog" onClick={onClose}>
