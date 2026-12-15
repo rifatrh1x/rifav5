@@ -33,6 +33,7 @@ const PrivacyPolicy = lazy(() => import('./pages/Legal').then((m) => ({ default:
 const TermsOfService = lazy(() => import('./pages/Legal').then((m) => ({ default: m.TermsOfService })))
 const CommunityGuidelines = lazy(() => import('./pages/Legal').then((m) => ({ default: m.CommunityGuidelines })))
 const DeleteAccountPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.DeleteAccountPage })))
+const CopyrightPage = lazy(() => import('./pages/Legal').then((m) => ({ default: m.CopyrightPage })))
 
 
 /**
@@ -234,6 +235,7 @@ export default function App() {
           <Route path="/terms" element={<TermsOfService />} />
           <Route path="/guidelines" element={<CommunityGuidelines />} />
           <Route path="/delete-account" element={<DeleteAccountPage />} />
+          <Route path="/copyright" element={<CopyrightPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
