@@ -178,6 +178,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   const [likeBurst, setLikeBurst] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
   const menuBtnRef = useRef<HTMLButtonElement>(null)
+  const reactionBtnRef = useRef<HTMLButtonElement>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [editingPost, setEditingPost] = useState(false)
   const [editText, setEditText] = useState(post.content)
@@ -1129,18 +1130,21 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             <span className="text-sm font-medium">Like</span>
           </button>
           <div className="relative">
-            <button type="button" className="btn-ghost h-11 w-11 !p-0" aria-label="React with an emoji" aria-expanded={showReactions} onClick={() => setShowReactions(!showReactions)}>
+            <button ref={reactionBtnRef} type="button" className="btn-ghost h-11 w-11 !p-0" aria-label="React with an emoji" aria-expanded={showReactions} onClick={() => setShowReactions(!showReactions)}>
               <span aria-hidden>{myReaction ?? '😊'}</span>
             </button>
-            {showReactions && (
-              <div className="glass no-scrollbar absolute bottom-12 left-0 z-10 flex max-w-[calc(100vw-2rem)] gap-0.5 overflow-x-auto rounded-full border border-zinc-200 p-1 shadow-soft dark:border-zinc-700">
+            {/* Portalled via AnchoredMenu: an absolute picker inside the
+                .card post was clipped at the card edge on phones (the
+                ~290px emoji row starts a third across the card). */}
+            <AnchoredMenu anchorRef={reactionBtnRef} open={showReactions} onClose={() => setShowReactions(false)} align="left" width={292} label="Choose a reaction">
+              <div className="no-scrollbar flex gap-0.5 overflow-x-auto">
                 {REACTION_EMOJIS.map((e) => (
                   <button key={e} type="button" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl transition hover:scale-125" onClick={() => void react(e)} aria-label={`React ${e}`}>
                     {e}
                   </button>
                 ))}
               </div>
-            )}
+            </AnchoredMenu>
           </div>
           <button
             type="button"
