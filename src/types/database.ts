@@ -170,6 +170,9 @@ export interface Story {
   music_start_sec: number | null
   music_volume: number | null
   music_cover_url: string | null
+  music_scale?: number | null
+  music_pos_x?: number | null
+  music_pos_y?: number | null
   expires_at: string
   created_at: string
 }
@@ -356,6 +359,9 @@ export interface HighlightItem {
   music_start_sec: number | null
   music_volume: number | null
   music_cover_url: string | null
+  music_scale?: number | null
+  music_pos_x?: number | null
+  music_pos_y?: number | null
   created_at: string | null
 }
 
