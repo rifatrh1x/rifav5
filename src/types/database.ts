@@ -343,6 +343,22 @@ export type ReactionEmoji = (typeof REACTION_EMOJIS)[number]
 export const POST_SELECT =
   '*, author:profiles!posts_author_id_fkey(*), media:post_media(*), poll:polls(*)'
 
+/** One story snapshot inside a highlight (survives story expiry). */
+export interface HighlightItem {
+  story_id: string | null
+  media_url: string | null
+  media_type: 'image' | 'text' | null
+  text_content: string | null
+  background: string | null
+  music_url: string | null
+  music_title: string | null
+  music_artist: string | null
+  music_start_sec: number | null
+  music_volume: number | null
+  music_cover_url: string | null
+  created_at: string | null
+}
+
 export interface StoryHighlight {
   id: string
   owner_id: string
@@ -351,5 +367,8 @@ export interface StoryHighlight {
   media_type: 'image' | 'text' | null
   text_content: string | null
   background: string | null
+  /** All stories in this highlight, in play order (highlights-multi.sql). */
+  items?: HighlightItem[] | null
+  cover_url?: string | null
   created_at: string
 }
