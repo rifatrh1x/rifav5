@@ -47,7 +47,7 @@ export default function Signup() {
       return
     }
     if (password.length < 6) { setError('Password must be at least 6 characters.'); return }
-    if (!ageConfirmed) { setError('Please confirm you are at least 13 years old to create an account.'); return }
+    if (!ageConfirmed) { setError('👆 Just tick "I\'m 13 or older" above, then tap Create again.'); return }
     setBusy(true)
     // One username = one person: check before creating the account so
     // nobody silently ends up with a different (suffixed) username.
@@ -90,6 +90,10 @@ export default function Signup() {
 
         {step === 1 && (
           <div>
+            <GoogleSignIn redirectTo={from} onError={setError} onSuccess={() => navigate(from, { replace: true })} />
+            <p className="mt-2 text-center text-xs text-zinc-400">Fastest way in — one tap, no password.</p>
+            {error && <p role="alert" className="mt-2 text-center text-sm text-red-500">{error}</p>}
+            <div className="my-5 flex items-center gap-3 text-xs text-zinc-400"><span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" />or sign up with email<span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" /></div>
             <p className="mb-3 text-sm font-medium">Pick a few interests (you can skip this):</p>
             <div className="flex flex-wrap gap-2">
               {INTERESTS.map((name) => (
@@ -146,25 +150,21 @@ export default function Signup() {
               <input id="su-password" type="password" required className="input" value={password}
                 onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" placeholder="At least 6 characters" />
             </div>
-            <label className="flex items-start gap-2 text-sm text-zinc-600 dark:text-zinc-300">
-              <input type="checkbox" required checked={ageConfirmed} onChange={(e) => setAgeConfirmed(e.target.checked)}
-                className="mt-0.5 h-4 w-4 shrink-0 accent-violet-600" />
-              <span>I confirm I am at least 13 years old (or the minimum age in my country, if higher).</span>
+            <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+              <input type="checkbox" checked={ageConfirmed} onChange={(e) => { setAgeConfirmed(e.target.checked); if (e.target.checked) setError(null) }}
+                className="h-5 w-5 shrink-0 accent-violet-600" />
+              <span>I'm 13 or older</span>
             </label>
             {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
             {notice && <p role="status" className="text-sm text-emerald-600">{notice}</p>}
             <button type="submit" className="btn-brand w-full" disabled={busy}>{busy ? 'Creating…' : 'Create free account'}</button>
             <div className="flex items-center gap-3 text-xs text-zinc-400"><span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" />or<span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" /></div>
-            {ageConfirmed ? (
-              <GoogleSignIn redirectTo={from} onError={setError} onSuccess={() => navigate(from, { replace: true })} />
-            ) : (
-              <p className="text-center text-xs text-zinc-400">Confirm you are 13 or older above to sign up with Google.</p>
-            )}
+            <GoogleSignIn redirectTo={from} onError={setError} onSuccess={() => navigate(from, { replace: true })} />
             <button type="button" className="w-full text-sm text-zinc-500 hover:underline" onClick={() => setStep(1)}>
               ← Back to interests
             </button>
             <p className="text-center text-xs text-zinc-400">
-              By signing up you agree to Rifav's{' '}
+              By signing up you confirm you're 13+ and agree to Rifav's{' '}
               <Link to="/terms" className="font-medium text-brand-violet hover:underline">Terms of Service</Link>,{' '}
               <Link to="/privacy" className="font-medium text-brand-violet hover:underline">Privacy Policy</Link> and{' '}
               <Link to="/guidelines" className="font-medium text-brand-violet hover:underline">Community Guidelines</Link>.
