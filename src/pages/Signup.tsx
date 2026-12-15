@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import GoogleSignIn from '../components/GoogleSignIn'
 
 const INTERESTS = ['Music', 'Travel', 'Food', 'Sports', 'Tech', 'Art', 'Books', 'Gaming', 'Fashion', 'Nature', 'Movies', 'Fitness']
 
@@ -76,15 +77,6 @@ export default function Signup() {
     setNotice('Account created! Check your email to verify your address, then log in.')
   }
 
-  async function google() {
-    setError(null)
-    const { error: err } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: `${window.location.origin}${from}` },
-    })
-    if (err) setError(err.message)
-  }
-
   return (
     <div className="flex min-h-screen items-center justify-center bg-brand-gradient-soft px-4 py-10">
       <div className="card w-full max-w-md p-8">
@@ -155,9 +147,8 @@ export default function Signup() {
             {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
             {notice && <p role="status" className="text-sm text-emerald-600">{notice}</p>}
             <button type="submit" className="btn-brand w-full" disabled={busy}>{busy ? 'Creating…' : 'Create free account'}</button>
-            <button type="button" className="btn-ghost w-full border border-zinc-300 dark:border-zinc-700" onClick={() => void google()}>
-              Continue with Google
-            </button>
+            <div className="flex items-center gap-3 text-xs text-zinc-400"><span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" />or<span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" /></div>
+            <GoogleSignIn redirectTo={from} onError={setError} onSuccess={() => navigate(from, { replace: true })} />
             <button type="button" className="w-full text-sm text-zinc-500 hover:underline" onClick={() => setStep(1)}>
               ← Back to interests
             </button>

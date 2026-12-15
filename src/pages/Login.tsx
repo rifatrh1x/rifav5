@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import GoogleSignIn from '../components/GoogleSignIn'
 
 export default function Login() {
   const navigate = useNavigate()
@@ -22,15 +23,6 @@ export default function Login() {
     setBusy(false)
     if (err) setError(err.message)
     else navigate(from, { replace: true })
-  }
-
-  async function google() {
-    setError(null)
-    const { error: err } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: `${window.location.origin}${from}` },
-    })
-    if (err) setError(err.message)
   }
 
   async function forgot() {
@@ -66,9 +58,8 @@ export default function Login() {
           {notice && <p role="status" className="text-sm text-emerald-600">{notice}</p>}
           <button type="submit" className="btn-brand w-full" disabled={busy}>{busy ? 'Logging in…' : 'Log in'}</button>
         </form>
-        <button type="button" className="btn-ghost mt-2 w-full border border-zinc-300 dark:border-zinc-700" onClick={() => void google()}>
-          Continue with Google
-        </button>
+        <div className="my-4 flex items-center gap-3 text-xs text-zinc-400"><span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" />or<span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" /></div>
+        <GoogleSignIn redirectTo={from} onError={setError} onSuccess={() => navigate(from, { replace: true })} />
         <div className="mt-4 flex items-center justify-between text-sm">
           <button type="button" className="font-medium text-brand-pink hover:underline" onClick={() => void forgot()}>
             Forgot password?
