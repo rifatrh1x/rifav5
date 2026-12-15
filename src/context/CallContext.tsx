@@ -148,6 +148,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const makingOfferRef = useRef(false)
   const switchingRef = useRef(false)
   const noticeTimerRef = useRef<number | null>(null)
+  /** Incremented on every start/accept/finish; async continuations capture
+   *  it and bail if it moved — a call cancelled while the mic/camera or
+   *  the DB insert was still pending must never resurrect media. */
+  const generationRef = useRef(0)
 
   const setPhaseBoth = useCallback((p: CallPhase) => {
     phaseRef.current = p
@@ -209,6 +213,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   /** Tear the call down and show a brief end message (or go straight idle). */
   const finish = useCallback((message: string | null) => {
+    generationRef.current += 1
     cleanupMedia()
     callIdRef.current = null
     roleRef.current = null
@@ -319,7 +324,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (!pc || !callId || makingOfferRef.current) return
     try {
       makingOfferRef.current = true
+      const gen = generationRef.current
       await pc.setLocalDescription(await pc.createOffer())
+      if (gen !== generationRef.current || pcRef.current !== pc) return
       if (pc.localDescription) signal('offer', { callId, sdp: pc.localDescription.toJSON() })
     } catch {
       /* signalingState race — the peer's next signal resyncs */
@@ -431,14 +438,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setKind(callKind)
     roleRef.current = 'caller'
     setPhaseBoth('outgoing')
+    const gen = ++generationRef.current
 
     let stream: MediaStream
     try {
       stream = await getCallMedia(callKind)
     } catch (err) {
-      finish(mediaErrorMessage(err, callKind))
+      if (gen === generationRef.current) finish(mediaErrorMessage(err, callKind))
       return
     }
+    if (gen !== generationRef.current) { stream.getTracks().forEach((t) => t.stop()); return }
     localStreamRef.current = stream
     setLocalStream(stream)
     localCameraOnRef.current = callKind === 'video'
@@ -449,6 +458,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       .insert({ caller_id: user.id, callee_id: target.id, kind: callKind, status: 'ringing' })
       .select('id')
       .single()
+    if (gen !== generationRef.current) {
+      stream.getTracks().forEach((t) => t.stop())
+      if (data) {
+        void updateCallRow((data as { id: string }).id, { status: 'cancelled', ended_at: new Date().toISOString() })
+        void sendToUser(target.id, 'cancel', { callId: (data as { id: string }).id })
+      }
+      return
+    }
     if (error || !data) {
       finish(error?.message?.includes('blocked')
         ? 'You cannot call this person.'
@@ -483,14 +500,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (!callId || phaseRef.current !== 'incoming') return
     setPhaseBoth('connecting')
     ringtone.stop()
+    const gen = ++generationRef.current
     let stream: MediaStream
     try {
       stream = await getCallMedia(kindRef.current)
     } catch (err) {
+      if (gen !== generationRef.current) return
       void updateCallRow(callId, { status: 'declined', ended_at: new Date().toISOString() })
       if (peerRef.current) void sendToUser(peerRef.current.id, 'decline', { callId })
       finish(mediaErrorMessage(err, kindRef.current))
       return
+    }
+    if (gen !== generationRef.current || callIdRef.current !== callId) {
+      stream.getTracks().forEach((t) => t.stop()); return
     }
     localStreamRef.current = stream
     setLocalStream(stream)
@@ -563,19 +585,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const callId = callIdRef.current
     if (!pc || !stream || !callId || switchingRef.current) return
     if (on === localCameraOnRef.current) return
+    const gen = generationRef.current
     switchingRef.current = true
     setSwitchingCamera(true)
     try {
       const audioTracks = stream.getAudioTracks()
       if (on) {
         const track = await getCameraTrack()
-        if (callIdRef.current !== callId || pcRef.current !== pc) { track.stop(); return }
+        if (gen !== generationRef.current || callIdRef.current !== callId || pcRef.current !== pc) { track.stop(); return }
         if (videoSenderRef.current) {
           await videoSenderRef.current.replaceTrack(track)
         } else {
           videoSenderRef.current = pc.addTrack(track, stream)
           await negotiate()
         }
+        if (gen !== generationRef.current) { track.stop(); return }
         const next = new MediaStream([...audioTracks, track])
         localStreamRef.current = next
         setLocalStream(next)

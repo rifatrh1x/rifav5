@@ -129,6 +129,9 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
   const localCameraOnRef = useRef(false)
   const switchingRef = useRef(false)
   const noticeTimerRef = useRef<number | null>(null)
+  /** Generation token: bumped on start/accept/finish so a call cancelled
+   *  while media/DB work is pending cannot resurrect mic/camera. */
+  const generationRef = useRef(0)
 
   const setPhaseBoth = useCallback((p: GroupCallPhase) => {
     phaseRef.current = p
@@ -174,6 +177,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const finish = useCallback((message: string | null) => {
+    generationRef.current += 1
     cleanup()
     roomIdRef.current = null
     setMuted(false)
@@ -402,14 +406,15 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
       })
   }, [createPc, dropPeer, finish, flushIce, me, negotiate, signal, syncKind, user])
 
-  const enterRoom = useCallback(async (roomId: string, callKind: CallKind): Promise<boolean> => {
+  const enterRoom = useCallback(async (roomId: string, callKind: CallKind, gen = generationRef.current): Promise<boolean> => {
     let stream: MediaStream
     try {
       stream = await getCallMedia(callKind)
     } catch (err) {
-      finish(mediaErrorMessage(err, callKind))
+      if (gen === generationRef.current) finish(mediaErrorMessage(err, callKind))
       return false
     }
+    if (gen !== generationRef.current) { stream.getTracks().forEach((t) => t.stop()); return false }
     localStreamRef.current = stream
     setLocalStream(stream)
     localCameraOnRef.current = callKind === 'video'
@@ -436,6 +441,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     const myPeer = me()
     setHost(myPeer)
     setPhaseBoth('joining')
+    const gen = ++generationRef.current
 
     const { data, error } = await supabase
       .from('group_calls')
@@ -445,17 +451,33 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
       })
       .select('id')
       .single()
-    if (error || !data) { finish('Group call could not start. Please try again.'); return }
+    if (error || !data) {
+      if (gen === generationRef.current) finish('Group call could not start. Please try again.')
+      return
+    }
     const roomId = (data as { id: string }).id
+    if (gen !== generationRef.current) {
+      void supabase.from('group_calls').update({ status: 'ended', ended_at: new Date().toISOString() }).eq('id', roomId)
+      return
+    }
 
     const rows = [
       { group_call_id: roomId, user_id: user.id, status: 'joined', joined_at: new Date().toISOString() },
       ...invitees.map((m) => ({ group_call_id: roomId, user_id: m.id, status: 'invited' })),
     ]
     const { error: partError } = await supabase.from('group_call_participants').insert(rows)
-    if (partError) { finish('Group call could not start. Please try again.'); return }
+    if (partError) {
+      if (gen === generationRef.current) finish('Group call could not start. Please try again.')
+      return
+    }
+    if (gen !== generationRef.current) {
+      void supabase.from('group_call_participants').update({ status: 'left', left_at: new Date().toISOString() }).eq('group_call_id', roomId).eq('user_id', user.id)
+      void supabase.from('group_calls').update({ status: 'ended', ended_at: new Date().toISOString() }).eq('id', roomId)
+      return
+    }
 
-    if (!(await enterRoom(roomId, opts.kind))) return
+    if (!(await enterRoom(roomId, opts.kind, gen))) return
+    if (gen !== generationRef.current) return
     ringtone.start('outgoing')
     window.setTimeout(() => ringtone.stop(), RING_TIMEOUT_MS)
     for (const member of invitees) {
@@ -470,12 +492,14 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     if (!roomId || !user || phaseRef.current !== 'incoming') return
     ringtone.stop()
     setPhaseBoth('joining')
+    const gen = ++generationRef.current
     // Cap check against the durable participant list.
     const { data: joined } = await supabase
       .from('group_call_participants')
       .select('user_id')
       .eq('group_call_id', roomId)
       .eq('status', 'joined')
+    if (gen !== generationRef.current) return
     if (joined && joined.length >= MAX_GROUP_CALL) {
       finish('This group call is full (5 people).')
       return
@@ -483,7 +507,11 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     await supabase.from('group_call_participants')
       .update({ status: 'joined', joined_at: new Date().toISOString() })
       .eq('group_call_id', roomId).eq('user_id', user.id)
-    await enterRoom(roomId, kindRef.current)
+    if (gen !== generationRef.current) {
+      void supabase.from('group_call_participants').update({ status: 'left', left_at: new Date().toISOString() }).eq('group_call_id', roomId).eq('user_id', user.id)
+      return
+    }
+    await enterRoom(roomId, kindRef.current, gen)
   }, [enterRoom, finish, setPhaseBoth, user])
 
   const declineGroupCall = useCallback(() => {
@@ -517,7 +545,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
         }
       })()
     }
-    finish('You left the call')
+    finish(phaseRef.current === 'joining' ? null : 'You left the call')
   }, [declineGroupCall, finish, me, signal, user])
 
   const toggleMute = useCallback(() => {
@@ -537,13 +565,14 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
       const myPeer = me()
       if (!stream || !roomId || switchingRef.current) return
       const on = !localCameraOnRef.current
+      const gen = generationRef.current
       switchingRef.current = true
       setSwitchingCamera(true)
       try {
         const audioTracks = stream.getAudioTracks()
         if (on) {
           const track = await getCameraTrack()
-          if (roomIdRef.current !== roomId) { track.stop(); return }
+          if (gen !== generationRef.current || roomIdRef.current !== roomId) { track.stop(); return }
           for (const [peerId, pc] of pcsRef.current) {
             const sender = videoSendersRef.current.get(peerId)
             if (sender) await sender.replaceTrack(track)
@@ -552,6 +581,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
               void negotiate(peerId)
             }
           }
+          if (gen !== generationRef.current) { track.stop(); return }
           const next = new MediaStream([...audioTracks, track])
           localStreamRef.current = next
           setLocalStream(next)
