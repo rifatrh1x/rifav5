@@ -10,6 +10,7 @@ import { useGuestGate } from '../context/GuestGate'
 import Avatar from './Avatar'
 import MusicCover from './MusicCover'
 import { fetchTrackByUrl } from '../lib/musicTracks'
+import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
 
 /**
  * Instagram-style audio page (bottom sheet): the song, how many posts used
@@ -22,20 +23,24 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
   const { requireAuth } = useGuestGate()
   const { isSaved, toggle } = useSavedMusic()
   const [playing, setPlaying] = useState(false)
+  const [playError, setPlayError] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
-  useEffect(() => () => { audioRef.current?.pause() }, [])
+  useEffect(() => () => { audioRef.current?.pause(); releaseMusicPlayback(audioRef.current) }, [])
 
   function preview() {
-    if (playing) { audioRef.current?.pause(); setPlaying(false); return }
+    if (playing) { audioRef.current?.pause(); releaseMusicPlayback(audioRef.current); setPlaying(false); return }
     const a = audioRef.current ?? new Audio(track.url)
     a.loop = true
     a.onpause = () => setPlaying(false)
+    a.onerror = () => { setPlaying(false); setPlayError('This song could not play — check your connection and try again.') }
     audioRef.current = a
-    void a.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+    setPlayError(null)
+    claimMusicPlayback(a, () => setPlaying(false))
+    void a.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); setPlayError('This song could not play — check your connection and try again.') })
   }
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError: usesError, refetch: refetchUses } = useQuery({
     queryKey: ['audio-uses', track.url],
     queryFn: async () => {
       const [{ data: posts, error }, { count }] = await Promise.all([
@@ -103,7 +108,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
             <h2 className="flex items-center gap-1.5 truncate font-bold"><Music2 className="h-4 w-4 shrink-0 text-brand-pink" />{track.title}</h2>
             <p className="truncate text-sm text-zinc-500">{credit}</p>
             <p className="text-xs text-zinc-400">
-              {isLoading ? 'Counting posts…' : `${data?.count ?? 0} ${(data?.count ?? 0) === 1 ? 'post' : 'posts'} used this audio`}
+              {isLoading ? 'Counting posts…' : usesError ? 'Post count unavailable' : `${data?.count ?? 0} ${(data?.count ?? 0) === 1 ? 'post' : 'posts'} used this audio`}
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close audio page" className="rounded-full bg-zinc-100 p-1.5 dark:bg-zinc-800"><X className="h-5 w-5" /></button>
@@ -119,8 +124,15 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
 
         <h3 className="mt-5 text-sm font-bold">Posts using this audio</h3>
         <div className="mt-2 space-y-2">
+          {playError && <p role="alert" className="pb-2 text-sm text-red-500">{playError}</p>}
           {isLoading && <p className="py-4 text-center text-sm text-zinc-500">Loading…</p>}
-          {!isLoading && (data?.posts.length ?? 0) === 0 && (
+          {usesError && (
+            <div className="py-4 text-center text-sm">
+              <p className="font-medium">Posts using this audio couldn't load.</p>
+              <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-xs" onClick={() => void refetchUses()}>Try again</button>
+            </div>
+          )}
+          {!isLoading && !usesError && (data?.posts.length ?? 0) === 0 && (
             <p className="py-4 text-center text-sm text-zinc-500">No posts yet — be the first to use this audio.</p>
           )}
           {data?.posts.map((post) => {

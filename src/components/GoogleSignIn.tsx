@@ -106,18 +106,16 @@ export default function GoogleSignIn({ redirectTo, onError, onSuccess }: {
     if (error) onError(error.message)
   }
 
-  if (!CLIENT_ID || !gisReady) {
-    return (
-      <button type="button" disabled={busy}
-        className="btn-ghost flex w-full items-center justify-center gap-2 border border-zinc-300 dark:border-zinc-700"
-        onClick={() => void oauthFallback()}>
-        <GoogleG /> Continue with Google
-      </button>
-    )
-  }
   return (
     <div className="flex w-full flex-col items-center gap-2">
-      <div ref={btnRef} className="flex min-h-[44px] w-full justify-center [&>div]:w-full" aria-label="Continue with Google" />
+      <div ref={btnRef} className={gisReady ? 'flex min-h-[44px] w-full justify-center [&>div]:w-full' : 'hidden'} aria-label="Continue with Google" />
+      {!gisReady && (
+        <button type="button" disabled={busy}
+          className="btn-ghost flex w-full items-center justify-center gap-2 border border-zinc-300 dark:border-zinc-700"
+          onClick={() => void oauthFallback()}>
+          <GoogleG /> Continue with Google
+        </button>
+      )}
       {busy && <p className="text-sm text-zinc-500">Signing you in…</p>}
     </div>
   )

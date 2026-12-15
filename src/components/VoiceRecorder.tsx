@@ -46,6 +46,7 @@ export default function VoiceRecorder({
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const analyserRef = useRef<AnalyserNode | null>(null)
   const rafRef = useRef<number>(0)
   const timerRef = useRef<number>(0)
   const startedAtRef = useRef(0)
@@ -125,7 +126,8 @@ export default function VoiceRecorder({
       const analyser = audioCtx.createAnalyser()
       analyser.fftSize = 2048
       audioCtx.createMediaStreamSource(stream).connect(analyser)
-      drawWaveform(analyser)
+      analyserRef.current = analyser
+      requestAnimationFrame(() => drawWaveform(analyser))
 
       timerRef.current = window.setInterval(() => {
         const secs = Math.floor((Date.now() - startedAtRef.current) / 1000)

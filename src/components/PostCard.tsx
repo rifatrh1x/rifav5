@@ -188,6 +188,15 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   const [reportTarget, setReportTarget] = useState<{ target: ReportTarget; label: string } | null>(null)
   const blockedIds = useBlockedIds()
   const [repostBusy, setRepostBusy] = useState(false)
+  // Synchronous busy keys for double-tap-prone actions (like, bookmark,
+  // comment like/delete, react, vote, block) — state alone updates too late.
+  const busyRef = useRef(new Set<string>())
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
+  const runOnce = async (key: string, fn: () => Promise<void>) => {
+    if (busyRef.current.has(key)) return
+    busyRef.current.add(key); setBusyKeys(new Set(busyRef.current))
+    try { await fn() } finally { busyRef.current.delete(key); setBusyKeys(new Set(busyRef.current)) }
+  }
 
   const focusMode = profile?.focus_mode ?? false
 
@@ -227,7 +236,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     enabled: !!user,
     queryFn: () => loadMyRepost(user!.id, repostTargetId),
   })
-  const { data: comments } = useQuery({
+  const { data: comments, isError: commentsError, refetch: refetchComments } = useQuery({
     queryKey: ['comments', post.id],
     enabled: showComments,
     queryFn: async () => {
@@ -350,6 +359,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   }
 
   const likeMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (!user) return
       const { error } = myLike
@@ -366,6 +376,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   })
 
   const commentMutation = useMutation({
+    retry: false,
     mutationFn: async (input: { content: string; parentId: string | null }) => {
       if (!user || !input.content.trim()) return
       const { error } = await supabase.from('comments').insert({
@@ -396,6 +407,10 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   async function toggleCommentLike(c: CommentWithAuthor) {
     if (!requireAuth()) return
     if (!user) return
+    await runOnce(`comment-like-${c.id}`, () => toggleCommentLikeInner(c))
+  }
+  async function toggleCommentLikeInner(c: CommentWithAuthor) {
+    if (!user) return
     const current = commentLikeState(c)
     const next = { liked: !current.liked, count: Math.max(0, current.count + (current.liked ? -1 : 1)) }
     setCommentLikeOverrides((prev) => ({ ...prev, [c.id]: next }))
@@ -413,6 +428,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   }
 
   const bookmarkMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (!user) return
       const { error } = bookmarked
@@ -469,6 +485,10 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   async function react(emoji: string) {
     if (!requireAuth()) return
     if (!user) return
+    await runOnce('react', () => reactInner(emoji))
+  }
+  async function reactInner(emoji: string) {
+    if (!user) return
     setShowReactions(false)
     const { error } = myReaction === emoji
       ? await supabase.from('reactions').delete().eq('post_id', post.id).eq('user_id', user.id)
@@ -480,6 +500,10 @@ function PostCard({ post }: { post: PostWithAuthor }) {
 
   async function vote(index: number) {
     if (!requireAuth()) return
+    if (!user || !post.poll) return
+    await runOnce('vote', () => voteInner(index))
+  }
+  async function voteInner(index: number) {
     if (!user || !post.poll) return
     const { error } = myVote === null || myVote === undefined
       ? await supabase.from('poll_votes').insert({ poll_id: post.poll.id, user_id: user.id, option_index: index })
@@ -581,11 +605,26 @@ function PostCard({ post }: { post: PostWithAuthor }) {
 
   async function blockAuthor() {
     if (!user) return
+    if (!window.confirm(`Block ${post.author.display_name}? Their posts will be hidden from you.`)) return
+    await runOnce('block', async () => {
     const err = await blockUser(user.id, post.author_id)
     if (err) { setActionError(`Could not block: ${err}`); return }
     void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
     void queryClient.invalidateQueries({ queryKey: ['blocked'] })
     invalidatePost()
+    })
+  }
+
+  async function deleteComment(c: CommentWithAuthor) {
+    if (!user || c.author_id !== user.id) return
+    if (!window.confirm('Delete this comment? This cannot be undone.')) return
+    await runOnce(`comment-delete-${c.id}`, async () => {
+      const { error } = await supabase.from('comments').delete().eq('id', c.id).eq('author_id', user.id)
+      if (error) { setActionError(`Could not delete your comment: ${error.message}`); return }
+      setActionError(null)
+      void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
+      invalidatePost()
+    })
   }
 
   const renderComment = (c: CommentWithAuthor, depth: number) => {
@@ -611,6 +650,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
               aria-label={like.liked ? 'Unlike this comment' : 'Like this comment'}
               aria-pressed={like.liked}
               className={`flex items-center gap-1 text-xs font-medium ${like.liked ? 'text-brand-pink' : 'text-zinc-500 hover:text-brand-pink'}`}
+              disabled={busyKeys.has(`comment-like-${c.id}`)}
               onClick={() => void toggleCommentLike(c)}
             >
               <Heart className={`h-3.5 w-3.5 ${like.liked ? 'fill-brand-pink' : ''}`} />
@@ -628,13 +668,22 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             >
               Reply{replyCount > 0 ? ` · ${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}` : ''}
             </button>
-            {c.author_id !== user?.id && (
+            {c.author_id !== user?.id ? (
               <button
                 type="button"
                 className="text-xs font-medium text-zinc-500 hover:text-red-500"
                 onClick={() => { if (!requireAuth()) return; setReportTarget({ target: { commentId: c.id, reportedUserId: c.author_id }, label: 'comment' }) }}
               >
                 Report
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-red-500 disabled:opacity-50"
+                disabled={busyKeys.has(`comment-delete-${c.id}`)}
+                onClick={() => void deleteComment(c)}
+              >
+                <Trash2 className="h-3.5 w-3.5" /> {busyKeys.has(`comment-delete-${c.id}`) ? 'Deleting…' : 'Delete'}
               </button>
             )}
           </div>
@@ -719,7 +768,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
       likeCount: post.like_count,
       commentCount: post.comment_count,
       liked: !!myLike,
-      onLike: () => { if (requireAuth()) likeMutation.mutate() },
+      onLike: () => { if (requireAuth()) void runOnce('like', async () => { await likeMutation.mutateAsync().catch(() => undefined) }) },
       onComment: () => { setVideoFeedAt(null); openComments() },
       shareUrl: `${window.location.origin}/share/post/${post.id}`,
       onActive: recordVideoView,
@@ -840,7 +889,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                     <button
                       type="button" role="menuitem"
                       className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                      onClick={() => { setShowMenu(false); if (!requireAuth()) return; bookmarkMutation.mutate() }}
+                      onClick={() => { setShowMenu(false); if (!requireAuth()) return; void runOnce('bookmark', async () => { await bookmarkMutation.mutateAsync().catch(() => undefined) }) }}
                     >
                       <Bookmark className="h-4 w-4" /> {bookmarked ? 'Remove bookmark' : 'Bookmark post'}
                     </button>
@@ -1057,7 +1106,8 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             aria-label={myLike ? 'Unlike this post' : 'Like this post'}
             aria-pressed={!!myLike}
             className={`btn-ghost flex-1 !px-2 ${myLike ? 'text-brand-pink' : ''}`}
-            onClick={() => { if (!requireAuth()) return; setLikeBurst(true); likeMutation.mutate(); setTimeout(() => setLikeBurst(false), 500) }}
+            disabled={busyKeys.has('like')}
+            onClick={() => { if (!requireAuth()) return; setLikeBurst(true); void runOnce('like', async () => { await likeMutation.mutateAsync().catch(() => undefined) }); setTimeout(() => setLikeBurst(false), 500) }}
           >
             <Heart className={`h-5 w-5 ${myLike ? 'fill-brand-pink' : ''} ${likeBurst ? 'animate-heart-pop' : ''}`} />
             <span className="text-sm font-medium">Like</span>
@@ -1112,7 +1162,8 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             className={`btn-ghost !px-2.5 ${bookmarked ? 'text-brand-orange' : ''}`}
             aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this post'}
             aria-pressed={!!bookmarked}
-            onClick={() => { if (!requireAuth()) return; bookmarkMutation.mutate() }}
+            disabled={busyKeys.has('bookmark')}
+            onClick={() => { if (!requireAuth()) return; void runOnce('bookmark', async () => { await bookmarkMutation.mutateAsync().catch(() => undefined) }) }}
           >
             <Bookmark className={`h-5 w-5 ${bookmarked ? 'fill-brand-orange' : ''}`} />
           </button>
@@ -1128,7 +1179,12 @@ function PostCard({ post }: { post: PostWithAuthor }) {
 
       {showComments && (
         <div className="mt-2 border-t border-zinc-200/70 pt-2 dark:border-zinc-800">
-          {comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
+          {commentsError ? (
+            <div className="py-3 text-center text-sm">
+              <p className="font-medium">Comments couldn't load.</p>
+              <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-xs" onClick={() => void refetchComments()}>Try again</button>
+            </div>
+          ) : comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
           {comments?.length === 0 && <p className="py-2 text-sm text-zinc-500">No comments yet — start the conversation.</p>}
           {comments?.map((c) => renderComment(c, 0))}
           <form

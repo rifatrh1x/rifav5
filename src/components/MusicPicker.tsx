@@ -8,6 +8,7 @@ import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { MOODS, MUSIC_LIBRARY, type MusicTrack, type SelectedMusic } from '../lib/music'
 import MusicCover from './MusicCover'
+import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
 
 /**
  * FB/IG-style music picker: Rifav library + Community songs people uploaded
@@ -23,9 +24,10 @@ export default function MusicPicker({ value, onChange, onClose }: {
   const [query, setQuery] = useState('')
   const [mood, setMood] = useState('All')
   const [playing, setPlaying] = useState<string | null>(null)
+  const [previewError, setPreviewError] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const { saved, isSaved, toggle: toggleSaved } = useSavedMusic()
-  const { data: community = [], isLoading: communityLoading } = useCommunityTracks()
+  const { data: community = [], isLoading: communityLoading, isError: communityError, refetch: refetchCommunity } = useCommunityTracks()
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
@@ -44,7 +46,7 @@ export default function MusicPicker({ value, onChange, onClose }: {
   const songFileRef = useRef<HTMLInputElement>(null)
   const coverFileRef = useRef<HTMLInputElement>(null)
 
-  useEffect(() => () => { audioRef.current?.pause() }, [])
+  useEffect(() => () => { audioRef.current?.pause(); releaseMusicPlayback(audioRef.current) }, [])
   useEffect(() => () => { if (coverPreview) URL.revokeObjectURL(coverPreview) }, [coverPreview])
 
   // Lock page scroll + Escape to close while the sheet is open.
@@ -57,12 +59,15 @@ export default function MusicPicker({ value, onChange, onClose }: {
   }, [onClose])
 
   function preview(url: string, id: string) {
-    if (playing === id) { audioRef.current?.pause(); setPlaying(null); return }
+    if (playing === id) { audioRef.current?.pause(); releaseMusicPlayback(audioRef.current); setPlaying(null); return }
     audioRef.current?.pause()
     const a = new Audio(url)
     a.volume = 0.8
     a.onended = () => setPlaying(null)
-    void a.play().catch(() => setPlaying(null))
+    a.onerror = () => { setPlaying(null); setPreviewError('That song could not play — check your connection and try again.') }
+    setPreviewError(null)
+    claimMusicPlayback(a, () => setPlaying(null))
+    void a.play().catch(() => { setPlaying(null); setPreviewError('That song could not play — check your connection and try again.') })
     audioRef.current = a
     setPlaying(id)
   }
@@ -202,12 +207,19 @@ export default function MusicPicker({ value, onChange, onClose }: {
               </div>
             )
           })}
+          {previewError && <p role="alert" className="px-1 pb-2 text-sm text-red-500">{previewError}</p>}
+          {communityError && (mood === 'Community' || mood === 'All') && (
+            <div className="px-1 pb-2 text-sm">
+              <p className="font-medium text-red-500">Community songs couldn't load.</p>
+              <button type="button" className="btn-brand mt-1 !px-3 !py-1 text-xs" onClick={() => void refetchCommunity()}>Try again</button>
+            </div>
+          )}
           {tracks.length === 0 && (
             <p className="py-6 text-center text-sm text-zinc-500">
               {mood === 'Saved'
                 ? 'No saved music yet — tap the bookmark on any song to save it here.'
                 : mood === 'Community'
-                  ? (communityLoading ? 'Loading community songs…' : 'No community songs yet — upload yours below and everyone can use it.')
+                  ? (communityLoading ? 'Loading community songs…' : communityError ? 'Community songs are unavailable right now.' : 'No community songs yet — upload yours below and everyone can use it.')
                   : 'No music found.'}
             </p>
           )}

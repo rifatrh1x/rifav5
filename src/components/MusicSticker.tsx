@@ -3,6 +3,7 @@ import { Bookmark, Music2, Pause, Play } from 'lucide-react'
 import AudioSheet from './AudioSheet'
 import MusicCover from './MusicCover'
 import { useSavedMusic } from '../lib/savedMusic'
+import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
 
 /**
  * Instagram-style music sticker: disc tap plays/pauses, tapping the song
@@ -13,6 +14,7 @@ export default function MusicSticker({ url, title, artist, coverUrl, startSec = 
   url: string; title: string; artist: string; coverUrl?: string | null; startSec?: number; volume?: number; dark?: boolean; autoPlay?: boolean; showActions?: boolean
 }) {
   const [playing, setPlaying] = useState(false)
+  const [playError, setPlayError] = useState(false)
   const [showAudio, setShowAudio] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const { isSaved, toggle } = useSavedMusic()
@@ -24,22 +26,26 @@ export default function MusicSticker({ url, title, artist, coverUrl, startSec = 
     a.volume = volume
     a.preload = 'metadata'
     audioRef.current = a
+    a.onerror = () => { setPlaying(false); setPlayError(true) }
     if (autoPlay) {
       a.currentTime = startSec
-      void a.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+      claimMusicPlayback(a, () => setPlaying(false))
+      void a.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); setPlayError(true) })
     }
-    return () => { a.pause(); audioRef.current = null }
+    return () => { a.pause(); releaseMusicPlayback(a); audioRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url])
 
   function togglePlay() {
     const a = audioRef.current
     if (!a) return
-    if (playing) { a.pause(); setPlaying(false) }
+    if (playing) { a.pause(); releaseMusicPlayback(a); setPlaying(false) }
     else {
       if (a.currentTime < startSec) a.currentTime = startSec
       a.volume = volume
-      void a.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+      setPlayError(false)
+      claimMusicPlayback(a, () => setPlaying(false))
+      void a.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); setPlayError(true) })
     }
   }
 
@@ -59,7 +65,7 @@ export default function MusicSticker({ url, title, artist, coverUrl, startSec = 
         <button type="button" disabled={!showActions} onClick={() => setShowAudio(true)}
           aria-label={`Open audio page for ${title}`} className="min-w-0 text-left disabled:cursor-default">
           <span className="flex items-center gap-1 truncate text-xs font-bold leading-tight"><Music2 className="h-3 w-3 shrink-0" />{title}</span>
-          <span className="block truncate text-[10px] leading-tight text-white/75">{artist}</span>
+          <span className="block truncate text-[10px] leading-tight text-white/75">{playError ? 'Could not play — tap to retry' : artist}</span>
         </button>
         {playing && (
           <span className="flex items-end gap-0.5" aria-hidden>

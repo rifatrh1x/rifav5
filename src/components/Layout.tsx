@@ -62,6 +62,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const location = useLocation()
+  useEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
   const [headerQuery, setHeaderQuery] = useState('')
 
   function submitHeaderSearch(e: FormEvent) {
@@ -151,6 +152,20 @@ export default function Layout({ children }: { children: ReactNode }) {
               />
             </div>
           </form>
+          {profile && (
+            <Link
+              to="/notifications"
+              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-600 transition active:scale-95 dark:bg-zinc-800 dark:text-zinc-300 md:hidden"
+              aria-label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+            >
+              <Bell className="h-5 w-5" />
+              {unread > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-pink px-1 text-[10px] font-bold text-white">
+                  {unread > 99 ? '99+' : unread}
+                </span>
+              )}
+            </Link>
+          )}
           <NavLink
             to="/milr"
             className={({ isActive }) =>

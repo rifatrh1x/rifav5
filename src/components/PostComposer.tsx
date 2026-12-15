@@ -81,6 +81,14 @@ export default function PostComposer({
   const [shareOriginalAudio, setShareOriginalAudio] = useState(true)
   const [originalArtist, setOriginalArtist] = useState('')
   const videoFile = files.find((f) => f.type.startsWith('video/')) ?? null
+  // Synchronous submit guard: isPending only disables after a re-render,
+  // so a fast double-tap could fire mutate() twice and duplicate the post.
+  const submittingRef = useRef(false)
+  const submitOnce = (fn: () => void) => {
+    if (submittingRef.current) return
+    submittingRef.current = true
+    fn()
+  }
 
   // "Use this audio" from an audio page: music arrives pre-attached.
   useEffect(() => {
@@ -105,6 +113,7 @@ export default function PostComposer({
   }, [groupId])
 
   const mutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (!user) throw new Error('You must be logged in.')
 
@@ -199,11 +208,12 @@ export default function PostComposer({
         ])
         const needsApproval =
           grp?.privacy === 'private' && (!membership || membership.role === 'member')
-        await supabase.from('group_posts').insert({
+        const { error: gpErr } = await supabase.from('group_posts').insert({
           group_id: groupId,
           post_id: post.id,
           status: needsApproval ? 'pending' : 'approved',
         })
+        if (gpErr) throw new Error(`Post created but could not add to the group: ${gpErr.message}`)
       }
 
       if (showPoll && pollQuestion.trim()) {
@@ -238,12 +248,14 @@ export default function PostComposer({
       onPosted?.()
     },
     onError: (err: Error) => setError(err.message),
+    onSettled: () => { submittingRef.current = false },
   })
 
   const canPost = (content.trim().length > 0 || files.length > 0 || !!voice) && !mutation.isPending
 
   // ---- Story mode: a Vibe in the stories table (24 hours) ----
   const storyMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (!user) throw new Error('You must be logged in.')
       let musicUrl = music?.url ?? null
@@ -279,6 +291,7 @@ export default function PostComposer({
       void queryClient.invalidateQueries({ queryKey: ['stories'] })
     },
     onError: (err: Error) => { setStoryDone(false); setStoryError(err.message) },
+    onSettled: () => { submittingRef.current = false },
   })
   const canStory = (!!storyFile || storyText.trim().length > 0) && !storyMutation.isPending
 
@@ -295,6 +308,7 @@ export default function PostComposer({
     },
   })
   const noteMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (!user) throw new Error('You must be logged in.')
       const { error: delError } = await supabase.from('mood_statuses').delete().eq('user_id', user.id)
@@ -312,6 +326,7 @@ export default function PostComposer({
       void queryClient.invalidateQueries({ queryKey: ['profile-mood'] })
     },
     onError: (err: Error) => { setNoteDone(false); setNoteError(err.message) },
+    onSettled: () => { submittingRef.current = false },
   })
   const canNote = (noteText.trim().length > 0 || noteEmoji !== (myNote?.emoji ?? '')) && !noteMutation.isPending
 
@@ -468,6 +483,7 @@ export default function PostComposer({
               onChange={(e) => {
                 const next = [...files, ...Array.from(e.target.files ?? [])].slice(0, 4)
                 setFiles(next)
+                e.target.value = ''
                 if (next.length > 0) { setVoice(null); setShowVoice(false) }
               }}
             />
@@ -515,7 +531,7 @@ export default function PostComposer({
                 <option key={v.value} value={v.value}>{v.label}</option>
               ))}
             </select>
-            <button type="button" className="btn-brand !px-5 !py-2 text-sm" disabled={!canPost} onClick={() => mutation.mutate()}>
+            <button type="button" className="btn-brand !px-5 !py-2 text-sm" disabled={!canPost} onClick={() => submitOnce(() => mutation.mutate())}>
               {mutation.isPending ? 'Posting…' : scheduledFor ? 'Schedule' : 'Post'}
             </button>
           </div>
@@ -579,7 +595,7 @@ export default function PostComposer({
                 type="button"
                 className="btn-brand ml-auto !px-5 !py-2 text-sm"
                 disabled={!canStory}
-                onClick={() => storyMutation.mutate()}
+                onClick={() => submitOnce(() => storyMutation.mutate())}
               >
                 {storyMutation.isPending ? 'Sharing…' : 'Share Story'}
               </button>
@@ -624,7 +640,7 @@ export default function PostComposer({
                 type="button"
                 className="btn-brand ml-auto !px-5 !py-2 text-sm"
                 disabled={!canNote}
-                onClick={() => noteMutation.mutate()}
+                onClick={() => submitOnce(() => noteMutation.mutate())}
               >
                 {noteMutation.isPending ? 'Saving…' : myNote ? 'Update note' : 'Set note'}
               </button>
