@@ -34,9 +34,17 @@ function timeAgo(iso: string) {
  * other's story: reply pill · like · send/share · more.
  * Views/likes/comments/highlight live inside Activity/More.
  */
-export default function StoryViewer({ story, author, onClose }: {
-  story: Story; author: Profile | null; onClose: () => void
+export default function StoryViewer({ story: firstStory, stories, author, onClose }: {
+  story: Story; stories?: Story[]; author: Profile | null; onClose: () => void
 }) {
+  // One ring per person: all their stories play in order here, with a
+  // progress segment each (Instagram). Tap right/left to move.
+  const list = stories && stories.length > 0 ? stories : [firstStory]
+  const [index, setIndex] = useState(() => Math.max(0, list.findIndex((x) => x.id === firstStory.id)))
+  const story = list[Math.min(index, list.length - 1)]
+  const goNext = () => { if (index < list.length - 1) setIndex(index + 1); else onClose() }
+  const goPrev = () => { if (index > 0) setIndex(index - 1) }
+  const tapRef = useRef<{ x: number; t: number } | null>(null)
   const { user } = useAuth()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
@@ -85,6 +93,14 @@ export default function StoryViewer({ story, author, onClose }: {
   const viewCount = isOwn && viewers ? viewers.length : story.view_count
 
   useEffect(() => {
+    setPanel('none'); setReply(''); setError(null); setConfirmDelete(false); setPortrait(true)
+    if (user && story.author_id !== user.id) {
+      void supabase.from('story_views').upsert({ story_id: story.id, viewer_id: user.id })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story.id])
+
+  useEffect(() => {
     const channel = supabase.channel(`story-live-${story.id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'story_likes', filter: `story_id=eq.${story.id}` },
         () => { void queryClient.invalidateQueries({ queryKey: ['story-likes', story.id] }) })
@@ -107,9 +123,9 @@ export default function StoryViewer({ story, author, onClose }: {
   // Instagram auto-advance: 5s, paused while holding/typing/panel open.
   useEffect(() => {
     if (paused) return
-    const t = window.setTimeout(onClose, 5000)
+    const t = window.setTimeout(goNext, 5000)
     return () => window.clearTimeout(t)
-  }, [paused, onClose, story.id])
+  }, [paused, story.id, index]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function toggleLike() {
     if (!requireAuth() || !user || busy) return
@@ -177,7 +193,8 @@ export default function StoryViewer({ story, author, onClose }: {
     if (err) { setError(err.message); setConfirmDelete(false); return }
     void queryClient.invalidateQueries({ queryKey: ['stories'] })
     void queryClient.invalidateQueries({ queryKey: ['my-stories'] })
-    onClose()
+    void queryClient.invalidateQueries({ queryKey: ['own-story'] })
+    if (list.length > 1) { setConfirmDelete(false); goNext() } else onClose()
   }
 
   const hasImage = story.media_type === 'image' && !!story.media_url
@@ -276,7 +293,15 @@ export default function StoryViewer({ story, author, onClose }: {
         {/* Story media — rounded like Instagram, black bar below */}
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-[1.4rem]"
           style={{ background: story.background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}
-          onPointerDown={() => setHeld(true)} onPointerUp={() => setHeld(false)} onPointerLeave={() => setHeld(false)}>
+          onPointerDown={(e) => { setHeld(true); tapRef.current = { x: e.clientX, t: Date.now() } }}
+          onPointerUp={(e) => {
+            setHeld(false)
+            const tap = tapRef.current; tapRef.current = null
+            if (!tap || Date.now() - tap.t > 300 || panel !== 'none') return
+            const r = e.currentTarget.getBoundingClientRect()
+            if (e.clientX - r.left < r.width / 3) goPrev(); else goNext()
+          }}
+          onPointerLeave={() => { setHeld(false); tapRef.current = null }}>
           {hasImage && (<>
             {!portrait && <img src={story.media_url!} alt="" aria-hidden decoding="async"
               className="absolute inset-0 h-full w-full scale-110 object-cover brightness-75 blur-2xl saturate-150" />}
@@ -289,10 +314,15 @@ export default function StoryViewer({ story, author, onClose }: {
 
           {/* Progress bar */}
           <div className="absolute inset-x-2.5 top-[max(0.6rem,env(safe-area-inset-top))] flex gap-1" aria-hidden>
-            <span className="h-[2.5px] flex-1 overflow-hidden rounded-full bg-white/40">
-              <span className="block h-full bg-white"
-                style={{ animation: 'ig-story-progress 5s linear forwards', animationPlayState: paused ? 'paused' : 'running' }} />
-            </span>
+            {list.map((x, i) => (
+              <span key={x.id} className="h-[2.5px] flex-1 overflow-hidden rounded-full bg-white/40">
+                {i < index && <span className="block h-full w-full bg-white" />}
+                {i === index && (
+                  <span key={story.id} className="block h-full bg-white"
+                    style={{ animation: 'ig-story-progress 5s linear forwards', animationPlayState: paused ? 'paused' : 'running' }} />
+                )}
+              </span>
+            ))}
           </div>
 
           {/* Avatar / name / time / music */}
@@ -325,7 +355,8 @@ export default function StoryViewer({ story, author, onClose }: {
           )}
 
           {story.text_content && (
-            <p className="absolute inset-x-5 bottom-20 text-center text-xl font-bold text-white drop-shadow">{story.text_content}</p>
+            <p className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 break-words text-center text-xl font-bold text-white drop-shadow"
+              style={{ left: `${story.text_pos_x ?? 50}%`, top: `${story.text_pos_y ?? 82}%` }}>{story.text_content}</p>
           )}
           {(error || notice) && (
             <p role="alert" className="absolute inset-x-4 bottom-20 rounded-full bg-black/70 px-3 py-1.5 text-center text-xs font-medium text-white">
@@ -368,7 +399,7 @@ export default function StoryViewer({ story, author, onClose }: {
         {isOwn ? (
           <nav aria-label="Story actions" className="flex shrink-0 items-start gap-1 bg-black px-2 pb-[max(0.7rem,env(safe-area-inset-bottom))] pt-2.5">
             <button type="button" className={barBtn} onClick={() => setPanel(panel === 'activity' ? 'none' : 'activity')}>
-              <Eye className="h-6 w-6" /><span className={barLabel}>Views</span>
+              <Eye className="h-6 w-6" /><span className={barLabel}>Views · {viewCount}</span>
             </button>
             <button type="button" className={barBtn} onClick={() => void shareStory()}>
               <Share2 className="h-6 w-6" /><span className={barLabel}>Share on…</span>

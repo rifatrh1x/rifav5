@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, CalendarClock, Camera, Eye, EyeOff, Globe2, ImagePlus, Lock, Mic, Music2, PenLine, StickyNote, Trash2, Users, X } from 'lucide-react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { BarChart3, CalendarClock, Eye, EyeOff, Globe2, ImagePlus, Lock, Mic, Music2, Trash2, Users, X } from 'lucide-react'
 import { compressImage, isImageFile, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
@@ -20,7 +20,7 @@ const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[
   { value: 'private', label: 'Only me', icon: Lock },
 ]
 
-export type ComposerMode = 'post' | 'story' | 'note'
+export type ComposerMode = 'post' | 'story'
 
 /** Thumbnail preview for a picked photo/video; falls back to the file
  *  name if the browser can't render it, so a broken pick is never a
@@ -65,15 +65,12 @@ function FilePreview({ file, onRemove, removeLabel }: {
   )
 }
 
-const MOODS = ['😊', '😌', '🤩', '😴', '🥰', '🤔', '😎', '🌧️']
-/** mood_statuses.text is capped at 60 chars in the database, so Notes are too. */
-const NOTE_MAX = 60
 const STORY_TEXT_MAX = 120
 
 /**
- * The one unified composer: Post | Story (Vibe) | Note (mood).
- * In a group context only Post mode exists. `mode`/`onModeChange` let the
- * Feed open it straight into Story mode from the Vibes strip.
+ * Post composer only (Instagram-style): no Story/Note tabs here.
+ * Story opens as a full-screen editor from "Your Vibe +" (mode='story');
+ * the mood Note lives on the profile.
  */
 export default function PostComposer({
   groupId,
@@ -110,6 +107,9 @@ export default function PostComposer({
   const [error, setError] = useState<string | null>(null)
   // Story (Vibe) mode state
   const [storyText, setStoryText] = useState('')
+  // Caption text position on the story (drag anywhere, saved on story)
+  const [textPos, setTextPos] = useState({ x: 50, y: 58 })
+  const textDragRef = useRef<{ id: number; sx: number; sy: number; moved: boolean } | null>(null)
   // Prepared (decoded + compressed JPEG) story photo and its preview URL.
   // Preparing at pick time means a decode problem is reported immediately
   // with a friendly message, and the preview is exactly what uploads.
@@ -117,17 +117,6 @@ export default function PostComposer({
   const [storyPreparing, setStoryPreparing] = useState(false)
   const [storyError, setStoryError] = useState<string | null>(null)
   const [storyDone, setStoryDone] = useState(false)
-  // Note (mood) mode state
-  const [noteEmoji, setNoteEmoji] = useState('😊')
-  const [noteText, setNoteText] = useState('')
-  const [noteError, setNoteError] = useState<string | null>(null)
-  const [noteDone, setNoteDone] = useState(false)
-  // Which note fields the user has actually edited, so loading the current
-  // note can prefill the rest without overwriting their typing.
-  const [noteTextTouched, setNoteTextTouched] = useState(false)
-  const [noteEmojiTouched, setNoteEmojiTouched] = useState(false)
-  const [confirmClearNote, setConfirmClearNote] = useState(false)
-  const noteSyncedIdRef = useRef<string | null | undefined>(undefined)
   const [music, setMusic] = useState<SelectedMusic | null>(null)
   // Story music sticker size/position (Instagram-style, saved on story)
   const [musicScale, setMusicScale] = useState(1)
@@ -329,11 +318,12 @@ export default function PostComposer({
         music_cover_url: music?.coverUrl ?? null,
         music_start_sec: music?.startSec ?? 0, music_volume: music?.volume ?? 0.8,
         music_scale: musicScale, music_pos_x: musicPos.x, music_pos_y: musicPos.y,
+        text_pos_x: textPos.x, text_pos_y: textPos.y,
       }
       const insertStory = async (row: Record<string, unknown>) => {
         let { error: err } = await supabase.from('stories').insert(row)
-        if (err && /music_scale|music_pos|column|schema/i.test(err.message)) {
-          const { music_scale: _s, music_pos_x: _x, music_pos_y: _y, ...rest } = row
+        if (err && /music_scale|music_pos|text_pos|column|schema/i.test(err.message)) {
+          const { music_scale: _s, music_pos_x: _x, music_pos_y: _y, text_pos_x: _tx, text_pos_y: _ty, ...rest } = row
           ;({ error: err } = await supabase.from('stories').insert(rest))
         }
         if (err) throw err
@@ -352,6 +342,8 @@ export default function PostComposer({
     },
     onSuccess: () => {
       setStoryText('')
+      setTextPos({ x: 50, y: 58 })
+      setMusicPos({ x: 50, y: 72 }); setMusicScale(1)
       setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
       setMusic(null)
       setStoryError(null)
@@ -433,70 +425,6 @@ export default function PostComposer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
 
-  // ---- Note mode: note + mood, stored exactly like the old MoodSetter
-  // (mood_statuses: delete the current row, insert the new one; 24h expiry).
-  const { data: myNote, isLoading: noteLoading, isError: noteLoadError, refetch: refetchNote } = useQuery({
-    queryKey: ['my-mood', user?.id],
-    enabled: !!user && !groupId,
-    queryFn: async () => {
-      const { data, error } = await supabase.from('mood_statuses').select('*')
-        .eq('user_id', user!.id).gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false }).limit(1).maybeSingle()
-      if (error) throw error
-      return data
-    },
-  })
-  // Prefill the form from the current note (once per note row, and only
-  // the fields the user hasn't edited yet). Without this the form started
-  // blank with a default emoji, so tapping "Update note" — or just picking
-  // a new emoji — silently wiped the existing note text.
-  useEffect(() => {
-    if (myNote === undefined) return // still loading
-    const noteId = myNote?.id ?? null
-    if (noteSyncedIdRef.current === noteId) return
-    noteSyncedIdRef.current = noteId
-    if (!noteEmojiTouched) setNoteEmoji(myNote?.emoji || '😊')
-    if (!noteTextTouched) setNoteText(myNote?.text ?? '')
-  }, [myNote, noteEmojiTouched, noteTextTouched])
-  const noteMutation = useMutation({
-    retry: false,
-    mutationFn: async () => {
-      if (!user) throw new Error('You must be logged in.')
-      const { error: delError } = await supabase.from('mood_statuses').delete().eq('user_id', user.id)
-      if (delError) throw delError
-      const { error: err } = await supabase.from('mood_statuses').insert({
-        user_id: user.id, emoji: noteEmoji, text: noteText.trim(),
-      })
-      if (err) throw err
-    },
-    onSuccess: () => {
-      setNoteError(null)
-      setNoteDone(true)
-      setConfirmClearNote(false)
-      setNoteTextTouched(false)
-      setNoteEmojiTouched(false)
-      void queryClient.invalidateQueries({ queryKey: ['my-mood'] })
-      void queryClient.invalidateQueries({ queryKey: ['mood-notes'] })
-      void queryClient.invalidateQueries({ queryKey: ['profile-mood'] })
-    },
-    onError: (err: Error) => { setNoteDone(false); setNoteError(err.message) },
-    onSettled: () => { submittingRef.current = false },
-  })
-  const noteChanged = myNote
-    ? noteText.trim() !== (myNote.text ?? '').trim() || noteEmoji !== myNote.emoji
-    : noteText.trim().length > 0 || noteEmoji.length > 0
-  // Never save blind: while the current note is loading or failed to load,
-  // saving could wipe a note we simply haven't seen yet.
-  const canNote = noteChanged && !noteMutation.isPending && !noteLoading && !noteLoadError
-  function submitNote() {
-    // Clearing the text of an existing note needs an explicit confirm.
-    if (myNote?.text?.trim() && !noteText.trim() && !confirmClearNote) {
-      setConfirmClearNote(true)
-      return
-    }
-    submitOnce(() => noteMutation.mutate())
-  }
-
   // Guests see a teaser instead of the editor — tapping it opens the
   // "Log in to continue" prompt rather than a dead form.
   if (!user) {
@@ -517,11 +445,6 @@ export default function PostComposer({
     )
   }
 
-  const TABS: { value: ComposerMode; label: string; icon: typeof PenLine }[] = [
-    { value: 'post', label: 'Post', icon: PenLine },
-    { value: 'story', label: 'Story', icon: Camera },
-    { value: 'note', label: 'Note', icon: StickyNote },
-  ]
 
   return (
     <section className="card p-4" aria-label="Share your vibe">
@@ -529,24 +452,6 @@ export default function PostComposer({
         <p className="mb-3 rounded-2xl bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400">
           Your Story is live for 24 hours 🎉
         </p>
-      )}
-      {!groupId && (
-        <div className="mb-3 flex gap-1 rounded-full bg-zinc-100 p-1 dark:bg-zinc-800" role="tablist" aria-label="What do you want to share?">
-          {TABS.map(({ value, label, icon: Icon }) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={mode === value}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition ${
-                mode === value ? 'bg-brand-gradient text-white shadow-soft' : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100'
-              }`}
-              onClick={() => setMode(value)}
-            >
-              <Icon className="h-4 w-4" /> {label}
-            </button>
-          ))}
-        </div>
       )}
       {mode === 'post' && (
       <div className="flex gap-3">
@@ -831,8 +736,31 @@ export default function PostComposer({
               </div>
             )}
 
-            {/* Caption written on the photo */}
-            <div className="absolute inset-x-4 bottom-36 z-10 sm:bottom-40">
+            {/* Caption written on the photo — drag it anywhere
+                (tap to type, drag to move, like Instagram) */}
+            <div className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 touch-none"
+              style={{ left: `${textPos.x}%`, top: `${textPos.y}%` }}
+              onPointerDown={(e) => {
+                textDragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false }
+                e.currentTarget.setPointerCapture(e.pointerId)
+              }}
+              onPointerMove={(e) => {
+                const d = textDragRef.current
+                if (!d || d.id !== e.pointerId || !stickerStageRef.current) return
+                if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 7) return
+                d.moved = true
+                const r = stickerStageRef.current.getBoundingClientRect()
+                setTextPos({
+                  x: Math.min(92, Math.max(8, ((e.clientX - r.left) / r.width) * 100)),
+                  y: Math.min(92, Math.max(8, ((e.clientY - r.top) / r.height) * 100)),
+                })
+              }}
+              onPointerUp={(e) => {
+                if (textDragRef.current?.moved) (document.activeElement as HTMLElement | null)?.blur()
+                textDragRef.current = null
+                void e
+              }}
+              onPointerCancel={() => { textDragRef.current = null }}>
               <label className="sr-only" htmlFor="composer-story-text">
                 {storyPhoto ? 'Add a caption to your photo Story' : 'Write a text Story'}
               </label>
@@ -845,6 +773,7 @@ export default function PostComposer({
                 placeholder={storyPhoto ? 'Add text…' : 'Write your Vibe…'}
                 className="w-full resize-none bg-transparent text-center text-xl font-bold text-white outline-none [text-shadow:0_1px_8px_rgba(0,0,0,0.65)] placeholder:text-white/75"
               />
+              <p className="pointer-events-none text-center text-[11px] font-medium text-white/70 drop-shadow">Drag text anywhere</p>
             </div>
 
             {/* Bottom bar: sticker controls + Share Story */}
@@ -896,77 +825,6 @@ export default function PostComposer({
           </div>
         </div>,
         document.body,
-      )}
-      {mode === 'note' && (
-        <div className="flex gap-3">
-          <Avatar profile={profile} />
-          <div className="min-w-0 flex-1">
-            <p className="flex items-center gap-1.5 text-sm font-semibold">
-              <span aria-hidden>{myNote?.emoji ?? noteEmoji}</span> Set your mood today
-            </p>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              {myNote
-                ? <>Your note now: {myNote.emoji}{myNote.text ? ` — ${myNote.text}` : ''} · disappears in 24 hours and shows above your chats.</>
-                : 'Add a short note with your mood — it shows above your chats for 24 hours.'}
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="Pick your mood">
-              {MOODS.map((m) => (
-                <button key={m} type="button" aria-label={`Mood ${m}`} aria-pressed={noteEmoji === m}
-                  className={`rounded-full p-1 text-xl transition hover:scale-125 ${noteEmoji === m ? 'bg-brand-gradient-soft' : ''}`}
-                  disabled={noteLoading}
-                onClick={() => { setNoteEmoji(m); setNoteEmojiTouched(true); setNoteDone(false) }}>{m}</button>
-              ))}
-            </div>
-            <label className="sr-only" htmlFor="composer-note-text">Write a short note</label>
-            <input
-              id="composer-note-text"
-              className="input mt-2"
-              placeholder={noteLoading ? 'Loading your current note…' : 'Write a short note…'}
-              maxLength={NOTE_MAX}
-              value={noteText}
-              disabled={noteLoading}
-              onChange={(e) => { setNoteText(e.target.value); setNoteTextTouched(true); setNoteDone(false); setConfirmClearNote(false) }}
-            />
-            {noteLoadError && (
-              <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-500">
-                Couldn't load your current note, so saving is paused to avoid wiping it.
-                <button type="button" className="font-semibold underline" onClick={() => void refetchNote()}>Retry</button>
-              </p>
-            )}
-            {confirmClearNote && myNote?.text && (
-              <div className="mt-2 rounded-2xl bg-amber-50 p-3 text-sm dark:bg-amber-950/40" role="alert">
-                <p className="break-words">
-                  This will clear the text of your current note (“{myNote.text}”). Your mood emoji will stay.
-                </p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button type="button" className="btn-brand !px-4 !py-1.5 text-sm" disabled={noteMutation.isPending} onClick={submitNote}>
-                    {noteMutation.isPending ? 'Saving…' : 'Clear note text'}
-                  </button>
-                  <button type="button" className="btn-ghost border border-zinc-300 !px-4 !py-1.5 text-sm dark:border-zinc-700"
-                    onClick={() => { setConfirmClearNote(false); setNoteText(myNote.text ?? ''); setNoteTextTouched(false) }}>
-                    Keep my note
-                  </button>
-                </div>
-              </div>
-            )}
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="text-xs text-zinc-400">{noteText.length}/{NOTE_MAX}</span>
-              {myNote && !noteChanged && !noteLoading && (
-                <span className="text-xs text-zinc-500">This is your current note — edit it to update.</span>
-              )}
-              <button
-                type="button"
-                className="btn-brand ml-auto shrink-0 !px-5 !py-2 text-sm"
-                disabled={!canNote}
-                onClick={submitNote}
-              >
-                {noteMutation.isPending ? 'Saving…' : noteLoading ? 'Loading…' : myNote ? 'Update note' : 'Set note'}
-              </button>
-            </div>
-            {noteDone && <p className="mt-2 text-sm font-medium text-emerald-500">Note set for 24 hours ✨</p>}
-            {noteError && <p role="alert" className="mt-2 text-sm text-red-500">Could not save your note: {noteError}</p>}
-          </div>
-        </div>
       )}
       {showMusic && <MusicPicker value={music} onChange={setMusic} onClose={() => setShowMusic(false)} />}
     </section>

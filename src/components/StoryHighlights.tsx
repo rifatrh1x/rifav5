@@ -40,7 +40,8 @@ function storyToItem(s: Story): HighlightItem {
     music_url: s.music_url, music_title: s.music_title, music_artist: s.music_artist,
     music_start_sec: s.music_start_sec, music_volume: s.music_volume,
     music_cover_url: s.music_cover_url, music_scale: s.music_scale ?? null,
-    music_pos_x: s.music_pos_x ?? null, music_pos_y: s.music_pos_y ?? null, created_at: s.created_at,
+    music_pos_x: s.music_pos_x ?? null, music_pos_y: s.music_pos_y ?? null,
+    text_pos_x: s.text_pos_x ?? null, text_pos_y: s.text_pos_y ?? null, created_at: s.created_at,
   }
 }
 
@@ -244,7 +245,8 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
         )}
 
         {item.text_content && (
-          <p className="relative mt-auto p-5 text-center text-xl font-bold text-white drop-shadow">{item.text_content}</p>
+          <p className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 break-words text-center text-xl font-bold text-white drop-shadow"
+            style={{ left: `${item.text_pos_x ?? 50}%`, top: `${item.text_pos_y ?? 82}%` }}>{item.text_content}</p>
         )}
 
         {/* Tap zones */}
