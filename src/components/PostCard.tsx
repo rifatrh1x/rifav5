@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { motion } from 'framer-motion'
 import {
   Ban, Bookmark, Eye, Flag, Heart, Languages, MessageCircle, MoreHorizontal, Pencil, Play, Repeat2, Send, Share2, Trash2,
 } from 'lucide-react'
@@ -10,6 +9,8 @@ import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
 import Avatar from './Avatar'
+import { RichText, formatCount } from './RichText'
+export { RichText, formatCount } from './RichText'
 import VerifiedBadge from './VerifiedBadge'
 import VoicePlayer from './VoicePlayer'
 import MusicSticker from './MusicSticker'
@@ -17,6 +18,7 @@ import MediaLightbox from './MediaLightbox'
 import VideoFeed, { type VideoFeedItem } from './VideoFeed'
 import ReportDialog, { type ReportTarget } from './ReportDialog'
 import { blockUser, useBlockedIds } from '../lib/moderation'
+import { loadMyBookmark, loadMyLike, loadMyReaction, loadMyRepost } from '../lib/postState'
 
 function timeAgo(iso: string): string {
   const s = Math.max(1, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
@@ -28,54 +30,10 @@ function timeAgo(iso: string): string {
   return `${Math.floor(h / 24)}d`
 }
 
-/** Render text with highlighted #hashtags and @mentions.
- *  Hashtags open the hashtag feed, mentions open the profile.
- *  `className`/`linkClassName` let comments and chat bubbles reuse it. */
-export function RichText({
-  text,
-  className = 'whitespace-pre-wrap break-words text-[15px] leading-relaxed',
-  linkClassName,
-}: {
-  text: string
-  className?: string
-  linkClassName?: string
-}) {
-  const parts = text.split(/(#[\p{L}\p{N}_]+|@[\p{L}\p{N}_.]+)/gu)
-  return (
-    <p className={className}>
-      {parts.map((part, i) => {
-        if (part.startsWith('#')) {
-          return (
-            <Link key={i} to={`/tag/${encodeURIComponent(part.slice(1).toLowerCase())}`} className={linkClassName ?? 'font-medium text-brand-pink hover:underline'}>
-              {part}
-            </Link>
-          )
-        }
-        if (part.startsWith('@')) {
-          // Usernames are lowercase [a-z0-9_.]; a trailing dot is usually
-          // sentence punctuation ("thanks @rifat.") — keep it out of the link.
-          const username = part.slice(1).toLowerCase().replace(/\.+$/, '')
-          if (username.length < 3) return <span key={i}>{part}</span>
-          return (
-            <Link key={i} to={`/profile/${username}`} className={linkClassName ?? 'font-medium text-brand-violet hover:underline'}>
-              {part}
-            </Link>
-          )
-        }
-        return <span key={i}>{part}</span>
-      })}
-    </p>
-  )
-}
 
 /** Posts whose view has already been counted in this browser session. */
 const countedViewPosts = new Set<string>()
 
-export function formatCount(n: number): string {
-  if (n < 1000) return String(n)
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`
-  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
-}
 
 function buildThreads(rows: CommentWithAuthor[]): CommentWithAuthor[] {
   const byId = new Map<string, CommentWithAuthor>()
@@ -198,7 +156,7 @@ async function translateWithMyMemory(text: string, langpair: 'bn|en' | 'en|bn'):
   return parts.join(' ').trim()
 }
 
-export default function PostCard({ post }: { post: PostWithAuthor }) {
+function PostCard({ post }: { post: PostWithAuthor }) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
@@ -249,26 +207,17 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const { data: myLike } = useQuery({
     queryKey: ['post-like', post.id, user?.id],
     enabled: !!user,
-    queryFn: async () => {
-      const { data } = await supabase.from('likes').select('user_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
-      return !!data
-    },
+    queryFn: () => loadMyLike(user!.id, post.id),
   })
   const { data: myReaction } = useQuery({
     queryKey: ['post-reaction', post.id, user?.id],
     enabled: !!user,
-    queryFn: async () => {
-      const { data } = await supabase.from('reactions').select('emoji').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
-      return (data?.emoji as string | undefined) ?? null
-    },
+    queryFn: () => loadMyReaction(user!.id, post.id),
   })
   const { data: bookmarked } = useQuery({
     queryKey: ['post-bookmark', post.id, user?.id],
     enabled: !!user,
-    queryFn: async () => {
-      const { data } = await supabase.from('bookmarks').select('post_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
-      return !!data
-    },
+    queryFn: () => loadMyBookmark(user!.id, post.id),
   })
   // Repost-once: the signed-in user's repost of this post, if any (its id,
   // so tapping again can undo it). Reposting a repost targets the original.
@@ -276,12 +225,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   const { data: myRepost } = useQuery({
     queryKey: ['post-repost', repostTargetId, user?.id],
     enabled: !!user,
-    queryFn: async () => {
-      const { data } = await supabase.from('posts').select('id')
-        .eq('author_id', user!.id).eq('kind', 'repost')
-        .eq('original_post_id', repostTargetId).limit(1).maybeSingle()
-      return (data?.id as string | undefined) ?? null
-    },
+    queryFn: () => loadMyRepost(user!.id, repostTargetId),
   })
   const { data: comments } = useQuery({
     queryKey: ['comments', post.id],
@@ -792,11 +736,8 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
   ]
 
   return (
-    <motion.article
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.25 }}
-      className="card px-3.5 py-3"
+    <article
+      className="card post-enter px-3.5 py-3"
       aria-label={`Post by ${post.author.display_name}`}
     >
       {reposters.length > 0 && (
@@ -1237,7 +1178,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
         initialIndex={videoFeedAt ?? 0}
         onClose={() => setVideoFeedAt(null)}
       />
-    </motion.article>
+    </article>
   )
 }
 
@@ -1245,3 +1186,7 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
 // app shell can use it in its Suspense fallback); re-exported here so the
 // many existing `import PostCard, { PostCardSkeleton }` sites keep working.
 export { PostCardSkeleton } from './Skeletons'
+
+// Memoized: feed re-renders (scroll state, new pages) must not re-render
+// every card already on screen — that was the mobile scroll jank.
+export default memo(PostCard)
