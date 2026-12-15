@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Clapperboard, Eye, Heart, MessageCircle, Pause, Play, Send, Share2, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
@@ -534,8 +535,9 @@ function ReelItem({
         />
       </div>
 
-      {/* Comments sheet */}
-      {showComments && (
+      {/* Comments sheet — portal to body: in place it sat inside the
+          overflow-hidden snap section, which can clip a fixed sheet. */}
+      {showComments && createPortal(
         <div
           className="overlay-fade fixed inset-0 z-[70] flex items-end justify-center bg-black/60"
           role="dialog"
@@ -612,7 +614,8 @@ function ReelItem({
               </button>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </section>
   )

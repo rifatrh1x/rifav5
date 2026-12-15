@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Phone, Play, Plus, RefreshCw, Repeat2, Settings as SettingsIcon, Share2, Sparkles, Video, X } from 'lucide-react'
@@ -1132,15 +1133,18 @@ function FollowListModal({
 
   const title = kind === 'followers' ? 'Followers' : 'Following'
 
-  return (
+  // Portal to body: rendered in place it sat inside the profile page
+  // (page-enter transform / card containment can clip a fixed sheet).
+  // No .card class on the sheet for the same reason.
+  return createPortal(
     <div
-      className="overlay-fade fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-4 sm:items-center"
+      className="overlay-fade fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
       role="dialog"
       aria-modal="true"
       aria-label={`${title} of ${profile.display_name}`}
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div className="card modal-pop w-full min-w-0 max-w-[min(28rem,100vw)] overflow-hidden p-0">
+      <div className="modal-pop w-full min-w-0 max-w-[min(28rem,100vw)] overflow-hidden rounded-3xl border border-zinc-200/80 bg-white p-0 shadow-soft dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <h2 className="font-bold">{title}</h2>
           <button type="button" className="btn-ghost !px-2" onClick={onClose} aria-label="Close list">
@@ -1196,7 +1200,8 @@ function FollowListModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 

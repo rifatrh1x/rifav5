@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Ban, Camera, Check, CheckCheck, ChevronDown, Copy, ImagePlus, Info, Mic, MoreHorizontal, PenSquare, Phone, Reply, Search, Send, Smile, ThumbsUp, Trash2, UserPlus, Users, Video, X } from 'lucide-react'
@@ -993,7 +994,9 @@ export default function Messages() {
                 onClose={() => setShowReportPeer(false)}
               />
             )}
-            {pendingCallKind && activeConv.kind === 'group' && (
+            {/* Portal: in place this sat inside the .card chat section,
+                whose content-visibility containment clips fixed sheets. */}
+            {pendingCallKind && activeConv.kind === 'group' && createPortal(
               <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="Choose who to call"
                 onClick={() => setPendingCallKind(null)}>
                 <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl"
@@ -1037,7 +1040,8 @@ export default function Messages() {
                     Start {pendingCallKind} call ({callInviteIds.size + 1} people)
                   </button>
                 </div>
-              </div>
+              </div>,
+              document.body,
             )}
             {activeConv.is_request && activeConv.created_by !== user.id && (
               <div className="flex items-center justify-between gap-2 bg-brand-gradient-soft px-4 py-2 text-sm">
@@ -1433,10 +1437,12 @@ function ChatInfo({
     onChanged()
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="Chat settings">
+  // Portal to body + z above the sticky header/bottom nav: in place it
+  // sat inside the page-enter wrapper at z-50, level with the header.
+  return createPortal(
+    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="Chat settings">
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="glass modal-pop relative max-h-[88vh] w-full min-w-0 max-w-[min(28rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
+      <div className="glass modal-pop relative max-h-[88dvh] w-full min-w-0 max-w-[min(28rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-soft sm:rounded-3xl">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-base font-bold">{isGroup ? 'Group settings' : 'Chat settings'}</h2>
           <button type="button" className="btn-ghost !p-2" aria-label="Close chat settings" onClick={onClose}>
@@ -1576,6 +1582,7 @@ function ChatInfo({
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
