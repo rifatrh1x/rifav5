@@ -173,6 +173,8 @@ export interface Story {
   music_scale?: number | null
   music_pos_x?: number | null
   music_pos_y?: number | null
+  text_pos_x?: number | null
+  text_pos_y?: number | null
   expires_at: string
   created_at: string
 }
@@ -362,6 +364,8 @@ export interface HighlightItem {
   music_scale?: number | null
   music_pos_x?: number | null
   music_pos_y?: number | null
+  text_pos_x?: number | null
+  text_pos_y?: number | null
   created_at: string | null
 }
 
