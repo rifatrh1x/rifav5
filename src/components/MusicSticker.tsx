@@ -51,7 +51,7 @@ export default function MusicSticker({ url, title, artist, coverUrl, startSec = 
 
   return (
     <>
-      <span className={`inline-flex max-w-full items-center gap-2 rounded-full py-1.5 pl-1.5 pr-2 text-left shadow-soft backdrop-blur ${
+      <span className={`inline-flex max-w-full items-center gap-2 rounded-full py-1.5 pl-1.5 pr-2 text-left shadow-soft ${
         dark ? 'bg-black/55 text-white' : 'bg-zinc-900/85 text-white'}`}>
         <button type="button" onClick={togglePlay} aria-label={`${playing ? 'Pause' : 'Play'} music ${title} by ${artist}`} aria-pressed={playing}
           className="relative shrink-0 transition active:scale-95">
