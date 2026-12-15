@@ -2,6 +2,7 @@ import {
   createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode,
 } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { useAuth } from './AuthContext'
 
@@ -104,6 +105,13 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(timer)
   }, [isGuest, onAuthPage, show])
 
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, close])
+
   // Never leave the prompt hanging over the auth pages or after a login.
   useEffect(() => {
     if (user || onAuthPage) setOpen(false)
@@ -120,14 +128,17 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
   return (
     <GuestGateContext.Provider value={{ requireAuth, promptLogin }}>
       {children}
-      {open && isGuest && !onAuthPage && (
+      {open && isGuest && !onAuthPage && createPortal(
         <div
-          className="overlay-fade fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-4 sm:items-center"
+          className="overlay-fade fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
           role="dialog"
           aria-modal="true"
           aria-label="Log in to Rifav"
+          onClick={(e) => { if (e.target === e.currentTarget) close() }}
         >
-          <div className="card modal-pop relative w-full max-w-sm p-6 text-center">
+          {/* No .card class: its content-visibility containment can clip
+              dialog contents (same root cause as ReportDialog). */}
+          <div className="modal-pop relative w-full max-w-sm rounded-3xl border border-zinc-200/80 bg-white p-6 text-center shadow-soft dark:border-zinc-800 dark:bg-zinc-900">
             <button
               type="button"
               className="btn-ghost absolute right-2 top-2 !px-2"
@@ -165,7 +176,8 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </GuestGateContext.Provider>
   )
