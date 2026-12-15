@@ -31,34 +31,37 @@ export default function Search() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input])
 
-  const q = debounced.trim()
+  const q = debounced.trim().replace(/[,()%_]/g, '')
   const enabled = q.length >= 2
 
-  const { data: people, isLoading: peopleLoading } = useQuery({
+  const { data: people, isLoading: peopleLoading, isError: peopleError, refetch: refetchPeople } = useQuery({
     queryKey: ['search-people', q],
     enabled,
     queryFn: async () => {
-      const { data } = await supabase.from('profiles').select('*')
+      const { data, error } = await supabase.from('profiles').select('*')
         .or(`display_name.ilike.%${q}%,username.ilike.%${q}%`).limit(10)
+      if (error) throw error
       return (data ?? []) as unknown as Profile[]
     },
   })
-  const { data: groups, isLoading: groupsLoading } = useQuery({
+  const { data: groups, isLoading: groupsLoading, isError: groupsError, refetch: refetchGroups } = useQuery({
     queryKey: ['search-groups', q],
     enabled,
     queryFn: async () => {
-      const { data } = await supabase.from('groups').select('*')
+      const { data, error } = await supabase.from('groups').select('*')
         .or(`name.ilike.%${q}%,description.ilike.%${q}%`).limit(10)
+      if (error) throw error
       return (data ?? []) as unknown as Group[]
     },
   })
-  const { data: posts, isLoading: postsLoading } = useQuery({
+  const { data: posts, isLoading: postsLoading, isError: postsError, refetch: refetchPosts } = useQuery({
     queryKey: ['search-posts', q],
     enabled,
     queryFn: async () => {
-      const { data } = await supabase.from('posts').select(POST_SELECT)
+      const { data, error } = await supabase.from('posts').select(POST_SELECT)
         .neq('kind', 'repost')
         .ilike('content', `%${q}%`).order('published_at', { ascending: false }).limit(20)
+      if (error) throw error
       return (data ?? []) as unknown as PostWithAuthor[]
     },
   })
@@ -78,7 +81,8 @@ export default function Search() {
   })
 
   const searching = enabled && (peopleLoading || groupsLoading || postsLoading)
-  const nothing = enabled && !searching && !people?.length && !groups?.length && !posts?.length
+  const searchError = enabled && (peopleError || groupsError || postsError)
+  const nothing = enabled && !searching && !searchError && !people?.length && !groups?.length && !posts?.length
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
@@ -107,6 +111,14 @@ export default function Search() {
         <div className="space-y-4" aria-label="Searching">
           <ListSkeleton rows={2} label="Searching people and groups" />
           <PostCardSkeleton />
+        </div>
+      )}
+
+      {searchError && !searching && (
+        <div className="card p-6 text-center">
+          <p className="font-medium">Search couldn't load.</p>
+          <p className="mt-1 text-sm text-zinc-500">Check your connection and try again.</p>
+          <button type="button" className="btn-brand mt-3" onClick={() => { void refetchPeople(); void refetchGroups(); void refetchPosts() }}>Try again</button>
         </div>
       )}
 

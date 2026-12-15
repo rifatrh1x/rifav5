@@ -121,7 +121,7 @@ export default function Settings() {
     await signOut()
   }
 
-  if (!profile) return null
+  if (!profile) return <div className="card mx-auto max-w-md space-y-3 p-6 text-center"><p className="font-semibold">Your profile couldn't load.</p><p className="text-sm text-zinc-500">Check your connection and try again.</p><button type="button" className="btn-brand" onClick={() => window.location.reload()}>Try again</button></div>
   const words = (mutes ?? []).filter((m) => m.muted_word)
 
   return (

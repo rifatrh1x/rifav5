@@ -199,7 +199,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
 
       {viewing && (
         <div className="overlay-fade fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Vibe viewer">
-          <div className="modal-pop relative w-full min-w-0 max-w-[min(24rem,100vw)] overflow-hidden rounded-3xl shadow-soft" style={{ background: viewing.background }}>
+          <div className="modal-pop relative max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-[min(24rem,100vw)] overflow-y-auto rounded-3xl shadow-soft" style={{ background: viewing.background }}>
             <button type="button" className="absolute right-3 top-3 z-10 rounded-full bg-black/40 p-1.5 text-white"
               onClick={() => setViewing(null)} aria-label="Close Vibe">
               <X className="h-5 w-5" />
@@ -349,6 +349,8 @@ function Suggestions() {
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const [followError, setFollowError] = useState<string | null>(null)
+  const [followingIds, setFollowingIds] = useState<ReadonlySet<string>>(new Set())
+  const followingRef = useRef(new Set<string>())
   const { data: people } = useQuery({
     queryKey: ['suggestions', user?.id],
     enabled: !!user,
@@ -372,12 +374,15 @@ function Suggestions() {
   })
   async function follow(person: Profile) {
     if (!requireAuth()) return
-    if (!user) return
+    if (!user || followingRef.current.has(person.id)) return
+    followingRef.current.add(person.id); setFollowingIds(new Set(followingRef.current))
+    try {
     const err = await followPerson(user.id, person)
     if (err) { setFollowError(err); return }
     setFollowError(null)
     void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
     void queryClient.invalidateQueries({ queryKey: ['new-user-suggestions'] })
+    } finally { followingRef.current.delete(person.id); setFollowingIds(new Set(followingRef.current)) }
   }
   if (!people?.length) return null
   return (
@@ -394,7 +399,7 @@ function Suggestions() {
                 <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
               </span>
             </Link>
-            <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => void follow(person)}>
+            <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" disabled={followingIds.has(person.id)} onClick={() => void follow(person)}>
               {person.is_private ? 'Request' : 'Follow'}
             </button>
           </li>
@@ -417,6 +422,8 @@ function NewUserSuggestions() {
   const queryClient = useQueryClient()
   const [dismissed, setDismissed] = useState(() => sessionStorage.getItem('rifav-suggestions-dismissed') === '1')
   const [followError, setFollowError] = useState<string | null>(null)
+  const [followingIds, setFollowingIds] = useState<ReadonlySet<string>>(new Set())
+  const followingRef = useRef(new Set<string>())
   const inviter = typeof window !== 'undefined' ? localStorage.getItem('rifav-inviter') : null
 
   const { data } = useQuery({
@@ -449,7 +456,9 @@ function NewUserSuggestions() {
   })
 
   async function follow(person: Profile) {
-    if (!user) return
+    if (!user || followingRef.current.has(person.id)) return
+    followingRef.current.add(person.id); setFollowingIds(new Set(followingRef.current))
+    try {
     const err = await followPerson(user.id, person)
     if (err) { setFollowError(err); return }
     setFollowError(null)
@@ -457,6 +466,7 @@ function NewUserSuggestions() {
     void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
     void queryClient.invalidateQueries({ queryKey: ['feed'] })
     void queryClient.invalidateQueries({ queryKey: ['followed-ids'] })
+    } finally { followingRef.current.delete(person.id); setFollowingIds(new Set(followingRef.current)) }
   }
 
   if (!user || dismissed || !data) return null
@@ -477,7 +487,7 @@ function NewUserSuggestions() {
           </span>
         </span>
       </Link>
-      <button type="button" className="btn-brand !px-4 !py-1.5 text-sm" onClick={() => void follow(person)}>
+      <button type="button" className="btn-brand !px-4 !py-1.5 text-sm" disabled={followingIds.has(person.id)} onClick={() => void follow(person)}>
         {person.is_private ? 'Request' : 'Follow'}
       </button>
     </li>

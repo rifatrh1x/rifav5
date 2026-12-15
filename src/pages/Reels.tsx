@@ -126,6 +126,12 @@ function ReelItem({
   const [commentError, setCommentError] = useState<string | null>(null)
   const [sendingComment, setSendingComment] = useState(false)
   const tapTimer = useRef<number | null>(null)
+  const busyRef = useRef(new Set<string>())
+  const runOnce = async (key: string, fn: () => Promise<void>) => {
+    if (busyRef.current.has(key)) return
+    busyRef.current.add(key)
+    try { await fn() } finally { busyRef.current.delete(key) }
+  }
 
   const video = (post.media ?? []).filter((m) => m.media_type === 'video')
     .sort((a, b) => a.position - b.position)[0]
@@ -141,7 +147,7 @@ function ReelItem({
     },
   })
 
-  const { data: comments } = useQuery({
+  const { data: comments, isError: commentsError, refetch: refetchComments } = useQuery({
     queryKey: ['comments', post.id],
     enabled: showComments,
     queryFn: async () => {
@@ -168,6 +174,10 @@ function ReelItem({
 
   async function toggleCommentLike(commentId: string) {
     if (!requireAuth() || !user) return
+    await runOnce(`comment-like-${commentId}`, () => toggleCommentLikeInner(commentId))
+  }
+  async function toggleCommentLikeInner(commentId: string) {
+    if (!user) return
     const mine = myCommentLikes?.has(commentId)
     const { error } = mine
       ? await supabase.from('likes').delete().eq('comment_id', commentId).eq('user_id', user.id)
@@ -209,6 +219,10 @@ function ReelItem({
   async function toggleLike() {
     if (!requireAuth()) return
     if (!user) return
+    await runOnce('like', toggleLikeInner)
+  }
+  async function toggleLikeInner() {
+    if (!user) return
     const { error } = myLike
       ? await supabase.from('likes').delete().eq('post_id', post.id).eq('user_id', user.id)
       : await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
@@ -216,17 +230,32 @@ function ReelItem({
     setActionError(null)
     setLikeDelta((d) => d + (myLike ? -1 : 1))
     void queryClient.invalidateQueries({ queryKey: ['post-like', post.id] })
-    void queryClient.invalidateQueries({ queryKey: ['reels'] })
   }
 
   async function followAuthor() {
     if (!requireAuth()) return
+    if (!user || !post.author) return
+    await runOnce('follow', followAuthorInner)
+  }
+  async function followAuthorInner() {
     if (!user || !post.author) return
     const err = await followPerson(user.id, post.author)
     if (err) { setActionError(err); return }
     setActionError(null)
     setFollowState(post.author.is_private ? 'requested' : 'following')
     void queryClient.invalidateQueries({ queryKey: ['my-following'] })
+  }
+
+  async function deleteComment(commentId: string) {
+    if (!user) return
+    if (!window.confirm('Delete this comment? This cannot be undone.')) return
+    await runOnce(`comment-delete-${commentId}`, async () => {
+      const { error } = await supabase.from('comments').delete().eq('id', commentId).eq('author_id', user.id)
+      if (error) { setCommentError(error.message); return }
+      setCommentError(null)
+      void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
+      void queryClient.invalidateQueries({ queryKey: ['reels'] })
+    })
   }
 
   async function addComment(e: FormEvent) {
@@ -446,7 +475,12 @@ function ReelItem({
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
-              {comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
+              {commentsError ? (
+                <div className="py-4 text-center text-sm">
+                  <p className="font-medium">Comments couldn't load.</p>
+                  <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-xs" onClick={() => void refetchComments()}>Try again</button>
+                </div>
+              ) : comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
               {comments?.length === 0 && <p className="py-4 text-center text-sm text-zinc-500">No comments yet — start the conversation.</p>}
               {[...(comments ?? [])].sort((a, b) => {
                 const pa = a.parent_id ?? a.id, pb = b.parent_id ?? b.id
@@ -469,6 +503,11 @@ function ReelItem({
                       <button type="button" onClick={() => { if (requireAuth()) { setReplyingTo(c); setCommentText(`@${c.author.username} `) } }}>
                         Reply
                       </button>
+                      {c.author_id === user?.id && (
+                        <button type="button" className="hover:text-red-500" onClick={() => void deleteComment(c.id)}>
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

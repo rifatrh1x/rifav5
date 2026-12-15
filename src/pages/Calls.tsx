@@ -7,6 +7,7 @@ import {
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useCall } from '../context/CallContext'
+import { useGroupCall } from '../context/GroupCallContext'
 import { formatCallDuration, peerFromProfile } from '../lib/calls'
 import type { CallRow, Profile } from '../types/database'
 import Avatar from '../components/Avatar'
@@ -37,6 +38,7 @@ function formatWhen(iso: string): string {
 export default function Calls() {
   const { user } = useAuth()
   const { startCall, phase } = useCall()
+  const { phase: groupPhase } = useGroupCall()
   const [filter, setFilter] = useState<'all' | 'missed'>('all')
 
   const { data: calls, isLoading, isError, refetch } = useQuery({
@@ -141,6 +143,7 @@ export default function Calls() {
               : call.status === 'cancelled' ? 'Cancelled'
               : call.duration_sec > 0 ? formatCallDuration(call.duration_sec)
               : outgoing ? 'Outgoing' : 'Incoming'
+            if (!peerProfile) return null
             const DirectionIcon = missed ? PhoneMissed : outgoing ? PhoneOutgoing : PhoneIncoming
             return (
               <li key={call.id} className="flex items-center gap-3 py-3">
@@ -168,7 +171,7 @@ export default function Calls() {
                   className="btn-ghost shrink-0 !p-2.5 text-brand-pink"
                   aria-label={`Voice call ${peerProfile.display_name}`}
                   title="Voice call"
-                  disabled={phase !== 'idle'}
+                  disabled={phase !== 'idle' || groupPhase !== 'idle'}
                   onClick={() => void startCall(peerFromProfile(peerProfile), 'voice')}
                 >
                   <Phone className="h-5 w-5" />
@@ -178,7 +181,7 @@ export default function Calls() {
                   className="btn-ghost shrink-0 !p-2.5 text-brand-pink"
                   aria-label={`Video call ${peerProfile.display_name}`}
                   title="Video call"
-                  disabled={phase !== 'idle'}
+                  disabled={phase !== 'idle' || groupPhase !== 'idle'}
                   onClick={() => void startCall(peerFromProfile(peerProfile), 'video')}
                 >
                   <Video className="h-5 w-5" />

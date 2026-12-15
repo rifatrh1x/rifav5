@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, useRef} from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, CalendarDays, Camera, Check, Globe, Info, Lock, MessageCircle, Pencil, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
@@ -42,6 +42,13 @@ export default function Groups() {
   const [privacy, setPrivacy] = useState<'public' | 'private'>('public')
   const [confessions, setConfessions] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const busyRef = useRef(new Set<string>())
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
+  const runOnce = async (key: string, fn: () => Promise<void>) => {
+    if (busyRef.current.has(key)) return
+    busyRef.current.add(key); setBusyKeys(new Set(busyRef.current))
+    try { await fn() } finally { busyRef.current.delete(key); setBusyKeys(new Set(busyRef.current)) }
+  }
   const [inviteQuery, setInviteQuery] = useState('')
   const [inviteFeedback, setInviteFeedback] = useState<string | null>(null)
   const [invitingId, setInvitingId] = useState<string | null>(null)
@@ -60,6 +67,8 @@ export default function Groups() {
   const [removeCover, setRemoveCover] = useState(false)
   const [savingGroup, setSavingGroup] = useState(false)
   const [showAllMembers, setShowAllMembers] = useState(false)
+  // reset per-group UI state when switching groups (stale edit form bug)
+  useEffect(() => { setEditingGroup(false); setInviteQuery(''); setShowAllMembers(false) }, [selected?.id])
 
   const { data: groups, isLoading, isError: groupsError, refetch: refetchGroups } = useQuery({
     queryKey: ['groups'],
@@ -212,6 +221,10 @@ export default function Groups() {
   // success.
   async function reviewPost(groupPostId: string, status: 'approved' | 'rejected') {
     if (!user || !selected) return
+    await runOnce(`review-${groupPostId}`, () => reviewPostInner(groupPostId, status))
+  }
+  async function reviewPostInner(groupPostId: string, status: 'approved' | 'rejected') {
+    if (!user || !selected) return
     const { error: err } = await supabase.from('group_posts').update({ status, reviewed_by: user.id }).eq('id', groupPostId)
     if (err) { setError(`Could not ${status === 'approved' ? 'approve' : 'reject'} the post: ${err.message}`); return }
     setError(null)
@@ -219,6 +232,10 @@ export default function Groups() {
   }
 
   async function answerJoinRequest(member: MemberRow, approve: boolean) {
+    if (!selected) return
+    await runOnce(`join-request-${member.user_id}`, () => answerJoinRequestInner(member, approve))
+  }
+  async function answerJoinRequestInner(member: MemberRow, approve: boolean) {
     if (!selected) return
     const { error: err } = approve
       ? await supabase.from('group_members').update({ status: 'member' })
@@ -365,6 +382,11 @@ export default function Groups() {
   }
 
   async function joinLeave(group: Group) {
+    await runOnce(`join-leave-${group.id}`, () => joinLeaveInner(group))
+  }
+  async function joinLeaveInner(group: Group) {
+    const m = myMemberships?.get(group.id)
+    if (m?.status === 'member' && !window.confirm(`Leave ${group.name}?`)) return
     if (!requireAuth()) return
     if (!user) return
     if (group.owner_id === user.id) {
@@ -525,7 +547,7 @@ export default function Groups() {
                   {user?.id === group.owner_id ? (
                     <span className="shrink-0 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-500 dark:bg-zinc-800">Owner</span>
                   ) : (
-                    <button type="button" className="btn-brand shrink-0 !px-4 !py-2 text-sm" onClick={() => void joinLeave(group)}
+                    <button type="button" className="btn-brand shrink-0 !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${group.id}`)} onClick={() => void joinLeave(group)}
                       title={membership?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
                       {membership?.status === 'member' ? 'Leave' : membership?.status === 'pending' ? 'Requested' : 'Join'}
                     </button>
@@ -569,7 +591,7 @@ export default function Groups() {
                 {isGroupOwner ? (
                   <span className="flex items-center rounded-full bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-500 dark:bg-zinc-800">You own this group</span>
                 ) : (
-                  <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => void joinLeave(selected)}
+                  <button type="button" className="btn-brand !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${selected.id}`)} onClick={() => void joinLeave(selected)}
                     title={myRole?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
                     {myRole?.status === 'member' ? 'Leave group' : myRole?.status === 'pending' ? 'Requested — tap to cancel' : 'Join group'}
                   </button>
@@ -762,10 +784,10 @@ export default function Groups() {
                       {row.post.audio_url && <p className="mt-1 text-xs text-zinc-500">🎙️ Includes a voice clip</p>}
                       {(row.post.media?.length ?? 0) > 0 && <p className="mt-1 text-xs text-zinc-500">🖼️ Includes {row.post.media.length} attachment(s)</p>}
                       <div className="mt-2 flex gap-2">
-                        <button type="button" className="btn-brand !px-3.5 !py-1.5 text-xs" onClick={() => void reviewPost(row.id, 'approved')}>
+                        <button type="button" className="btn-brand !px-3.5 !py-1.5 text-xs" disabled={busyKeys.has(`review-${row.id}`)} onClick={() => void reviewPost(row.id, 'approved')}>
                           <Check className="h-3.5 w-3.5" /> Approve
                         </button>
-                        <button type="button" className="btn-ghost border border-zinc-300 !px-3.5 !py-1.5 text-xs text-red-500 dark:border-zinc-700" onClick={() => void reviewPost(row.id, 'rejected')}>
+                        <button type="button" className="btn-ghost border border-zinc-300 !px-3.5 !py-1.5 text-xs text-red-500 dark:border-zinc-700" disabled={busyKeys.has(`review-${row.id}`)} onClick={() => void reviewPost(row.id, 'rejected')}>
                           <X className="h-3.5 w-3.5" /> Reject
                         </button>
                       </div>
@@ -786,10 +808,10 @@ export default function Groups() {
                       <span className="min-w-0 flex-1 truncate text-sm font-medium">
                         {m.profile.display_name} <span className="text-zinc-500">@{m.profile.username}</span>
                       </span>
-                      <button type="button" className="btn-brand !px-3.5 !py-1.5 text-xs" onClick={() => void answerJoinRequest(m, true)}>
+                      <button type="button" className="btn-brand !px-3.5 !py-1.5 text-xs" disabled={busyKeys.has(`join-request-${m.user_id}`)} onClick={() => void answerJoinRequest(m, true)}>
                         <Check className="h-3.5 w-3.5" /> Accept
                       </button>
-                      <button type="button" className="btn-ghost border border-zinc-300 !px-3.5 !py-1.5 text-xs dark:border-zinc-700" onClick={() => void answerJoinRequest(m, false)}>
+                      <button type="button" className="btn-ghost border border-zinc-300 !px-3.5 !py-1.5 text-xs dark:border-zinc-700" disabled={busyKeys.has(`join-request-${m.user_id}`)} onClick={() => void answerJoinRequest(m, false)}>
                         <X className="h-3.5 w-3.5" /> Decline
                       </button>
                     </div>

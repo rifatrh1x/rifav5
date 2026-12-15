@@ -46,6 +46,7 @@ export default function ProfilePage() {
   const [showHighlightPicker, setShowHighlightPicker] = useState(false)
   const [showReport, setShowReport] = useState(false)
   const [blockError, setBlockError] = useState<string | null>(null)
+  const [blockBusy, setBlockBusy] = useState(false)
   const blockedIds = useBlockedIds()
   const { startCall, phase: callPhase } = useCall()
 
@@ -200,6 +201,7 @@ export default function ProfilePage() {
   })
 
   const followMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (!user || !profile) return
       if (relation?.following) {
@@ -332,7 +334,8 @@ export default function ProfilePage() {
                   <button
                     type="button"
                     className="btn-brand !px-4 !py-2 text-sm"
-                    onClick={() => { if (!requireAuth()) return; followMutation.mutate() }}
+                    disabled={followMutation.isPending}
+                    onClick={() => { if (!requireAuth() || followMutation.isPending) return; followMutation.mutate() }}
                   >
                     {relation?.following ? 'Following' : relation?.requested ? 'Requested' : profile.is_private ? 'Request to follow' : 'Follow'}
                   </button>
@@ -360,8 +363,12 @@ export default function ProfilePage() {
                     type="button"
                     className="btn-ghost border border-zinc-300 !px-3 text-sm text-red-500 dark:border-zinc-700"
                     aria-label={blockedIds.has(profile.id) ? `Unblock ${profile.display_name}` : `Block ${profile.display_name}`}
+                    disabled={blockBusy}
                     onClick={async () => {
-                      if (!requireAuth() || !user) return
+                      if (!requireAuth() || !user || blockBusy) return
+                      if (!blockedIds.has(profile.id) && !window.confirm(`Block ${profile.display_name}? Their posts will be hidden from you.`)) return
+                      setBlockBusy(true)
+                      try {
                       const err = blockedIds.has(profile.id)
                         ? await unblockUser(user.id, profile.id)
                         : await blockUser(user.id, profile.id)
@@ -370,6 +377,7 @@ export default function ProfilePage() {
                       void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
                       void queryClient.invalidateQueries({ queryKey: ['blocked'] })
                       void queryClient.invalidateQueries({ queryKey: ['relation'] })
+                      } finally { setBlockBusy(false) }
                     }}
                   >
                     <Ban className="h-4 w-4" /> {blockedIds.has(profile.id) ? 'Unblock' : 'Block'}
@@ -1068,6 +1076,7 @@ function RowFollowButton({
   const [error, setError] = useState<string | null>(null)
 
   const mutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       if (!user) return
       if (following) {
@@ -1105,7 +1114,7 @@ function RowFollowButton({
         className={following || requested
           ? 'btn-ghost border border-zinc-300 !px-3 !py-1.5 text-xs dark:border-zinc-700'
           : 'btn-brand !px-3 !py-1.5 text-xs'}
-        onClick={() => { if (!requireAuth()) return; mutation.mutate() }}
+        onClick={() => { if (!requireAuth() || mutation.isPending) return; mutation.mutate() }}
       >
         {following ? 'Following' : requested ? 'Requested' : 'Follow'}
       </button>

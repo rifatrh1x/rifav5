@@ -270,6 +270,13 @@ export default function Messages() {
   // Round 8: chat actions used to fail silently (a typed message simply
   // vanished). Errors now show above the composer and drafts are restored.
   const [chatError, setChatError] = useState<string | null>(null)
+  const busyRef = useRef(new Set<string>())
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
+  const runOnce = async (key: string, fn: () => Promise<void>) => {
+    if (busyRef.current.has(key)) return
+    busyRef.current.add(key); setBusyKeys(new Set(busyRef.current))
+    try { await fn() } finally { busyRef.current.delete(key); setBusyKeys(new Set(busyRef.current)) }
+  }
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -278,8 +285,9 @@ export default function Messages() {
   // on every single keystroke.
   const chatChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
   const lastTypingAt = useRef(0)
+  useEffect(() => { setDraft(''); setReplyTo(null); setPendingVoice(null); setShowVoice(false); setShowEmoji(false); setChatError(null); setOpenMsgMenuId(null); setShowInfo(false) }, [conversationId])
 
-  const { data: conversations, isLoading: conversationsLoading } = useQuery({
+  const { data: conversations, isLoading: conversationsLoading, isError: conversationsError, refetch: refetchConversations } = useQuery({
     queryKey: ['conversations', user?.id],
     enabled: !!user,
     queryFn: async () => {
@@ -360,14 +368,15 @@ export default function Messages() {
     },
   })
 
-  const { data: people } = useQuery({
+  const { data: people, isError: peopleError } = useQuery({
     queryKey: ['people-search', peopleQuery],
     enabled: showNew && peopleQuery.trim().length >= 2,
     queryFn: async () => {
       const q = peopleQuery.trim()
-      const { data } = await supabase.from('profiles').select('*')
+      const { data, error } = await supabase.from('profiles').select('*')
         .or(`display_name.ilike.%${q}%,username.ilike.%${q}%`)
         .neq('id', user!.id).limit(8)
+      if (error) throw error
       return (data ?? []) as unknown as Profile[]
     },
   })
@@ -528,6 +537,7 @@ export default function Messages() {
 
   const deleteConversation = useCallback(async (conv: ConversationWithPeers) => {
     if (!user) return
+    if (!window.confirm('Delete this conversation from your list?')) return
     setOpenMenuId(null)
     const wasLastMember = conv.members.length <= 1
     const { error } = await supabase.from('conversation_members').delete()
@@ -535,7 +545,7 @@ export default function Messages() {
     if (error) { setChatError(`Could not delete the conversation: ${error.message}`); return }
     // Remove the conversation row itself when nobody is left in it, or when
     // I created this 1:1 chat — the conversations_delete policy allows both.
-    if (wasLastMember || (conv.kind === 'direct' && conv.created_by === user.id)) {
+    if (wasLastMember) {
       await supabase.from('conversations').delete().eq('id', conv.id)
     }
     if (conversationId === conv.id) navigate('/messages')
@@ -597,9 +607,14 @@ export default function Messages() {
   }
 
   async function deleteMessage(msg: Message) {
-    const { error } = await supabase.from('messages').update({ is_deleted: true, content: '' }).eq('id', msg.id)
-    if (error) { setChatError(`Could not delete the message: ${error.message}`); return }
-    void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
+    if (!window.confirm('Delete this message for everyone? This cannot be undone.')) return
+    await runOnce(`delete-message-${msg.id}`, async () => {
+      const { error } = await supabase.from('messages').update({ is_deleted: true, content: '' }).eq('id', msg.id)
+      if (error) { setChatError(`Could not delete the message: ${error.message}`); return }
+      setChatError(null)
+      void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    })
   }
 
   /** Quick 👍 when the composer is empty (Messenger's like button). */
@@ -683,9 +698,12 @@ export default function Messages() {
 
   async function acceptRequest() {
     if (!conversationId) return
-    const { error } = await supabase.from('conversations').update({ is_request: false }).eq('id', conversationId)
-    if (error) { setChatError(`Could not accept the request: ${error.message}`); return }
-    void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    await runOnce('accept-request', async () => {
+      const { error } = await supabase.from('conversations').update({ is_request: false }).eq('id', conversationId)
+      if (error) { setChatError(`Could not accept the request: ${error.message}`); return }
+      setChatError(null)
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    })
   }
 
   // Dec 10: theme, presence, seen/delivered state for the open chat.
@@ -771,6 +789,7 @@ export default function Messages() {
                 ))}
               </div>
             )}
+            {peopleError && <p role="alert" className="px-1 text-sm text-red-500">People search couldn't load — check your connection and try again.</p>}
             {people?.map((person) => {
               const picked = selectedPeople.some((p) => p.id === person.id)
               return (
@@ -808,7 +827,14 @@ export default function Messages() {
           </div>
         )}
         {conversationsLoading && <ChatListSkeleton />}
-        {conversations?.length === 0 && (
+        {conversationsError && (
+          <div className="px-2 py-6 text-center text-sm">
+            <p className="font-medium">Conversations couldn't load.</p>
+            <p className="mt-1 text-zinc-500">Check your connection and try again.</p>
+            <button type="button" className="btn-brand mt-3 !px-4 !py-1.5 text-xs" onClick={() => void refetchConversations()}>Try again</button>
+          </div>
+        )}
+        {!conversationsError && conversations?.length === 0 && (
           <EmptyState
             bare
             icon={MessageCircle}
@@ -896,14 +922,19 @@ export default function Messages() {
                   <button type="button" className="btn-ghost shrink-0 !p-2 text-red-500"
                     aria-label={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock this user' : 'Block this user'}
                     title={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock' : 'Block'}
+                    disabled={busyKeys.has('block')}
                     onClick={async () => {
                       const peer = peerOf(activeConv, user.id)!
-                      const err = blockedIds.has(peer.id)
-                        ? await unblockUser(user.id, peer.id)
-                        : await blockUser(user.id, peer.id)
-                      if (err) { setChatError(`Could not update block: ${err}`); return }
-                      void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
-                      void queryClient.invalidateQueries({ queryKey: ['blocked'] })
+                      if (!blockedIds.has(peer.id) && !window.confirm(`Block ${peer.display_name}? Their posts will be hidden from you.`)) return
+                      await runOnce('block', async () => {
+                        const err = blockedIds.has(peer.id)
+                          ? await unblockUser(user.id, peer.id)
+                          : await blockUser(user.id, peer.id)
+                        if (err) { setChatError(`Could not update block: ${err}`); return }
+                        setChatError(null)
+                        void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
+                        void queryClient.invalidateQueries({ queryKey: ['blocked'] })
+                      })
                     }}>
                     <Ban className="h-5 w-5" />
                   </button>
@@ -961,7 +992,7 @@ export default function Messages() {
             {activeConv.is_request && activeConv.created_by !== user.id && (
               <div className="flex items-center justify-between gap-2 bg-brand-gradient-soft px-4 py-2 text-sm">
                 <span>This person isn't following you back yet.</span>
-                <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => void acceptRequest()}>Accept</button>
+                <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" disabled={busyKeys.has('accept-request')} onClick={() => void acceptRequest()}>Accept</button>
               </div>
             )}
 
@@ -980,6 +1011,9 @@ export default function Messages() {
                     Try again
                   </button>
                 </div>
+              )}
+              {!messagesLoading && !messagesError && messages?.length === 0 && (
+                <p className="py-10 text-center text-sm text-zinc-500">No messages yet. Say hello 👋</p>
               )}
               {messages?.map((msg, i) => {
                 const mine = msg.sender_id === user.id

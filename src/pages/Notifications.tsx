@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CheckCheck } from 'lucide-react'
@@ -38,6 +38,9 @@ export default function Notifications() {
   const { user } = useAuth()
   const queryClient = useQueryClient()
   const [actionError, setActionError] = useState<string | null>(null)
+  const answeringRef = useRef(new Set<string>())
+  const [answering, setAnswering] = useState<ReadonlySet<string>>(new Set())
+  const [markingAll, setMarkingAll] = useState(false)
 
   const { data: notifications, isLoading, isError, refetch } = useQuery({
     queryKey: ['notifications', user?.id],
@@ -51,14 +54,15 @@ export default function Notifications() {
     },
   })
 
-  const { data: requests } = useQuery({
+  const { data: requests, isError: requestsError, refetch: refetchRequests } = useQuery({
     queryKey: ['follow-requests', user?.id],
     enabled: !!user,
     queryFn: async () => {
-      const { data } = await supabase.from('follow_requests')
+      const { data, error } = await supabase.from('follow_requests')
         .select('*, requester:profiles!follow_requests_requester_id_fkey(*)')
         .eq('target_id', user!.id).eq('status', 'pending')
         .order('created_at', { ascending: false }).limit(50)
+      if (error) throw error
       return (data ?? []) as unknown as { requester_id: string; requester: NotificationWithActor['actor'] }[]
     },
   })
@@ -75,13 +79,40 @@ export default function Notifications() {
   }, [user, queryClient])
 
   async function markAllRead() {
-    if (!user) return
-    await supabase.from('notifications').update({ is_read: true }).eq('user_id', user.id).eq('is_read', false)
+    if (!user || markingAll) return
+    setMarkingAll(true)
+    try {
+    const { error } = await supabase.from('notifications').update({ is_read: true }).eq('user_id', user.id).eq('is_read', false)
+    if (error) { setActionError(`Could not mark notifications read: ${error.message}`); return }
+    setActionError(null)
     void queryClient.invalidateQueries({ queryKey: ['notifications'] })
     void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] })
+    } finally { setMarkingAll(false) }
+  }
+
+  /** Tapping a notification marks just that one read (optimistic). */
+  function markRead(n: NotificationWithActor) {
+    if (!user || n.is_read) return
+    queryClient.setQueryData<NotificationWithActor[]>(['notifications', user.id], (old) =>
+      old?.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)))
+    queryClient.setQueryData<number>(['unread-notifications', user.id], (old) =>
+      Math.max(0, (old ?? 1) - 1))
+    void supabase.from('notifications').update({ is_read: true }).eq('id', n.id).eq('user_id', user.id)
+      .then(({ error }) => {
+        if (error) {
+          void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+          void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] })
+        }
+      })
   }
 
   async function answerRequest(requesterId: string, accept: boolean) {
+    if (!user || answeringRef.current.has(requesterId)) return
+    answeringRef.current.add(requesterId); setAnswering(new Set(answeringRef.current))
+    try { await answerRequestInner(requesterId, accept) }
+    finally { answeringRef.current.delete(requesterId); setAnswering(new Set(answeringRef.current)) }
+  }
+  async function answerRequestInner(requesterId: string, accept: boolean) {
     if (!user) return
     setActionError(null)
     if (accept) {
@@ -120,7 +151,7 @@ export default function Notifications() {
     <div className="mx-auto w-full max-w-2xl space-y-3">
       <div className="flex items-center justify-between">
         <h1 className="flex items-center gap-2 text-2xl font-extrabold"><Bell className="h-6 w-6 text-brand-pink" /> Notifications</h1>
-        <button type="button" className="btn-ghost text-sm" onClick={() => void markAllRead()}>
+        <button type="button" className="btn-ghost text-sm" disabled={markingAll} onClick={() => void markAllRead()}>
           <CheckCheck className="h-4 w-4" /> Mark all read
         </button>
       </div>
@@ -129,6 +160,12 @@ export default function Notifications() {
         <p role="alert" className="rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">{actionError}</p>
       )}
 
+      {requestsError && (
+        <div className="card p-4 text-center text-sm">
+          <p className="font-medium">Follow requests couldn't load.</p>
+          <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-xs" onClick={() => void refetchRequests()}>Try again</button>
+        </div>
+      )}
       {requests && requests.length > 0 && (
         <section className="card p-4" aria-label="Follow requests">
           <h2 className="mb-3 font-semibold">Follow requests</h2>
@@ -139,8 +176,8 @@ export default function Notifications() {
                 <span className="min-w-0 flex-1 truncate text-sm">
                   <strong>{r.requester.display_name}</strong><VerifiedBadge profile={r.requester} className="ml-1 h-3.5 w-3.5" /> wants to follow you
                 </span>
-                <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => void answerRequest(r.requester_id, true)}>Accept</button>
-                <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => void answerRequest(r.requester_id, false)}>Decline</button>
+                <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" disabled={answering.has(r.requester_id)} onClick={() => void answerRequest(r.requester_id, true)}>Accept</button>
+                <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" disabled={answering.has(r.requester_id)} onClick={() => void answerRequest(r.requester_id, false)}>Decline</button>
               </li>
             ))}
           </ul>
@@ -165,7 +202,7 @@ export default function Notifications() {
       <ul className="card divide-y divide-zinc-200/70 overflow-hidden dark:divide-zinc-800">
         {notifications.map((n) => (
           <li key={n.id}>
-            <Link to={hrefFor(n)} className={`flex items-center gap-3 px-3.5 py-3 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${n.is_read ? '' : 'bg-brand-gradient-soft'}`}>
+            <Link to={hrefFor(n)} onClick={() => markRead(n)} className={`flex items-center gap-3 px-3.5 py-3 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${n.is_read ? '' : 'bg-brand-gradient-soft'}`}>
               <Avatar profile={n.actor} size="sm" />
               <span className="min-w-0 flex-1 text-sm">
                 {TEXT[n.type]?.(n.actor?.display_name ?? 'Someone') ?? 'New activity on Rifav'}
