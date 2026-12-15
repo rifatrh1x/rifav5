@@ -1,12 +1,15 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, CalendarClock, Camera, Clock, Globe2, ImagePlus, Lock, Mic, PenLine, StickyNote, Users, X } from 'lucide-react'
+import { BarChart3, CalendarClock, Camera, Clock, Globe2, ImagePlus, Lock, Mic, Music2, PenLine, StickyNote, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import type { PostVisibility } from '../types/database'
 import Avatar from './Avatar'
 import VoiceRecorder, { type RecordedVoice } from './VoiceRecorder'
+import MusicPicker from './MusicPicker'
+import MusicSticker from './MusicSticker'
+import type { SelectedMusic } from '../lib/music'
 
 const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[] = [
   { value: 'public', label: 'Everyone', icon: Globe2 },
@@ -70,6 +73,8 @@ export default function PostComposer({
   const [noteText, setNoteText] = useState('')
   const [noteError, setNoteError] = useState<string | null>(null)
   const [noteDone, setNoteDone] = useState(false)
+  const [music, setMusic] = useState<SelectedMusic | null>(null)
+  const [showMusic, setShowMusic] = useState(false)
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -82,6 +87,11 @@ export default function PostComposer({
         audioUrl = url
       }
 
+      let musicUrl = music?.url ?? null
+      if (music?.file) {
+        const ext = music.file.name.split('.').pop() ?? 'mp3'
+        musicUrl = (await uploadToBucket('music', user.id, music.file, ext)).url
+      }
       const { data: post, error: postError } = await supabase
         .from('posts')
         .insert({
@@ -90,6 +100,11 @@ export default function PostComposer({
           kind: voice ? 'voice' : 'post',
           audio_url: audioUrl,
           audio_duration_sec: voice?.durationSec ?? null,
+          music_url: musicUrl,
+          music_title: music?.title ?? null,
+          music_artist: music?.artist ?? null,
+          music_start_sec: music?.startSec ?? 0,
+          music_volume: music?.volume ?? 0.8,
           visibility,
           group_id: groupId ?? null,
           scheduled_for: scheduledFor ? new Date(scheduledFor).toISOString() : null,
@@ -153,6 +168,7 @@ export default function PostComposer({
       setShowPoll(false)
       setPollQuestion('')
       setPollOptions(['', ''])
+      setMusic(null)
       setError(null)
       void queryClient.invalidateQueries({ queryKey: ['feed'] })
       void queryClient.invalidateQueries({ queryKey: ['discover'] })
@@ -168,16 +184,25 @@ export default function PostComposer({
   const storyMutation = useMutation({
     mutationFn: async () => {
       if (!user) throw new Error('You must be logged in.')
+      let musicUrl = music?.url ?? null
+      if (music?.file) {
+        const ext = music.file.name.split('.').pop() ?? 'mp3'
+        musicUrl = (await uploadToBucket('music', user.id, music.file, ext)).url
+      }
+      const musicFields = {
+        music_url: musicUrl, music_title: music?.title ?? null, music_artist: music?.artist ?? null,
+        music_start_sec: music?.startSec ?? 0, music_volume: music?.volume ?? 0.8,
+      }
       if (storyFile) {
         const prepared = await compressImage(storyFile)
         const { url } = await uploadToBucket('stories', user.id, prepared, 'jpg')
         const { error: err } = await supabase.from('stories').insert({
-          author_id: user.id, media_type: 'image', media_url: url,
+          author_id: user.id, media_type: 'image', media_url: url, ...musicFields,
         })
         if (err) throw err
       } else {
         const { error: err } = await supabase.from('stories').insert({
-          author_id: user.id, media_type: 'text', text_content: storyText.trim(),
+          author_id: user.id, media_type: 'text', text_content: storyText.trim(), ...musicFields,
         })
         if (err) throw err
       }
@@ -185,6 +210,7 @@ export default function PostComposer({
     onSuccess: () => {
       setStoryText('')
       setStoryFile(null)
+      setMusic(null)
       setStoryError(null)
       setStoryDone(true)
       void queryClient.invalidateQueries({ queryKey: ['stories'] })
@@ -339,6 +365,12 @@ export default function PostComposer({
             </div>
           )}
 
+          {music && mode === 'post' && (
+            <div className="mb-2 flex items-center gap-2">
+              <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} />
+              <button type="button" aria-label="Remove music" onClick={() => setMusic(null)}><X className="h-4 w-4" /></button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-1 border-t border-zinc-200/70 pt-3 dark:border-zinc-800">
             <input
               ref={fileRef}
@@ -366,6 +398,9 @@ export default function PostComposer({
             </button>
             <button type="button" className="btn-ghost !px-2.5" onClick={() => setShowPoll(!showPoll)} aria-label="Add a poll" aria-pressed={showPoll}>
               <BarChart3 className="h-5 w-5 text-brand-pink" />
+            </button>
+            <button type="button" className={`btn-ghost !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music" aria-pressed={!!music}>
+              <Music2 className="h-5 w-5 text-brand-violet" />
             </button>
             <label className="btn-ghost !px-2.5" aria-label="Schedule this post (Time Capsule)">
               <CalendarClock className="h-5 w-5 text-brand-orange" />
@@ -440,6 +475,10 @@ export default function PostComposer({
               <button type="button" className="btn-ghost !px-2.5" onClick={() => storyFileRef.current?.click()} aria-label="Add a photo Story">
                 <ImagePlus className="h-5 w-5 text-brand-violet" />
               </button>
+              <button type="button" className={`btn-ghost !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
+                <Music2 className="h-5 w-5 text-brand-violet" />
+              </button>
+              {music && <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} />}
               <span className="text-xs text-zinc-400">{storyText.trim().length}/{STORY_TEXT_MAX}</span>
               <button
                 type="button"
@@ -500,6 +539,7 @@ export default function PostComposer({
           </div>
         </div>
       )}
+      {showMusic && <MusicPicker value={music} onChange={setMusic} onClose={() => setShowMusic(false)} />}
     </section>
   )
 }
