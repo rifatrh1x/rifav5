@@ -8,6 +8,8 @@ import { supabase } from '../lib/supabase'
 import { installSoundUnlock, playPopSound } from '../lib/sound'
 import { startPresence, stopPresence } from '../lib/presence'
 import { useAuth } from '../context/AuthContext'
+import { useCall } from '../context/CallContext'
+import { useGroupCall } from '../context/GroupCallContext'
 import Avatar from './Avatar'
 
 type Theme = 'light' | 'dark' | 'system'
@@ -55,6 +57,9 @@ const MOBILE_NAV = [
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { user, profile, signOut } = useAuth()
+  const { phase: callPhase } = useCall()
+  const { phase: groupCallPhase } = useGroupCall()
+  const incomingCall = callPhase === 'incoming' || groupCallPhase === 'incoming'
   const nav = profile?.is_admin
     ? [...NAV, { to: '/admin', label: 'Moderation', icon: ShieldCheck }]
     : NAV
@@ -85,6 +90,59 @@ export default function Layout({ children }: { children: ReactNode }) {
     },
   })
 
+
+  // Unread messages badge (Messenger-style count on Messages nav).
+  const { data: unreadMessages = 0 } = useQuery({
+    queryKey: ['unread-messages', profile?.id],
+    enabled: !!profile,
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const { data: memberships } = await supabase
+        .from('conversation_members')
+        .select('conversation_id, last_read_at')
+        .eq('user_id', profile!.id)
+      const rows = (memberships ?? []) as { conversation_id: string; last_read_at: string }[]
+      const counts = await Promise.all(rows.map(async (m) => {
+        const { count } = await supabase
+          .from('messages')
+          .select('id', { count: 'exact', head: true })
+          .eq('conversation_id', m.conversation_id)
+          .neq('sender_id', profile!.id)
+          .eq('is_deleted', false)
+          .gt('created_at', m.last_read_at)
+        return count ?? 0
+      }))
+      return counts.reduce((a, b) => a + b, 0)
+    },
+  })
+
+  // Missed-call badge: incoming missed/cancelled calls since the Calls
+  // page was last opened (timestamp kept per user on this device).
+  const { data: missedCalls = 0 } = useQuery({
+    queryKey: ['missed-calls', profile?.id],
+    enabled: !!profile,
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const key = `rifav-calls-seen-${profile!.id}`
+      let seen = localStorage.getItem(key)
+      if (!seen) {
+        // First run: only surface the last day's missed calls.
+        seen = new Date(Date.now() - 86400_000).toISOString()
+        localStorage.setItem(key, seen)
+      }
+      const { count } = await supabase
+        .from('calls')
+        .select('id', { count: 'exact', head: true })
+        .eq('callee_id', profile!.id)
+        .in('status', ['missed', 'cancelled'])
+        .gt('created_at', seen)
+      return count ?? 0
+    },
+  })
+  const callsBadge = missedCalls + (incomingCall ? 1 : 0)
+  // Mobile has no Calls slot, so Messages carries messages + calls.
+  const messagesBadge = unreadMessages + callsBadge
+
   // Messenger-style pop sound: unlock audio on first interaction.
   useEffect(() => { installSoundUnlock() }, [])
 
@@ -108,6 +166,15 @@ export default function Layout({ children }: { children: ReactNode }) {
           // and never for my own actions.
           if (!document.hidden && row.actor_id !== profile.id) playPopSound()
         })
+      .on('postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages' },
+        () => { void queryClient.invalidateQueries({ queryKey: ['unread-messages'] }) })
+      .on('postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'conversation_members', filter: `user_id=eq.${profile.id}` },
+        () => { void queryClient.invalidateQueries({ queryKey: ['unread-messages'] }) })
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'calls', filter: `callee_id=eq.${profile.id}` },
+        () => { void queryClient.invalidateQueries({ queryKey: ['missed-calls'] }) })
       .subscribe()
     return () => { void supabase.removeChannel(channel) }
   }, [profile?.id, queryClient])
@@ -200,11 +267,16 @@ export default function Layout({ children }: { children: ReactNode }) {
             <NavLink key={to} to={to} end={to === '/'} className={linkCls}>
               <span className="relative">
                 <Icon className="h-5 w-5" />
-                {to === '/notifications' && unread > 0 && (
-                  <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-pink px-1 text-[10px] font-bold text-white">
-                    {unread > 99 ? '99+' : unread}
-                  </span>
-                )}
+                {(() => {
+                  const n = to === '/notifications' ? unread
+                    : to === '/messages' ? unreadMessages
+                    : to === '/calls' ? callsBadge : 0
+                  return n > 0 ? (
+                    <span className={`absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-pink px-1 text-[10px] font-bold text-white ${to === '/calls' && incomingCall ? 'animate-pulse' : ''}`}>
+                      {n > 99 ? '99+' : n}
+                    </span>
+                  ) : null
+                })()}
               </span>
               {label}
             </NavLink>
@@ -270,9 +342,12 @@ export default function Layout({ children }: { children: ReactNode }) {
           >
             <Icon className="h-6 w-6" />
             {label}
-            {to === '/notifications' && unread > 0 && (
-              <span className="absolute right-1/2 top-1 flex h-4 min-w-4 translate-x-4 items-center justify-center rounded-full bg-brand-pink px-1 text-[10px] font-bold text-white">
-                {unread > 99 ? '99+' : unread}
+            {to === '/messages' && messagesBadge > 0 && (
+              <span
+                aria-label={`${unreadMessages} unread messages${missedCalls ? `, ${missedCalls} missed calls` : ''}${incomingCall ? ', incoming call' : ''}`}
+                className={`absolute right-1/2 top-0.5 flex h-[18px] min-w-[18px] translate-x-5 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white ring-2 ring-white dark:ring-zinc-900 ${incomingCall ? 'animate-pulse' : ''}`}
+              >
+                {messagesBadge > 99 ? '99+' : messagesBadge}
               </span>
             )}
           </NavLink>
