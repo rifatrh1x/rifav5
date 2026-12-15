@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import type { Profile } from '../types/database'
+import { ensurePushSubscription } from '../lib/push'
 
 interface AuthState {
   user: User | null
@@ -38,13 +39,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!active) return
       setSession(data.session)
       setUser(data.session?.user ?? null)
-      if (data.session?.user) await loadProfile(data.session.user.id)
+      if (data.session?.user) { await loadProfile(data.session.user.id); void ensurePushSubscription(data.session.user.id) }
       setLoading(false)
     })
     const { data: listener } = supabase.auth.onAuthStateChange(async (_event, next) => {
       setSession(next)
       setUser(next?.user ?? null)
-      if (next?.user) await loadProfile(next.user.id)
+      if (next?.user) { await loadProfile(next.user.id); void ensurePushSubscription(next.user.id) }
       else setProfile(null)
       setLoading(false)
     })
