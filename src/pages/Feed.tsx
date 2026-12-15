@@ -18,6 +18,7 @@ import type { ComposerMode } from '../components/PostComposer'
 // itself is what people came for. Placeholder keeps layout stable.
 const PostComposer = lazy(() => import('../components/PostComposer'))
 import MusicSticker from '../components/MusicSticker'
+import { StoryHighlightAction } from '../components/StoryHighlights'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 
@@ -239,7 +240,10 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
                   <MessageCircle className="h-5 w-5" />
                   {vibeComments?.length ?? 0}
                 </button>
-                <span className="ml-auto text-xs text-white/70">{viewing.view_count} views</span>
+                {user?.id === viewing.author_id && (
+                  <StoryHighlightAction key={viewing.id} story={viewing} />
+                )}
+                <span className="ml-auto hidden text-xs text-white/70 sm:block">{viewing.view_count} views</span>
               </div>
               {showVibeComments && (
                 <div className="space-y-2">
