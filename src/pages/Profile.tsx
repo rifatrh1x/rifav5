@@ -6,7 +6,7 @@ import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
-import { POST_SELECT, type Badge, type PostWithAuthor, type Profile as ProfileType, type Story, type StoryHighlight } from '../types/database'
+import { POST_SELECT, type Badge, type PostWithAuthor, type Profile as ProfileType, type Story } from '../types/database'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
@@ -14,6 +14,7 @@ import EmptyState from '../components/EmptyState'
 import { ProfileHeaderSkeleton, RowSkeleton } from '../components/Skeletons'
 import { Camera, Flag, Lock } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
+import StoryHighlights from '../components/StoryHighlights'
 import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
 import { useCall } from '../context/CallContext'
 import { peerFromProfile } from '../lib/calls'
@@ -42,8 +43,7 @@ export default function ProfilePage() {
   const tabsRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   // Dec 10: own-story viewer + highlights.
-  const [viewing, setViewing] = useState<{ title: string; media_url: string | null; text_content: string | null; background: string | null; highlightId?: string } | null>(null)
-  const [showHighlightPicker, setShowHighlightPicker] = useState(false)
+  const [viewing, setViewing] = useState<{ title: string; media_url: string | null; text_content: string | null; background: string | null; } | null>(null)
   const [showReport, setShowReport] = useState(false)
   const [blockError, setBlockError] = useState<string | null>(null)
   const [blockBusy, setBlockBusy] = useState(false)
@@ -150,18 +150,6 @@ export default function ProfilePage() {
         .eq('author_id', profile!.id).gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false }).limit(1).maybeSingle()
       return (data as unknown as Story | null) ?? null
-    },
-  })
-
-  // Story highlights (table added by update-dec10.sql; empty until then).
-  const { data: highlights } = useQuery({
-    queryKey: ['story-highlights', profile?.id],
-    enabled: !!profile,
-    queryFn: async () => {
-      const { data, error } = await supabase.from('story_highlights').select('*')
-        .eq('owner_id', profile!.id).order('created_at', { ascending: true }).limit(30)
-      if (error) return [] as StoryHighlight[]
-      return (data ?? []) as unknown as StoryHighlight[]
     },
   })
 
@@ -492,34 +480,7 @@ export default function ProfilePage() {
               ))}
             </div>
           )}
-          {!contentLocked && (isOwn || (highlights && highlights.length > 0)) && (
-            <div className="mt-3 flex gap-4 overflow-x-auto pb-1" aria-label="Story highlights">
-              {isOwn && (
-                <button type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
-                  onClick={() => setShowHighlightPicker(true)} aria-label="New story highlight">
-                  <span className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-dashed border-zinc-300 text-zinc-500 dark:border-zinc-700">
-                    <Plus className="h-5 w-5" />
-                  </span>
-                  <span className="w-16 truncate text-center text-[11px] text-zinc-500">New</span>
-                </button>
-              )}
-              {highlights?.map((h) => (
-                <button key={h.id} type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
-                  aria-label={`Highlight: ${h.title}`}
-                  onClick={() => setViewing({ title: h.title, media_url: h.media_url, text_content: h.text_content, background: h.background, highlightId: h.id })}>
-                  {h.media_url ? (
-                    <img src={h.media_url} alt="" loading="lazy" className="img-fade h-14 w-14 rounded-full object-cover ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950" />
-                  ) : (
-                    <span className="flex h-14 w-14 items-center justify-center rounded-full text-lg ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950"
-                      style={{ background: h.background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}>
-                      ✨
-                    </span>
-                  )}
-                  <span className="w-16 truncate text-center text-[11px] font-medium">{h.title}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {!contentLocked && <StoryHighlights profileId={profile.id} isOwn={isOwn} />}
         </div>
         {editing && isOwn && <EditProfileForm profile={profile} onDone={() => { setEditing(false); void refreshProfile(); void queryClient.invalidateQueries({ queryKey: ['profile', username] }) }} />}
       </section>
@@ -695,24 +656,9 @@ export default function ProfilePage() {
           mediaUrl={viewing.media_url}
           textContent={viewing.text_content}
           background={viewing.background}
-          canDelete={isOwn && !!viewing.highlightId}
-          onDelete={async () => {
-            if (!viewing.highlightId) return
-            await supabase.from('story_highlights').delete().eq('id', viewing.highlightId)
-            setViewing(null)
-            void queryClient.invalidateQueries({ queryKey: ['story-highlights', profile.id] })
-          }}
+          canDelete={false}
+          onDelete={() => undefined}
           onClose={() => setViewing(null)}
-        />
-      )}
-      {showHighlightPicker && isOwn && (
-        <HighlightPicker
-          ownerId={profile.id}
-          onClose={() => setShowHighlightPicker(false)}
-          onCreated={() => {
-            setShowHighlightPicker(false)
-            void queryClient.invalidateQueries({ queryKey: ['story-highlights', profile.id] })
-          }}
         />
       )}
     </div>
@@ -1171,97 +1117,3 @@ function StoryViewer({
   )
 }
 
-/** Create a highlight from one of my past stories (Dec 10). */
-function HighlightPicker({
-  ownerId,
-  onClose,
-  onCreated,
-}: {
-  ownerId: string
-  onClose: () => void
-  onCreated: () => void
-}) {
-  const [title, setTitle] = useState('')
-  const [selected, setSelected] = useState<Story | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const { data: pastStories, isLoading } = useQuery({
-    queryKey: ['my-past-stories', ownerId],
-    queryFn: async () => {
-      // Own stories stay visible to me after expiry (RLS), so highlights
-      // can be made from old Vibes too.
-      const { data, error: err } = await supabase.from('stories').select('*')
-        .eq('author_id', ownerId).order('created_at', { ascending: false }).limit(30)
-      if (err) throw err
-      return (data ?? []) as unknown as Story[]
-    },
-  })
-
-  async function create() {
-    if (!selected || !title.trim() || busy) return
-    setBusy(true)
-    setError(null)
-    const { error: err } = await supabase.from('story_highlights').insert({
-      owner_id: ownerId,
-      title: title.trim().slice(0, 30),
-      media_url: selected.media_url,
-      media_type: selected.media_type,
-      text_content: selected.text_content || null,
-      background: selected.background,
-    })
-    setBusy(false)
-    if (err) {
-      setError('Highlights need the Dec 10 database update before they can be saved.')
-      return
-    }
-    onCreated()
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="New story highlight">
-      <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="glass modal-pop relative max-h-[88vh] w-full min-w-0 max-w-[min(28rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-base font-bold">New highlight</h2>
-          <button type="button" className="btn-ghost !p-2" aria-label="Close" onClick={onClose}>
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-        <label className="mb-1 block text-sm font-medium" htmlFor="hl-title">Highlight name</label>
-        <input id="hl-title" className="input mb-3" maxLength={30} placeholder="e.g. Travel, Family, Work"
-          value={title} onChange={(e) => setTitle(e.target.value)} />
-        <p className="mb-2 text-sm font-medium">Pick one of your stories</p>
-        {isLoading && <div className="skeleton h-24 w-full" aria-hidden />}
-        {pastStories?.length === 0 && (
-          <p className="text-sm text-zinc-500">You have no stories yet — add a Vibe first, then highlight it here.</p>
-        )}
-        <div className="grid grid-cols-3 gap-2">
-          {pastStories?.map((story) => (
-            <button
-              key={story.id}
-              type="button"
-              aria-label={`Story from ${new Date(story.created_at).toLocaleDateString()}`}
-              aria-pressed={selected?.id === story.id}
-              className={`relative aspect-[9/16] overflow-hidden rounded-2xl ${selected?.id === story.id ? 'ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950' : ''}`}
-              style={{ background: story.background }}
-              onClick={() => setSelected(story)}
-            >
-              {story.media_url && <img src={story.media_url} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
-              {story.text_content && (
-                <span className="absolute inset-x-1 bottom-1 truncate text-[11px] font-semibold text-white drop-shadow">
-                  {story.text_content}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-        {error && <p role="alert" className="mt-3 text-sm text-red-500">{error}</p>}
-        <button type="button" className="btn-brand mt-4 w-full" disabled={!selected || !title.trim() || busy}
-          onClick={() => void create()}>
-          {busy ? 'Saving…' : 'Add highlight'}
-        </button>
-      </div>
-    </div>
-  )
-}
