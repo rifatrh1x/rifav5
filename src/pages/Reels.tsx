@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
 import { followPerson } from '../lib/follow'
-import { formatCount, RichText } from '../components/PostCard'
+import { formatCount, RichText } from '../components/RichText'
 import Avatar from '../components/Avatar'
 import MusicSticker from '../components/MusicSticker'
 import VerifiedBadge from '../components/VerifiedBadge'
@@ -116,7 +116,9 @@ function ReelItem({
   const [viewCount, setViewCount] = useState(post.view_count)
   const [playing, setPlaying] = useState(false)
   const [flash, setFlash] = useState<'play' | 'pause' | 'heart' | null>(null)
-  const [progress, setProgress] = useState(0)
+  // Progress bar updated via ref, not state: onTimeUpdate fires ~4x/sec
+  // and re-rendering the whole reel each tick caused scroll jank.
+  const progressRef = useRef<HTMLDivElement>(null)
   const [likeDelta, setLikeDelta] = useState(0)
   const [captionOpen, setCaptionOpen] = useState(false)
   const [shareNote, setShareNote] = useState<string | null>(null)
@@ -305,7 +307,7 @@ function ReelItem({
         onPause={() => setPlaying(false)}
         onTimeUpdate={(e) => {
           const v = e.currentTarget
-          if (v.duration > 0) setProgress(v.currentTime / v.duration)
+          if (v.duration > 0 && progressRef.current) progressRef.current.style.width = `${Math.min((v.currentTime / v.duration) * 100, 100)}%`
         }}
       />
 
@@ -422,7 +424,8 @@ function ReelItem({
       <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/20" aria-hidden>
         <div
           className="h-full bg-gradient-to-r from-[#ff6402] to-[#f43f5e] transition-[width] duration-150 ease-linear"
-          style={{ width: `${Math.min(progress * 100, 100)}%` }}
+          ref={progressRef}
+          style={{ width: '0%' }}
         />
       </div>
 

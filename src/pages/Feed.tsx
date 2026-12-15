@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronsDown, Heart, MessageCircle, Plus, Send, Sparkles, Square, Trash2, X } from 'lucide-react'
@@ -13,7 +13,10 @@ import { POST_SELECT, type PostWithAuthor, type Profile, type StoryCommentWithAu
 import { bySuggestionRank, followPerson } from '../lib/follow'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
-import PostComposer, { type ComposerMode } from '../components/PostComposer'
+import type { ComposerMode } from '../components/PostComposer'
+// Composer (35KB + music picker) loads after first paint; the feed
+// itself is what people came for. Placeholder keeps layout stable.
+const PostComposer = lazy(() => import('../components/PostComposer'))
 import MusicSticker from '../components/MusicSticker'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
@@ -453,6 +456,7 @@ function NewUserSuggestions() {
     void queryClient.invalidateQueries({ queryKey: ['new-user-suggestions'] })
     void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
     void queryClient.invalidateQueries({ queryKey: ['feed'] })
+    void queryClient.invalidateQueries({ queryKey: ['followed-ids'] })
   }
 
   if (!user || dismissed || !data) return null
@@ -541,8 +545,21 @@ export default function Feed() {
     },
   })
 
+  // Followed ids cached across feed pages (was re-fetched on every
+  // infinite-scroll page). Follow actions below invalidate it.
+  const { data: followedIds } = useQuery({
+    queryKey: ['followed-ids', user?.id],
+    enabled: !!user,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
+      return [user!.id, ...(data ?? []).map((f) => f.following_id as string)]
+    },
+  })
+
   const feed = useInfiniteQuery({
     queryKey: ['feed', user?.id ?? 'guest'],
+    enabled: !user || followedIds !== undefined,
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
       // Logged in: posts from you and the people you follow.
@@ -554,11 +571,8 @@ export default function Feed() {
       // attached below. Trade-off: reposting an old post does not bump it
       // back into followers' feeds; it only adds attribution + count.
       let query = supabase.from('posts').select(POST_SELECT).is('group_id', null).neq('kind', 'repost')
-      let followedIds: string[] = []
       if (user) {
-        const { data: following } = await supabase.from('follows').select('following_id').eq('follower_id', user.id)
-        followedIds = [user.id, ...(following ?? []).map((f) => f.following_id as string)]
-        query = query.in('author_id', followedIds)
+        query = query.in('author_id', followedIds ?? [user.id])
       } else {
         query = query.eq('visibility', 'public')
       }
@@ -584,7 +598,7 @@ export default function Feed() {
           author: { id: string; display_name: string; username: string; is_private: boolean } | null
         }[]) {
           if (!row.author) continue
-          if (row.author.is_private && !followedIds.includes(row.author.id)) continue
+          if (row.author.is_private && !(followedIds ?? []).includes(row.author.id)) continue
           const list = byOriginal.get(row.original_post_id) ?? []
           if (!list.some((r) => r.id === row.author!.id)) {
             list.push({ id: row.author.id, display_name: row.author.display_name, username: row.author.username })
@@ -618,7 +632,9 @@ export default function Feed() {
         <VibesStrip onAddVibe={openStoryComposer} />
         <AutoScrollToggle />
         <div ref={composerRef} className="scroll-mt-20">
-          <PostComposer mode={composerMode} onModeChange={setComposerMode} />
+          <Suspense fallback={<div className="card h-36 animate-pulse" aria-hidden />}>
+            <PostComposer mode={composerMode} onModeChange={setComposerMode} />
+          </Suspense>
         </div>
         <NewUserSuggestions />
         <DailyPromptCard />
