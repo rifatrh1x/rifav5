@@ -433,7 +433,8 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     kind: CallKind
   }) => {
     if (!user || !profile || (phaseRef.current !== 'idle' && phaseRef.current !== 'ended')) return
-    const invitees = opts.members.filter((m) => m.id !== user.id)
+    // Hard cap: never ring more people than the room can hold (host + 4).
+    const invitees = opts.members.filter((m) => m.id !== user.id).slice(0, MAX_GROUP_CALL - 1)
     if (invitees.length === 0) return
     setTitle(opts.title)
     kindRef.current = opts.kind
