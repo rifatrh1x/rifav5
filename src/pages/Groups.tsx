@@ -67,8 +67,9 @@ export default function Groups() {
   const [removeCover, setRemoveCover] = useState(false)
   const [savingGroup, setSavingGroup] = useState(false)
   const [showAllMembers, setShowAllMembers] = useState(false)
+  const [groupTab, setGroupTab] = useState<'discussion' | 'about' | 'members'>('discussion')
   // reset per-group UI state when switching groups (stale edit form bug)
-  useEffect(() => { setEditingGroup(false); setInviteQuery(''); setShowAllMembers(false) }, [selected?.id])
+  useEffect(() => { setEditingGroup(false); setInviteQuery(''); setShowAllMembers(false); setGroupTab('discussion') }, [selected?.id])
 
   const { data: groups, isLoading, isError: groupsError, refetch: refetchGroups } = useQuery({
     queryKey: ['groups'],
@@ -87,11 +88,12 @@ export default function Groups() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups])
 
-  const { data: myMemberships } = useQuery({
+  const { data: myMemberships, isLoading: membershipsLoading } = useQuery({
     queryKey: ['my-groups', user?.id],
     enabled: !!user,
     queryFn: async () => {
-      const { data } = await supabase.from('group_members').select('group_id, role, status').eq('user_id', user!.id)
+      const { data, error: err } = await supabase.from('group_members').select('group_id, role, status').eq('user_id', user!.id)
+      if (err) throw err
       return new Map(((data ?? []) as { group_id: string; role: string; status: string }[]).map((m) => [m.group_id, m]))
     },
   })
@@ -112,9 +114,10 @@ export default function Groups() {
     queryKey: ['group-members', selected?.id],
     enabled: !!selected,
     queryFn: async () => {
-      const { data } = await supabase.from('group_members')
+      const { data, error: err } = await supabase.from('group_members')
         .select('user_id, role, status, profile:profiles!group_members_user_id_fkey(*)')
         .eq('group_id', selected!.id).eq('status', 'member').limit(100)
+      if (err) throw err
       return ((data ?? []) as unknown as MemberRow[])
     },
   })
@@ -147,10 +150,16 @@ export default function Groups() {
     invalidateGroup()
   }
 
-  const myRole = selected ? myMemberships?.get(selected.id) : undefined
+  const isGroupOwner = !!user && !!selected && selected.owner_id === user.id
+  // Derive membership from three sources so an owner/member never sees
+  // "Join group": my memberships, the loaded members list, and groups.owner_id
+  // (owner row can be missing if group creation partially failed).
+  const memberRow = user ? members?.find((m) => m.user_id === user.id) : undefined
+  const myRole = (selected ? myMemberships?.get(selected.id) : undefined)
+    ?? (memberRow ? { group_id: selected!.id, role: memberRow.role as string, status: memberRow.status as string } : undefined)
+    ?? (isGroupOwner && selected ? { group_id: selected.id, role: 'owner', status: 'member' } : undefined)
   const canPost = myRole?.status === 'member'
   const canModerate = canPost && ['owner', 'admin', 'moderator'].includes(myRole?.role ?? '')
-  const isGroupOwner = !!user && !!selected && selected.owner_id === user.id
   // Owner/admin may edit the group (name, about, cover, privacy). The
   // groups_update RLS policy enforces the same rule server-side.
   const canAdmin = (canPost && ['owner', 'admin'].includes(myRole?.role ?? '')) || isGroupOwner
@@ -394,6 +403,13 @@ export default function Groups() {
       return
     }
     const membership = myMemberships?.get(group.id)
+    if (!membership && selected?.id === group.id && memberRow) {
+      // Member per the members list but membership query missed it: refresh
+      // instead of inserting a duplicate join row.
+      void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
+      setError('Your membership is already active — refreshing…')
+      return
+    }
     if (membership?.status === 'banned') {
       setError('You were removed from this group by its admins.')
       return
@@ -546,6 +562,12 @@ export default function Groups() {
                   </button>
                   {user?.id === group.owner_id ? (
                     <span className="shrink-0 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-500 dark:bg-zinc-800">Owner</span>
+                  ) : membership?.status === 'member' ? (
+                    <button type="button" className="shrink-0 rounded-full bg-emerald-100 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" onClick={() => setSelected(group)}>
+                      <Check className="mr-1 inline h-3.5 w-3.5" />Joined
+                    </button>
+                  ) : membershipsLoading && user ? (
+                    <span className="shrink-0 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-400 dark:bg-zinc-800">…</span>
                   ) : (
                     <button type="button" className="btn-brand shrink-0 !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${group.id}`)} onClick={() => void joinLeave(group)}
                       title={membership?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
@@ -584,12 +606,14 @@ export default function Groups() {
                   ? <><Lock className="h-3.5 w-3.5" aria-hidden /> Private group</>
                   : <><Globe className="h-3.5 w-3.5" aria-hidden /> Public group</>}
                 {' · '}{selected.member_count} {selected.member_count === 1 ? 'member' : 'members'}
-                {myRole?.status === 'member' && <> · You're a {myRole.role}</>}
+                {myRole?.status === 'member' && <> · <span className="font-semibold text-emerald-600 dark:text-emerald-400">Joined</span> · You're a {myRole.role}</>}
                 {myRole?.status === 'pending' && <> · Join requested</>}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 {isGroupOwner ? (
                   <span className="flex items-center rounded-full bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-500 dark:bg-zinc-800">You own this group</span>
+                ) : membershipsLoading && user && !myRole ? (
+                  <span className="flex items-center rounded-full bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-400 dark:bg-zinc-800">Checking membership…</span>
                 ) : (
                   <button type="button" className="btn-brand !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${selected.id}`)} onClick={() => void joinLeave(selected)}
                     title={myRole?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
@@ -607,6 +631,15 @@ export default function Groups() {
                   </button>
                 )}
               </div>
+
+              <nav className="mt-4 flex gap-1 border-t border-zinc-200 pt-3 dark:border-zinc-800" aria-label="Group sections">
+                {(['discussion', 'about', 'members'] as const).map((tab) => (
+                  <button key={tab} type="button" onClick={() => setGroupTab(tab)} aria-current={groupTab === tab ? 'page' : undefined}
+                    className={`flex-1 rounded-full px-3 py-2 text-sm font-semibold capitalize transition sm:flex-none sm:px-5 ${groupTab === tab ? 'bg-brand-gradient text-white shadow' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+                    {tab === 'members' ? `Members · ${selected.member_count}` : tab}
+                  </button>
+                ))}
+              </nav>
 
               {editingGroup && canAdmin && (
                 <form onSubmit={saveGroupEdits} className="mt-4 space-y-3 rounded-2xl border border-zinc-200 p-4 dark:border-zinc-800" aria-label="Edit group">
@@ -665,6 +698,7 @@ export default function Groups() {
                 </form>
               )}
 
+              {groupTab === 'about' && (
               <div className="mt-5">
                 <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-zinc-500">
                   <Info className="h-4 w-4" aria-hidden /> About
@@ -694,7 +728,8 @@ export default function Groups() {
                 )}
               </div>
 
-              {members && members.length > 0 && (
+              )}
+              {groupTab === 'members' && members && members.length > 0 && (
                 <div className="mt-5">
                   <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-zinc-500">
                     <Users className="h-4 w-4" aria-hidden /> Members · {selected.member_count}
@@ -723,9 +758,12 @@ export default function Groups() {
                   )}
                 </div>
               )}
+              {groupTab === 'members' && (!members || members.length === 0) && (
+                <p className="mt-5 text-sm text-zinc-500">No members to show yet.</p>
+              )}
             </div>
           </section>
-          {canPost && (
+          {groupTab === 'members' && canPost && (
             <section className="card space-y-3 p-4" aria-label="Invite people to this group">
               <h3 className="flex items-center gap-2 font-semibold">
                 <UserPlus className="h-5 w-5 text-brand-violet" /> Invite people
@@ -761,7 +799,7 @@ export default function Groups() {
               {inviteFeedback && <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">{inviteFeedback}</p>}
             </section>
           )}
-          {canModerate && (
+          {groupTab === 'members' && canModerate && (
             <section className="card space-y-5 p-4" aria-label="Group admin tools">
               <h3 className="flex items-center gap-2 font-semibold">
                 <Shield className="h-5 w-5 text-brand-violet" /> Admin tools
@@ -885,7 +923,7 @@ export default function Groups() {
             </section>
           )}
 
-          {canPost
+          {groupTab === 'discussion' && (canPost
             ? <PostComposer groupId={selected.id} />
             : user
               ? <p className="card p-4 text-center text-sm text-zinc-500">Join this group to post and chat.</p>
@@ -893,10 +931,14 @@ export default function Groups() {
                 <button type="button" className="card w-full p-4 text-center text-sm text-zinc-500" onClick={() => requireAuth()}>
                   Log in and join this group to post and chat.
                 </button>
-              )}
-          {groupPostsLoading && <PostCardSkeleton />}
-          {visibleGroupPosts.map((post) => <PostCard key={post.id} post={post} />)}
-          {!groupPostsLoading && visibleGroupPosts.length === 0 && <p className="card p-6 text-center text-sm text-zinc-500">No group posts yet.</p>}
+              ))}
+          {groupTab === 'discussion' && groupPostsLoading && <PostCardSkeleton />}
+          {groupTab === 'discussion' && visibleGroupPosts.map((post) => <PostCard key={post.id} post={post} />)}
+          {groupTab === 'discussion' && !groupPostsLoading && visibleGroupPosts.length === 0 && (
+            <p className="card p-6 text-center text-sm text-zinc-500">
+              {canPost ? 'No posts yet — start the discussion above.' : 'No group posts yet.'}
+            </p>
+          )}
         </div>
       )}
     </div>
