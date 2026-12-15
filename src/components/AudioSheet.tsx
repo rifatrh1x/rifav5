@@ -8,6 +8,8 @@ import { POST_SELECT, type PostWithAuthor } from '../types/database'
 import { useSavedMusic, type MusicRef } from '../lib/savedMusic'
 import { useGuestGate } from '../context/GuestGate'
 import Avatar from './Avatar'
+import MusicCover from './MusicCover'
+import { fetchTrackByUrl } from '../lib/musicTracks'
 
 /**
  * Instagram-style audio page (bottom sheet): the song, how many posts used
@@ -48,20 +50,31 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
     },
   })
 
+  const { data: registered } = useQuery({
+    queryKey: ['music-track', track.url],
+    queryFn: () => fetchTrackByUrl(track.url),
+  })
+  const coverUrl = track.coverUrl ?? registered?.coverUrl
+
   // Original audio uploaded by a user: credit the first person who posted it.
   const isOriginal = track.artist === 'Your upload' || track.artist.startsWith('@')
   const firstAuthor = data?.posts.length
     ? [...data.posts].sort((a, b) => a.created_at.localeCompare(b.created_at))[0].author
     : null
-  const credit = isOriginal
-    ? (track.artist.startsWith('@') ? `Original audio by ${track.artist}` : firstAuthor ? `Original audio by @${firstAuthor.username}` : 'Original audio')
-    : track.artist
+  const credit = registered
+    ? (registered.source === 'video'
+        ? `${registered.artist} · Original audio by @${registered.ownerUsername}`
+        : `${registered.artist} · Uploaded by @${registered.ownerUsername}`)
+    : isOriginal
+      ? (track.artist.startsWith('@') ? `Original audio by ${track.artist}` : firstAuthor ? `Original audio by @${firstAuthor.username}` : 'Original audio')
+      : track.artist
 
   function useThisAudio() {
     if (!requireAuth()) return
     audioRef.current?.pause()
     sessionStorage.setItem('rifav-use-music', JSON.stringify({
-      url: track.url, title: track.title, artist: track.artist, startSec: 0, volume: 0.8,
+      url: track.url, title: registered?.title ?? track.title,
+      artist: registered?.artist ?? track.artist, coverUrl, startSec: 0, volume: 0.8,
     }))
     onClose()
     navigate('/')
@@ -78,8 +91,13 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
       <div className="modal-pop max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
         <div className="flex items-center gap-3">
           <button type="button" onClick={preview} aria-label={`${playing ? 'Pause' : 'Play'} ${track.title}`} aria-pressed={playing}
-            className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white ${playing ? 'animate-spin [animation-duration:4s]' : ''}`}>
-            {playing ? <Pause className="h-6 w-6" /> : <Play className="h-6 w-6" />}
+            className="relative shrink-0 transition active:scale-95">
+            <span className={`block ${playing ? 'animate-spin [animation-duration:4s]' : ''}`}>
+              <MusicCover coverUrl={coverUrl} title={track.title} size={56} rounded="rounded-full" />
+            </span>
+            <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/35 text-white">
+              {playing ? <Pause className="h-6 w-6" /> : <Play className="h-6 w-6" />}
+            </span>
           </button>
           <div className="min-w-0 flex-1">
             <h2 className="flex items-center gap-1.5 truncate font-bold"><Music2 className="h-4 w-4 shrink-0 text-brand-pink" />{track.title}</h2>
@@ -93,7 +111,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
 
         <div className="mt-4 flex gap-2">
           <button type="button" className="btn-brand flex-1 !py-2.5 text-sm" onClick={useThisAudio}>Use this audio</button>
-          <button type="button" onClick={() => toggle(track)} aria-pressed={saved}
+          <button type="button" onClick={() => toggle({ ...track, coverUrl })} aria-pressed={saved}
             className={`flex items-center gap-1.5 rounded-full border px-4 py-2.5 text-sm font-semibold ${saved ? 'border-brand-pink text-brand-pink' : 'border-zinc-300 dark:border-zinc-700'}`}>
             <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} /> {saved ? 'Saved' : 'Save'}
           </button>

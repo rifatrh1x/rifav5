@@ -10,6 +10,7 @@ import VoiceRecorder, { type RecordedVoice } from './VoiceRecorder'
 import MusicPicker from './MusicPicker'
 import MusicSticker from './MusicSticker'
 import type { SelectedMusic } from '../lib/music'
+import { extractAudioFromVideo, registerTrack } from '../lib/musicTracks'
 
 const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[] = [
   { value: 'public', label: 'Everyone', icon: Globe2 },
@@ -75,6 +76,11 @@ export default function PostComposer({
   const [noteDone, setNoteDone] = useState(false)
   const [music, setMusic] = useState<SelectedMusic | null>(null)
   const [showMusic, setShowMusic] = useState(false)
+  // Music-video original audio: register the video's own sound so others
+  // can reuse it (FB/IG "Original audio"), credited to the artist name.
+  const [shareOriginalAudio, setShareOriginalAudio] = useState(true)
+  const [originalArtist, setOriginalArtist] = useState('')
+  const videoFile = files.find((f) => f.type.startsWith('video/')) ?? null
 
   // "Use this audio" from an audio page: music arrives pre-attached.
   useEffect(() => {
@@ -86,7 +92,7 @@ export default function PostComposer({
         sessionStorage.removeItem('rifav-use-music')
         const m = JSON.parse(raw) as SelectedMusic
         if (m?.url && m?.title) {
-          setMusic({ url: m.url, title: m.title, artist: m.artist ?? 'Rifav Beats', startSec: 0, volume: 0.8 })
+          setMusic({ url: m.url, title: m.title, artist: m.artist ?? 'Rifav Beats', coverUrl: m.coverUrl, startSec: 0, volume: 0.8 })
           setMode('post')
           document.getElementById('composer-text')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
         }
@@ -114,6 +120,28 @@ export default function PostComposer({
         const ext = music.file.name.split('.').pop() ?? 'mp3'
         musicUrl = (await uploadToBucket('music', user.id, music.file, ext)).url
       }
+
+      // No chosen music + a video + sharing on: take the video's audio as
+      // Original audio. Extract a WAV in the browser when possible; if the
+      // codec cannot be decoded here, register the video URL itself after
+      // upload (players read its audio track) — see fallback below.
+      const artistCredit = originalArtist.trim() || profile?.display_name || (profile ? `@${profile.username}` : 'Original audio')
+      let originalTitle: string | null = null
+      let originalFallbackVideo = false
+      if (!music && shareOriginalAudio && videoFile && !scheduledFor) {
+        originalTitle = 'Original audio'
+        try {
+          const wav = await extractAudioFromVideo(videoFile)
+          musicUrl = (await uploadToBucket('music', user.id, wav, 'wav')).url
+          await registerTrack({
+            userId: user.id, title: originalTitle, artist: artistCredit,
+            audioUrl: musicUrl, source: 'video',
+          }).catch(() => undefined)
+          void queryClient.invalidateQueries({ queryKey: ['music-tracks'] })
+        } catch {
+          originalFallbackVideo = true
+        }
+      }
       const { data: post, error: postError } = await supabase
         .from('posts')
         .insert({
@@ -123,8 +151,9 @@ export default function PostComposer({
           audio_url: audioUrl,
           audio_duration_sec: voice?.durationSec ?? null,
           music_url: musicUrl,
-          music_title: music?.title ?? null,
-          music_artist: music?.file && profile ? `@${profile.username}` : music?.artist ?? null,
+          music_title: music?.title ?? originalTitle,
+          music_artist: music ? (music.file && profile ? `@${profile.username}` : music.artist) : (originalTitle ? artistCredit : null),
+          music_cover_url: music?.coverUrl ?? null,
           music_start_sec: music?.startSec ?? 0,
           music_volume: music?.volume ?? 0.8,
           visibility,
@@ -148,6 +177,17 @@ export default function PostComposer({
           position: i,
         })
         if (mediaError) throw mediaError
+        if (originalFallbackVideo && isVideo && !musicUrl) {
+          musicUrl = url
+          await registerTrack({
+            userId: user.id, title: originalTitle ?? 'Original audio', artist: artistCredit,
+            audioUrl: url, source: 'video',
+          }).catch(() => undefined)
+          await supabase.from('posts').update({
+            music_url: url, music_title: originalTitle ?? 'Original audio', music_artist: artistCredit,
+          }).eq('id', post.id)
+          void queryClient.invalidateQueries({ queryKey: ['music-tracks'] })
+        }
       }
 
       if (groupId) {
@@ -213,6 +253,7 @@ export default function PostComposer({
       }
       const musicFields = {
         music_url: musicUrl, music_title: music?.title ?? null, music_artist: music?.file && profile ? `@${profile.username}` : music?.artist ?? null,
+        music_cover_url: music?.coverUrl ?? null,
         music_start_sec: music?.startSec ?? 0, music_volume: music?.volume ?? 0.8,
       }
       if (storyFile) {
@@ -348,6 +389,27 @@ export default function PostComposer({
             </div>
           )}
 
+          {videoFile && !music && (
+            <div className="mb-2 rounded-2xl bg-zinc-100 p-3 dark:bg-zinc-800">
+              <label className="flex items-start gap-2 text-sm font-medium">
+                <input type="checkbox" checked={shareOriginalAudio}
+                  onChange={(e) => setShareOriginalAudio(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-pink-500" />
+                <span>
+                  Share this video's audio as Original audio
+                  <span className="block text-xs font-normal text-zinc-500">
+                    Others can use this sound in their posts, credited to the artist name below — like Facebook / Instagram.
+                  </span>
+                </span>
+              </label>
+              {shareOriginalAudio && (
+                <input className="input mt-2 w-full" maxLength={80} value={originalArtist}
+                  placeholder={`Artist name (credit)${profile ? ` — default: ${profile.display_name}` : ''}`}
+                  onChange={(e) => setOriginalArtist(e.target.value)} aria-label="Original audio artist name" />
+              )}
+            </div>
+          )}
+
           {showVoice && (
             <VoiceRecorder
               resetSignal={voiceReset}
@@ -389,7 +451,7 @@ export default function PostComposer({
 
           {music && mode === 'post' && (
             <div className="mb-2 flex items-center gap-2">
-              <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} showActions={false} />
+              <MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} />
               <button type="button" aria-label="Remove music" onClick={() => setMusic(null)}><X className="h-4 w-4" /></button>
             </div>
           )}
@@ -500,7 +562,7 @@ export default function PostComposer({
               <button type="button" className={`btn-ghost min-h-[44px] min-w-[44px] !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
                 <Music2 className="h-5 w-5 text-brand-violet" />
               </button>
-              {music && <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} showActions={false} />}
+              {music && <MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} />}
               <span className="text-xs text-zinc-400">{storyText.trim().length}/{STORY_TEXT_MAX}</span>
               <button
                 type="button"
