@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { Mic, MicOff, Phone, PhoneOff, Users, Video, VideoOff } from 'lucide-react'
+import { Loader2, Mic, MicOff, Phone, PhoneOff, Users, Video, VideoOff } from 'lucide-react'
 import { MAX_GROUP_CALL, useGroupCall, type GroupParticipant } from '../context/GroupCallContext'
 import { formatCallDuration, type CallPeer } from '../lib/calls'
 import Avatar from './Avatar'
@@ -13,6 +13,7 @@ import Avatar from './Avatar'
 export default function GroupCallOverlay() {
   const {
     phase, title, kind, host, participants, localStream, muted, cameraOff,
+    switchingCamera, callNotice,
     elapsedSec, endedMessage, acceptGroupCall, declineGroupCall,
     leaveGroupCall, toggleMute, toggleCamera,
   } = useGroupCall()
@@ -31,12 +32,12 @@ export default function GroupCallOverlay() {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[121] flex flex-col overflow-hidden bg-zinc-950 text-white"
+      className="call-in fixed inset-0 z-[121] flex flex-col overflow-hidden bg-zinc-950 text-white"
       role="dialog" aria-modal="true" aria-label={`Group call ${title}`}
     >
       <div className="absolute inset-0 bg-gradient-to-b from-[#3b1d5e] via-zinc-950 to-zinc-950" aria-hidden />
 
-      <div className="relative z-10 flex items-center justify-between px-5 pb-2 pt-12">
+      <div className="relative z-10 flex items-center justify-between px-5 pb-2 pt-[max(3rem,env(safe-area-inset-top))]">
         <div className="min-w-0">
           <h2 className="truncate text-xl font-extrabold">{title}</h2>
           <p className="text-sm text-white/75" aria-live="polite">{statusText}</p>
@@ -52,7 +53,7 @@ export default function GroupCallOverlay() {
         <div className="relative z-10 flex flex-1 flex-col items-center justify-between px-6 pb-10 pt-10">
           <div className="flex flex-col items-center text-center">
             {host && (
-              <span className="animate-pulse"><Avatar profile={host} size="xl" ring /></span>
+              <span className="call-avatar-pulse block"><Avatar profile={host} size="xl" ring /></span>
             )}
             <p className="mt-5 text-2xl font-extrabold">{host?.display_name ?? 'Someone'}</p>
             <p className="mt-1 text-sm text-white/70">is starting a group call</p>
@@ -63,14 +64,14 @@ export default function GroupCallOverlay() {
           <div className="flex items-end gap-16">
             <div className="flex flex-col items-center gap-2">
               <button type="button" onClick={declineGroupCall} aria-label="Decline group call"
-                className="flex h-[68px] w-[68px] items-center justify-center rounded-full bg-red-500 shadow-2xl transition active:scale-95">
+                className="flex h-16 w-16 items-center justify-center rounded-full bg-red-500 shadow-2xl shadow-red-500/40 transition active:scale-90">
                 <PhoneOff className="h-8 w-8" />
               </button>
               <span className="text-xs font-medium text-white/80">Decline</span>
             </div>
             <div className="flex flex-col items-center gap-2">
               <button type="button" onClick={() => void acceptGroupCall()} aria-label="Join group call"
-                className="flex h-[68px] w-[68px] animate-bounce items-center justify-center rounded-full bg-emerald-500 shadow-2xl transition active:scale-95">
+                className="call-ring-pulse flex h-[68px] w-[68px] items-center justify-center rounded-full bg-emerald-500 shadow-2xl shadow-emerald-500/40 transition active:scale-90">
                 {isVideo ? <Video className="h-8 w-8" /> : <Phone className="h-8 w-8" />}
               </button>
               <span className="text-xs font-medium text-white/80">Join</span>
@@ -96,13 +97,20 @@ export default function GroupCallOverlay() {
               </div>
             )}
           </div>
-          <div className="relative z-10 flex items-end justify-center gap-4 px-6 pb-10 pt-2 sm:gap-6">
+          {callNotice && (
+            <p className="call-rise relative z-20 mx-6 mb-2 rounded-2xl bg-black/70 px-4 py-3 text-center text-sm font-medium backdrop-blur" role="status">
+              {callNotice}
+            </p>
+          )}
+          <div className="call-rise relative z-10 mx-auto mb-[max(2rem,env(safe-area-inset-bottom))] flex items-end justify-center gap-3 rounded-[2rem] bg-black/30 px-4 py-3 ring-1 ring-white/10 backdrop-blur-xl sm:gap-5 sm:px-6">
             <Control label={muted ? 'Unmute' : 'Mute'} active={muted} onClick={toggleMute}
               icon={muted ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />} />
-            {isVideo && (
-              <Control label={cameraOff ? 'Camera on' : 'Camera off'} active={cameraOff} onClick={toggleCamera}
-                icon={cameraOff ? <VideoOff className="h-6 w-6" /> : <Video className="h-6 w-6" />} />
-            )}
+            <Control
+              label={switchingCamera ? 'Switching…' : cameraOff ? (isVideo ? 'Camera on' : 'Video') : 'Camera off'}
+              active={!cameraOff} disabled={switchingCamera} onClick={toggleCamera}
+              icon={switchingCamera
+                ? <Loader2 className="h-6 w-6 animate-spin" />
+                : cameraOff ? <VideoOff className="h-6 w-6" /> : <Video className="h-6 w-6" />} />
             <div className="flex flex-col items-center gap-2">
               <button type="button" onClick={leaveGroupCall} aria-label="Leave group call"
                 className="flex h-[68px] w-[68px] items-center justify-center rounded-full bg-red-500 shadow-2xl transition active:scale-95">
@@ -133,13 +141,19 @@ function LocalTile({ stream, isVideo, cameraOff, muted }: {
   stream: MediaStream | null; isVideo: boolean; cameraOff: boolean; muted: boolean
 }) {
   const ref = useRef<HTMLVideoElement>(null)
-  useEffect(() => { if (ref.current) ref.current.srcObject = stream }, [stream])
+  const showVideo = isVideo && !!stream && !cameraOff
+  useEffect(() => {
+    const el = ref.current
+    if (el && el.srcObject !== stream) el.srcObject = stream
+    if (el && stream) void el.play().catch(() => undefined)
+  }, [stream, cameraOff])
   return (
     <TileShell name="You" sub={muted ? 'muted' : undefined}>
-      {isVideo && stream && !cameraOff ? (
-        <video ref={ref} autoPlay playsInline muted className="absolute inset-0 h-full w-full -scale-x-100 object-cover" />
-      ) : (
-        <div className="flex h-full min-h-[160px] items-center justify-center text-sm text-white/70">
+      <video ref={ref} autoPlay playsInline muted
+        className={`absolute inset-0 h-full w-full -scale-x-100 object-cover transition-opacity duration-300 ${showVideo ? 'opacity-100' : 'pointer-events-none opacity-0'}`} />
+      {!showVideo && (
+        <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-2 text-sm text-white/70">
+          <VideoOff className="h-6 w-6" />
           {isVideo ? 'Camera off' : 'Voice call'}
         </div>
       )}
@@ -150,21 +164,23 @@ function LocalTile({ stream, isVideo, cameraOff, muted }: {
 function RemoteTile({ participant, isVideo }: { participant: GroupParticipant; isVideo: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<HTMLAudioElement>(null)
-  const { peer, stream, connected } = participant
+  const { peer, stream, connected, cameraOn } = participant
   useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = stream
+    const v = videoRef.current
+    if (v && v.srcObject !== stream) v.srcObject = stream
+    if (v && stream) void v.play().catch(() => undefined)
     if (audioRef.current) {
       audioRef.current.srcObject = stream
       if (stream) void audioRef.current.play().catch(() => undefined)
     }
-  }, [stream])
-  const hasVideo = isVideo && !!stream && stream.getVideoTracks().length > 0
+  }, [stream, cameraOn])
+  const hasVideo = isVideo && cameraOn && !!stream && stream.getVideoTracks().length > 0
   return (
     <TileShell name={peer.display_name} sub={connected ? undefined : 'connecting…'}>
       <audio ref={audioRef} autoPlay playsInline className="hidden" />
-      {hasVideo ? (
-        <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />
-      ) : (
+      <video ref={videoRef} autoPlay playsInline muted
+        className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${hasVideo ? 'opacity-100' : 'pointer-events-none opacity-0'}`} />
+      {!hasVideo && (
         <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-2">
           <Avatar profile={peer as CallPeer} size="lg" ring />
           <span className="text-xs text-white/60">{connected ? 'In call' : 'Connecting…'}</span>
@@ -174,13 +190,13 @@ function RemoteTile({ participant, isVideo }: { participant: GroupParticipant; i
   )
 }
 
-function Control({ label, active, onClick, icon }: {
-  label: string; active: boolean; onClick: () => void; icon: React.ReactNode
+function Control({ label, active, disabled = false, onClick, icon }: {
+  label: string; active: boolean; disabled?: boolean; onClick: () => void; icon: React.ReactNode
 }) {
   return (
     <div className="flex flex-col items-center gap-2">
-      <button type="button" onClick={onClick} aria-label={label} aria-pressed={active}
-        className={`flex h-14 w-14 items-center justify-center rounded-full shadow-xl backdrop-blur transition active:scale-95 ${
+      <button type="button" onClick={onClick} disabled={disabled} aria-label={label} aria-pressed={active}
+        className={`flex h-14 w-14 items-center justify-center rounded-full shadow-xl backdrop-blur transition active:scale-90 disabled:opacity-40 ${
           active ? 'bg-white text-zinc-950' : 'bg-white/20 text-white'}`}>
         {icon}
       </button>
