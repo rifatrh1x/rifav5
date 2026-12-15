@@ -303,6 +303,9 @@ export interface Report {
   post_id: string | null
   comment_id: string | null
   group_id: string | null
+  music_track_id: string | null
+  music_title: string | null
+  music_url: string | null
   reason: string
   status: ReportStatus
   reviewed_by: string | null
