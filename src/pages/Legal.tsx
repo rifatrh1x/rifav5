@@ -45,7 +45,9 @@ export function PrivacyPolicy() {
     >
       <Section heading="1. What we collect">
         <p><strong>Account information:</strong> your email address, username, display name, and — if you add them — avatar, cover photo, bio, website and location.</p>
-        <p><strong>Content you create:</strong> posts, photos, videos, voice posts, comments, likes, reactions, stories (Vibes), messages, group activity, polls, bookmarks and reports.</p>
+        <p><strong>Content you create:</strong> posts, photos, videos, voice posts and voice messages, comments, likes, reactions, stories (Vibes), Reels, messages, group activity, polls, bookmarks, reports, and music or audio you upload (including its title, artist credit and cover image).</p>
+        <p><strong>Call information:</strong> when you make or receive a voice or video call, we store call history — who called whom, when, the call type and its duration. We never record or store the audio or video of your calls.</p>
+        <p><strong>Milr AI:</strong> messages you send to Milr, our AI assistant, are processed to generate a reply (see Service providers below). Your Milr conversation history is stored on your own device, not on Rifav's servers.</p>
         <p><strong>Technical information:</strong> basic device and browser information, log data (such as sign-in times and errors), and, only if you grant permission, a push-notification subscription for your browser.</p>
         <p>We do not collect precise location, contacts, advertising identifiers, or data from third-party trackers.</p>
       </Section>
@@ -59,7 +61,7 @@ export function PrivacyPolicy() {
         <p>Rifav uses only the storage needed to keep you signed in and remember your preferences (such as theme). We do not use advertising or cross-site tracking cookies.</p>
       </Section>
       <Section heading="5. Data retention and deletion">
-        <p>Your content stays until you delete it. Stories disappear after 24 hours. Deleting your account permanently removes your profile, posts, comments and messages from our database. Backups, where they exist, are purged on the provider's normal rotation schedule.</p>
+        <p>Your content stays until you delete it. Stories disappear after 24 hours. Deleting your account permanently removes your profile, posts, comments and messages from our database, and deletes the files you uploaded (photos, videos, voice recordings and songs) from our file storage as part of the same deletion. Backups, where they exist, are purged on the provider's normal rotation schedule, so a deleted file may remain in a backup until that rotation completes. Copies other people saved or shared outside Rifav are outside our control.</p>
       </Section>
       <Section heading="6. Your rights and controls">
         <p>You can edit your profile at any time, switch to a private account, block or mute anyone, mute words, pause notifications with Quiet Hours, hide counts with Focus Mode, download a copy of your data from Settings, and delete your account from Settings. Depending on where you live, you may also have legal rights to access, correct, export or erase your personal data — the in-app tools cover all of these.</p>
@@ -68,7 +70,11 @@ export function PrivacyPolicy() {
         <p>Rifav is not intended for children under 13 (or the minimum age in your country, if higher). Accounts found to belong to underage users will be removed.</p>
       </Section>
       <Section heading="8. Service providers">
-        <p>Rifav runs on Supabase (database, authentication and file storage) and a static hosting provider (such as Vercel or Cloudflare). These providers process data only to provide their infrastructure services to us.</p>
+        <p>Rifav runs on <strong>Supabase</strong> (database, authentication and file storage) and <strong>Vercel</strong> (app hosting). Account emails such as confirmation and password-reset messages are delivered by <strong>Brevo</strong>, which receives your email address for that purpose.</p>
+        <p><strong>Google sign-in:</strong> if you sign in with Google, Google shares your name, email address and profile picture with us to create and secure your account, under Google's own privacy policy.</p>
+        <p><strong>Milr AI providers:</strong> when you chat with Milr, the text you send (and any image you attach, or the text of anything you dictate by voice) is sent to third-party AI providers — <strong>Google Gemini, Groq, OpenRouter and Pollinations</strong> — which generate Milr's reply under their own privacy policies. Web-search questions may also be sent to search providers, and text Milr speaks aloud is sent to a text-to-speech service. Please do not share passwords or other sensitive personal information with Milr.</p>
+        <p><strong>Calls:</strong> voice and video calls connect directly between participants' devices and are encrypted in transit; call audio and video are never recorded or stored by Rifav. To set up a call, your device contacts Google STUN servers, and if a direct connection is not possible the encrypted call is relayed through a TURN server operated by Metered (Open Relay). These servers necessarily see the IP addresses of the devices on the call.</p>
+        <p>These providers process data only to provide their services to us. We never sell personal data.</p>
       </Section>
       <Section heading="9. Changes to this policy">
         <p>If we make material changes, we will announce them in the app before they take effect. Continuing to use Rifav after a change means you accept the updated policy.</p>
@@ -175,8 +181,8 @@ export function DeleteAccountPage() {
         </p>
       </Section>
       <Section heading="What gets deleted">
-        <p>Deleting your account permanently removes: your profile and login, posts, photos and voice posts, comments, likes and reactions, stories (Vibes) and highlights, messages you sent, follows and follow requests, group memberships, bookmarks, notifications, reports you filed, and push-notification subscriptions.</p>
-        <p>Content other people created (for example their comments on your posts) is removed with your posts. Backups, where they exist, are purged on the provider's normal rotation schedule. We keep no copy of your personal data after deletion, except where the law requires it.</p>
+        <p>Deleting your account permanently removes: your profile and login, posts, photos, videos and voice posts, comments, likes and reactions, stories (Vibes) and highlights, messages you sent, follows and follow requests, group memberships, bookmarks, notifications, reports you filed, call history, and push-notification subscriptions. The files you uploaded — photos, videos, voice recordings and songs — are deleted from our file storage as part of the same deletion.</p>
+        <p>Content other people created (for example their comments on your posts) is removed with your posts. Backups, where they exist, are purged on the provider's normal rotation schedule, so deleted data may remain in a backup until that rotation completes; copies other people saved or shared outside Rifav are outside our control. We keep no other copy of your personal data after deletion, except where the law requires it.</p>
       </Section>
       <Section heading="Before you delete">
         <p>If you want a copy of your data first, use <strong>Settings → Account → Download my data</strong> in the app before deleting.</p>

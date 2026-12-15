@@ -107,6 +107,18 @@ export default function Settings() {
     // account AND its data. delete_my_account() (play-store-compliance.sql)
     // is a SECURITY DEFINER function that deletes the auth user row, which
     // cascades to the profile and everything the user created.
+    // Delete the user's uploaded files first: every upload lives under
+    // `<bucket>/<userId>/…`. Best-effort per bucket — a storage hiccup
+    // must not block deleting the account itself.
+    const buckets = ['avatars', 'covers', 'post-media', 'stories', 'voice', 'music', 'message-media']
+    await Promise.all(buckets.map(async (bucket) => {
+      try {
+        const { data: files } = await supabase.storage.from(bucket).list(user.id, { limit: 1000 })
+        if (files?.length) {
+          await supabase.storage.from(bucket).remove(files.map((f) => `${user.id}/${f.name}`))
+        }
+      } catch { /* account deletion continues regardless */ }
+    }))
     const { error: rpcError } = await supabase.rpc('delete_my_account')
     if (rpcError) {
       // Fallback until the SQL is applied: deleting the profile row
@@ -312,7 +324,7 @@ export default function Settings() {
           ) : (
             <div className="space-y-2">
               <p className="flex items-center gap-2 text-sm font-medium text-red-500">
-                <EyeOff className="h-4 w-4" /> This permanently deletes your profile, posts, comments and messages. Are you sure?
+                <EyeOff className="h-4 w-4" /> This permanently deletes your profile, posts, comments, messages and uploaded files. Are you sure?
               </p>
               <div className="flex gap-2">
                 <button type="button" disabled={deleting} className="rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" onClick={() => void deleteAccount()}>
