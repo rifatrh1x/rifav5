@@ -49,7 +49,7 @@ export function TrendingPage() {
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
       <h1 className="flex items-center gap-2 text-2xl font-extrabold">
-        <TrendingUp className="h-6 w-6 text-brand-pink" /> Trending
+        <TrendingUp className="h-6 w-6 shrink-0 text-brand-pink" /> Trending
       </h1>
       <p className="-mt-2 text-sm text-zinc-500">Hashtags people are using in recent public posts.</p>
 
@@ -60,7 +60,7 @@ export function TrendingPage() {
           <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
         </div>
       )}
-      {tags?.length === 0 && (
+      {!isError && tags?.length === 0 && (
         <div className="card p-8 text-center">
           <p className="font-semibold">No hashtags yet #️⃣</p>
           <p className="mt-1 text-sm text-zinc-500">Add a #hashtag to a public post and it will show up here.</p>
@@ -71,13 +71,13 @@ export function TrendingPage() {
           {tags.map((t, i) => (
             <li key={t.tag}>
               <Link to={`/tag/${encodeURIComponent(t.tag)}`} className="flex items-center gap-3 p-4 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60">
-                <span className="w-6 text-center text-sm font-bold text-zinc-400">{i + 1}</span>
-                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-gradient-soft">
+                <span className="w-6 shrink-0 text-center text-sm font-bold text-zinc-400">{i + 1}</span>
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-gradient-soft">
                   <Hash className="h-5 w-5 text-brand-pink" />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-semibold">#{t.tag}</span>
-                  <span className="block text-xs text-zinc-500">{t.count} {t.count === 1 ? 'post' : 'posts'}</span>
+                  <span className="block text-xs text-zinc-500">{t.count.toLocaleString()} {t.count === 1 ? 'post' : 'posts'}</span>
                 </span>
               </Link>
             </li>
@@ -99,10 +99,11 @@ export function TagPage() {
     queryFn: async () => {
       // Broad server-side pre-filter, then an exact client-side match so
       // #rifav never pulls in posts that only use #rifavapp.
+      const safeTag = tag.replace(/[\\%_]/g, '\\$&')
       const { data, error } = await supabase.from('posts').select(POST_SELECT)
         .neq('kind', 'repost')
         .is('group_id', null)
-        .ilike('content', `%#${tag}%`)
+        .ilike('content', `%#${safeTag}%`)
         .order('published_at', { ascending: false })
         .limit(50)
       if (error) throw error
@@ -113,11 +114,15 @@ export function TagPage() {
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-extrabold">
-          <Hash className="h-6 w-6 text-brand-pink" /> {tag}
+        <h1 className="flex items-start gap-2 text-2xl font-extrabold">
+          <Hash className="mt-1 h-6 w-6 shrink-0 text-brand-pink" />
+          <span className="min-w-0 break-all">{tag || 'Hashtag'}</span>
         </h1>
         <p className="mt-1 text-sm text-zinc-500">
           <Link to="/trending" className="font-medium text-brand-violet hover:underline">← All trending hashtags</Link>
+          {posts && posts.length > 0 && (
+            <span> · {posts.length.toLocaleString()}{posts.length >= 50 ? '+' : ''} {posts.length === 1 ? 'post' : 'posts'}</span>
+          )}
         </p>
       </div>
 
@@ -132,9 +137,15 @@ export function TagPage() {
           <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
         </div>
       )}
-      {posts?.length === 0 && (
+      {!tag && (
         <div className="card p-8 text-center">
-          <p className="font-semibold">No posts with #{tag} yet</p>
+          <p className="font-semibold">No hashtag given</p>
+          <p className="mt-1 text-sm text-zinc-500">Pick a hashtag from Trending to see its posts.</p>
+        </div>
+      )}
+      {!isError && tag && posts?.length === 0 && (
+        <div className="card p-8 text-center">
+          <p className="font-semibold break-all">No posts with #{tag} yet</p>
           <p className="mt-1 text-sm text-zinc-500">Be the first to use this hashtag in a post.</p>
         </div>
       )}

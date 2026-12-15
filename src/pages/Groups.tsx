@@ -1,10 +1,13 @@
 import { useEffect, useState, type FormEvent, useRef} from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, CalendarDays, Camera, Check, Globe, Info, Lock, MessageCircle, Pencil, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
+import { Ban, CalendarDays, Camera, Check, Globe, Info, Lock, MessageCircle, Pencil, Phone, Plus, Search, Shield, UserMinus, UserPlus, Users, Video, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
+import { MAX_GROUP_CALL, useGroupCall } from '../context/GroupCallContext'
+import { peerFromProfile } from '../lib/calls'
 import { POST_SELECT, type Group, type GroupRole, type PostWithAuthor, type Profile } from '../types/database'
 
 interface MemberRow {
@@ -67,9 +70,16 @@ export default function Groups() {
   const [removeCover, setRemoveCover] = useState(false)
   const [savingGroup, setSavingGroup] = useState(false)
   const [showAllMembers, setShowAllMembers] = useState(false)
+  // Group-call invite picker. A group call holds MAX_GROUP_CALL (5)
+  // people TOTAL including the caller, so at most 4 members can be
+  // invited — the picker enforces that instead of ringing everyone.
+  const { startGroupCall, phase: groupCallPhase } = useGroupCall()
+  const [callPicker, setCallPicker] = useState<'voice' | 'video' | null>(null)
+  const [callSelection, setCallSelection] = useState<ReadonlySet<string>>(new Set())
+  const [callSearch, setCallSearch] = useState('')
   const [groupTab, setGroupTab] = useState<'discussion' | 'about' | 'members'>('discussion')
   // reset per-group UI state when switching groups (stale edit form bug)
-  useEffect(() => { setEditingGroup(false); setInviteQuery(''); setShowAllMembers(false); setGroupTab('discussion') }, [selected?.id])
+  useEffect(() => { setEditingGroup(false); setInviteQuery(''); setShowAllMembers(false); setGroupTab('discussion'); setCallPicker(null); setCallSelection(new Set()); setCallSearch('') }, [selected?.id])
 
   const { data: groups, isLoading, isError: groupsError, refetch: refetchGroups } = useQuery({
     queryKey: ['groups'],
@@ -126,7 +136,8 @@ export default function Groups() {
     queryKey: ['group-invite-search', selected?.id, inviteQuery],
     enabled: !!user && !!selected && inviteQuery.trim().length >= 2,
     queryFn: async () => {
-      const q = inviteQuery.trim()
+      // Strip characters that would break the PostgREST or() filter.
+      const q = inviteQuery.trim().replace(/[,()%\\]/g, ' ')
       const { data } = await supabase.from('profiles').select('*')
         .or(`display_name.ilike.%${q}%,username.ilike.%${q}%`)
         .neq('id', user!.id).limit(8)
@@ -214,6 +225,61 @@ export default function Groups() {
     },
   })
 
+  const callCandidates = (members ?? []).filter((m) => m.user_id !== user?.id)
+  const maxInvitees = MAX_GROUP_CALL - 1 // caller takes one of the 5 seats
+  const callSelectionFull = callSelection.size >= maxInvitees
+  const visibleCallCandidates = callCandidates.filter((m) => {
+    const q = callSearch.trim().toLowerCase()
+    return !q || m.profile.display_name.toLowerCase().includes(q) || m.profile.username.toLowerCase().includes(q)
+  })
+
+  function openCallPicker(kind: 'voice' | 'video') {
+    if (!requireAuth()) return
+    setCallSearch('')
+    // Everyone fits -> preselect them all; otherwise start empty so
+    // the caller consciously picks who gets rung (never ring all).
+    setCallSelection(callCandidates.length <= maxInvitees
+      ? new Set(callCandidates.map((m) => m.user_id))
+      : new Set())
+    setCallPicker(kind)
+  }
+
+  function toggleCallInvitee(userId: string) {
+    setCallSelection((prev) => {
+      const next = new Set(prev)
+      if (next.has(userId)) next.delete(userId)
+      else if (next.size < maxInvitees) next.add(userId)
+      return next
+    })
+  }
+
+  function startPickedCall() {
+    if (!selected || !callPicker || callSelection.size === 0) return
+    const invitees = callCandidates
+      .filter((m) => callSelection.has(m.user_id))
+      .slice(0, maxInvitees)
+      .map((m) => peerFromProfile(m.profile))
+    const kind = callPicker
+    setCallPicker(null)
+    void startGroupCall({ conversationId: null, title: selected.name, members: invitees, kind })
+  }
+
+  // Escape closes + body scroll-lock while the call picker is open.
+  useEffect(() => {
+    if (!callPicker) return
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCallPicker(null) }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [callPicker])
+
   function invalidateGroup() {
     void queryClient.invalidateQueries({ queryKey: ['group-members', selected?.id] })
     void queryClient.invalidateQueries({ queryKey: ['group-pending-posts', selected?.id] })
@@ -258,6 +324,10 @@ export default function Groups() {
 
   async function setMemberRole(member: MemberRow, role: GroupRole) {
     if (!selected) return
+    await runOnce(`role-${member.user_id}`, () => setMemberRoleInner(member, role))
+  }
+  async function setMemberRoleInner(member: MemberRow, role: GroupRole) {
+    if (!selected) return
     const { error: err } = await supabase.from('group_members').update({ role })
       .eq('group_id', selected.id).eq('user_id', member.user_id)
     if (err) { setError(`Could not change the role: ${err.message}`); return }
@@ -267,6 +337,11 @@ export default function Groups() {
 
   async function removeMember(member: MemberRow) {
     if (!selected) return
+    if (!window.confirm(`Remove ${member.profile.display_name} from ${selected.name}?`)) return
+    await runOnce(`remove-${member.user_id}`, () => removeMemberInner(member))
+  }
+  async function removeMemberInner(member: MemberRow) {
+    if (!selected) return
     const { error: err } = await supabase.from('group_members').delete()
       .eq('group_id', selected.id).eq('user_id', member.user_id)
     if (err) { setError(`Could not remove the member: ${err.message}`); return }
@@ -275,6 +350,11 @@ export default function Groups() {
   }
 
   async function setBanned(member: MemberRow, banned: boolean) {
+    if (!selected) return
+    if (banned && !window.confirm(`Ban ${member.profile.display_name} from ${selected.name}? They will not be able to rejoin.`)) return
+    await runOnce(`ban-${member.user_id}`, () => setBannedInner(member, banned))
+  }
+  async function setBannedInner(member: MemberRow, banned: boolean) {
     if (!selected) return
     const { error: err } = await supabase.from('group_members').update({ status: banned ? 'banned' : 'member' })
       .eq('group_id', selected.id).eq('user_id', member.user_id)
@@ -354,6 +434,7 @@ export default function Groups() {
     e.preventDefault()
     if (!requireAuth()) return
     if (!user || creating) return
+    if (name.trim().length < 2) { setError('Group name must be at least 2 characters.'); return }
     setError(null)
     setCreating(true)
     try {
@@ -451,11 +532,11 @@ export default function Groups() {
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="flex items-center gap-2 text-2xl font-extrabold"><Users className="h-6 w-6 text-brand-violet" /> Groups</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="flex min-w-0 items-center gap-2 text-2xl font-extrabold"><Users className="h-6 w-6 shrink-0 text-brand-violet" /> Groups</h1>
         <button
           type="button"
-          className="btn-brand !px-4 !py-2 text-sm"
+          className="btn-brand shrink-0 !px-4 !py-2 text-sm"
           onClick={() => { if (!requireAuth()) return; setShowCreate(!showCreate) }}
         >
           <Plus className="h-4 w-4" /> Create group
@@ -481,16 +562,16 @@ export default function Groups() {
             <textarea id="g-rules" className="input" rows={2} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Be kind, no spam…" />
           </div>
           <div className="flex flex-wrap items-center gap-4 text-sm">
-            <label className="flex items-center gap-2">
+            <label className="flex min-h-[44px] flex-wrap items-center gap-2">
               Privacy
-              <select className="rounded-full bg-zinc-100 px-3 py-1.5 dark:bg-zinc-800" value={privacy}
+              <select className="min-h-[44px] max-w-full rounded-full bg-zinc-100 px-3 py-2.5 dark:bg-zinc-800" value={privacy}
                 onChange={(e) => setPrivacy(e.target.value as 'public' | 'private')} aria-label="Group privacy">
                 <option value="public">Public</option>
                 <option value="private">Private</option>
               </select>
             </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={confessions} onChange={(e) => setConfessions(e.target.checked)} className="h-4 w-4 accent-pink-500" />
+            <label className="flex min-h-[44px] items-center gap-2">
+              <input type="checkbox" checked={confessions} onChange={(e) => setConfessions(e.target.checked)} className="h-5 w-5 shrink-0 accent-pink-500" />
               Allow anonymous confessions
             </label>
           </div>
@@ -498,7 +579,7 @@ export default function Groups() {
             <span className="mb-1 block text-sm font-medium">Cover photo <span className="font-normal text-zinc-500">(optional)</span></span>
             <div className="relative h-28 w-full overflow-hidden rounded-2xl bg-brand-gradient">
               {coverPreview && <img src={coverPreview} alt="" className="h-full w-full object-cover" />}
-              <label className="absolute bottom-2 right-2 flex cursor-pointer items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70">
+              <label className="absolute bottom-2 right-2 flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full bg-black/55 px-3.5 py-2.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70">
                 <Camera className="h-3.5 w-3.5" /> {coverPreview ? 'Change cover' : 'Add cover photo'}
                 <input type="file" accept="image/*" hidden aria-label="Group cover photo"
                   onChange={(e) => pickCover(e.target.files?.[0], setCoverFile, setCoverPreview)} />
@@ -544,7 +625,7 @@ export default function Groups() {
             return (
               <li key={group.id} className="card overflow-hidden">
                 <button type="button" className="relative block h-24 w-full bg-brand-gradient text-left" onClick={() => setSelected(group)} aria-label={`Open ${group.name}`}>
-                  {group.cover_url && <img src={group.cover_url} alt="" loading="lazy" decoding="async" className="img-fade h-full w-full object-cover" />}
+                  {group.cover_url && <img src={group.cover_url} alt="" loading="lazy" decoding="async" onError={(e) => { e.currentTarget.style.display = 'none' }} className="img-fade h-full w-full object-cover" />}
                 </button>
                 <div className="flex items-center gap-3 p-4">
                   <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand-gradient text-lg font-bold text-white">
@@ -563,7 +644,7 @@ export default function Groups() {
                   {user?.id === group.owner_id ? (
                     <span className="shrink-0 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-500 dark:bg-zinc-800">Owner</span>
                   ) : membership?.status === 'member' ? (
-                    <button type="button" className="shrink-0 rounded-full bg-emerald-100 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" onClick={() => setSelected(group)}>
+                    <button type="button" className="flex min-h-[40px] shrink-0 items-center rounded-full bg-emerald-100 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" onClick={() => setSelected(group)}>
                       <Check className="mr-1 inline h-3.5 w-3.5" />Joined
                     </button>
                   ) : membershipsLoading && user ? (
@@ -585,11 +666,11 @@ export default function Groups() {
         <div className="space-y-4">
           <section className="card overflow-hidden" aria-label="Group details">
             <div className="relative h-36 w-full bg-brand-gradient sm:h-48">
-              {selected.cover_url && <img src={selected.cover_url} alt="" decoding="async" className="img-fade h-full w-full object-cover" />}
+              {selected.cover_url && <img src={selected.cover_url} alt="" decoding="async" onError={(e) => { e.currentTarget.style.display = 'none' }} className="img-fade h-full w-full object-cover" />}
               {canAdmin && (
                 <button
                   type="button"
-                  className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70"
+                  className="absolute bottom-2.5 right-2.5 flex min-h-[40px] items-center gap-1.5 rounded-full bg-black/55 px-3.5 py-2.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70"
                   onClick={openEditGroup}
                 >
                   <Camera className="h-3.5 w-3.5" /> {selected.cover_url ? 'Edit cover' : 'Add cover photo'}
@@ -597,10 +678,10 @@ export default function Groups() {
               )}
             </div>
             <div className="p-4">
-              <button type="button" className="mb-2 text-sm font-medium text-brand-violet hover:underline" onClick={() => setSelected(null)}>
+              <button type="button" className="mb-1 flex min-h-[40px] items-center text-sm font-medium text-brand-violet hover:underline" onClick={() => setSelected(null)}>
                 ← All groups
               </button>
-              <h2 className="text-xl font-bold">{selected.name}</h2>
+              <h2 className="break-words text-xl font-bold">{selected.name}</h2>
               <p className="flex flex-wrap items-center gap-1 text-sm text-zinc-500">
                 {selected.privacy === 'private'
                   ? <><Lock className="h-3.5 w-3.5" aria-hidden /> Private group</>
@@ -630,12 +711,30 @@ export default function Groups() {
                     <MessageCircle className="h-4 w-4" /> Group chat
                   </button>
                 )}
+                {canPost && (
+                  <>
+                    <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-brand-pink dark:border-zinc-700"
+                      disabled={groupCallPhase !== 'idle'}
+                      title={`Group voice call (up to ${MAX_GROUP_CALL} people)`}
+                      aria-label={`Start a group voice call in ${selected.name}`}
+                      onClick={() => openCallPicker('voice')}>
+                      <Phone className="h-4 w-4" /> Voice call
+                    </button>
+                    <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-brand-pink dark:border-zinc-700"
+                      disabled={groupCallPhase !== 'idle'}
+                      title={`Group video call (up to ${MAX_GROUP_CALL} people)`}
+                      aria-label={`Start a group video call in ${selected.name}`}
+                      onClick={() => openCallPicker('video')}>
+                      <Video className="h-4 w-4" /> Video call
+                    </button>
+                  </>
+                )}
               </div>
 
               <nav className="mt-4 flex gap-1 border-t border-zinc-200 pt-3 dark:border-zinc-800" aria-label="Group sections">
                 {(['discussion', 'about', 'members'] as const).map((tab) => (
                   <button key={tab} type="button" onClick={() => setGroupTab(tab)} aria-current={groupTab === tab ? 'page' : undefined}
-                    className={`flex-1 rounded-full px-3 py-2 text-sm font-semibold capitalize transition sm:flex-none sm:px-5 ${groupTab === tab ? 'bg-brand-gradient text-white shadow' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+                    className={`min-h-[44px] flex-1 rounded-full px-2 py-2.5 text-sm font-semibold capitalize transition sm:flex-none sm:px-5 ${groupTab === tab ? 'bg-brand-gradient text-white shadow' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
                     {tab === 'members' ? `Members · ${selected.member_count}` : tab}
                   </button>
                 ))}
@@ -648,16 +747,16 @@ export default function Groups() {
                     <span className="mb-1 block text-sm font-medium">Cover photo</span>
                     <div className="relative h-28 w-full overflow-hidden rounded-2xl bg-brand-gradient">
                       {(editCoverPreview || (!removeCover && selected.cover_url)) && (
-                        <img src={editCoverPreview ?? selected.cover_url ?? ''} alt="" className="h-full w-full object-cover" />
+                        <img src={editCoverPreview ?? selected.cover_url ?? ''} alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} className="h-full w-full object-cover" />
                       )}
-                      <label className="absolute bottom-2 right-2 flex cursor-pointer items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70">
+                      <label className="absolute bottom-2 right-2 flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full bg-black/55 px-3.5 py-2.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black/70">
                         <Camera className="h-3.5 w-3.5" /> Change cover
                         <input type="file" accept="image/*" hidden aria-label="New group cover photo"
                           onChange={(e) => { setRemoveCover(false); pickCover(e.target.files?.[0], setEditCoverFile, setEditCoverPreview) }} />
                       </label>
                     </div>
                     {selected.cover_url && !editCoverFile && !removeCover && (
-                      <button type="button" className="mt-1.5 text-xs font-medium text-red-500 hover:underline" onClick={() => setRemoveCover(true)}>
+                      <button type="button" className="flex min-h-[40px] items-center text-xs font-medium text-red-500 hover:underline" onClick={() => setRemoveCover(true)}>
                         Remove cover photo
                       </button>
                     )}
@@ -676,16 +775,16 @@ export default function Groups() {
                     <textarea id="eg-rules" className="input" rows={2} value={editRules} onChange={(e) => setEditRules(e.target.value)} placeholder="Be kind, no spam…" />
                   </div>
                   <div className="flex flex-wrap items-center gap-4 text-sm">
-                    <label className="flex items-center gap-2">
+                    <label className="flex min-h-[44px] flex-wrap items-center gap-2">
                       Privacy
-                      <select className="rounded-full bg-zinc-100 px-3 py-1.5 dark:bg-zinc-800" value={editPrivacy}
+                      <select className="min-h-[44px] max-w-full rounded-full bg-zinc-100 px-3 py-2.5 dark:bg-zinc-800" value={editPrivacy}
                         onChange={(e) => setEditPrivacy(e.target.value as 'public' | 'private')} aria-label="Group privacy">
                         <option value="public">Public — anyone can join and see posts</option>
                         <option value="private">Private — admins approve members</option>
                       </select>
                     </label>
-                    <label className="flex items-center gap-2">
-                      <input type="checkbox" checked={editConfessions} onChange={(e) => setEditConfessions(e.target.checked)} className="h-4 w-4 accent-pink-500" />
+                    <label className="flex min-h-[44px] items-center gap-2">
+                      <input type="checkbox" checked={editConfessions} onChange={(e) => setEditConfessions(e.target.checked)} className="h-5 w-5 shrink-0 accent-pink-500" />
                       Allow anonymous confessions
                     </label>
                   </div>
@@ -737,7 +836,7 @@ export default function Groups() {
                   <ul className="space-y-2">
                     {(showAllMembers ? members : members.slice(0, 8)).map((m) => (
                       <li key={m.user_id}>
-                        <Link to={`/profile/${m.profile.username}`} className="flex items-center gap-3 rounded-2xl px-2 py-1.5 transition hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                        <Link to={`/profile/${m.profile.username}`} className="flex min-h-[48px] items-center gap-3 rounded-2xl px-2 py-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-800">
                           <Avatar profile={m.profile} size="sm" />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm font-medium">{m.profile.display_name}</span>
@@ -751,7 +850,7 @@ export default function Groups() {
                     ))}
                   </ul>
                   {members.length > 8 && (
-                    <button type="button" className="mt-2 text-sm font-medium text-brand-violet hover:underline"
+                    <button type="button" className="mt-1 flex min-h-[40px] items-center text-sm font-medium text-brand-violet hover:underline"
                       onClick={() => setShowAllMembers(!showAllMembers)} aria-expanded={showAllMembers}>
                       {showAllMembers ? 'Show fewer members' : `See all ${members.length} members`}
                     </button>
@@ -782,12 +881,12 @@ export default function Groups() {
                 {invitable.map((person) => (
                   <div key={person.id} className="flex items-center gap-3">
                     <Avatar profile={person} size="sm" />
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                    <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
                       {person.display_name} <span className="text-zinc-500">@{person.username}</span>
                     </span>
                     <button
                       type="button"
-                      className="btn-brand !px-3.5 !py-1.5 text-xs"
+                      className="btn-brand min-h-[40px] !px-3.5 !py-2.5 text-xs"
                       disabled={invitingId === person.id}
                       onClick={() => void inviteToGroup(person)}
                     >
@@ -822,10 +921,10 @@ export default function Groups() {
                       {row.post.audio_url && <p className="mt-1 text-xs text-zinc-500">🎙️ Includes a voice clip</p>}
                       {(row.post.media?.length ?? 0) > 0 && <p className="mt-1 text-xs text-zinc-500">🖼️ Includes {row.post.media.length} attachment(s)</p>}
                       <div className="mt-2 flex gap-2">
-                        <button type="button" className="btn-brand !px-3.5 !py-1.5 text-xs" disabled={busyKeys.has(`review-${row.id}`)} onClick={() => void reviewPost(row.id, 'approved')}>
+                        <button type="button" className="btn-brand min-h-[40px] !px-3.5 !py-2.5 text-xs" disabled={busyKeys.has(`review-${row.id}`)} onClick={() => void reviewPost(row.id, 'approved')}>
                           <Check className="h-3.5 w-3.5" /> Approve
                         </button>
-                        <button type="button" className="btn-ghost border border-zinc-300 !px-3.5 !py-1.5 text-xs text-red-500 dark:border-zinc-700" disabled={busyKeys.has(`review-${row.id}`)} onClick={() => void reviewPost(row.id, 'rejected')}>
+                        <button type="button" className="btn-ghost min-h-[40px] border border-zinc-300 !px-3.5 !py-2.5 text-xs text-red-500 dark:border-zinc-700" disabled={busyKeys.has(`review-${row.id}`)} onClick={() => void reviewPost(row.id, 'rejected')}>
                           <X className="h-3.5 w-3.5" /> Reject
                         </button>
                       </div>
@@ -843,13 +942,13 @@ export default function Groups() {
                   {joinRequests?.map((m) => (
                     <div key={m.user_id} className="flex items-center gap-3">
                       <Avatar profile={m.profile} size="sm" />
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                      <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
                         {m.profile.display_name} <span className="text-zinc-500">@{m.profile.username}</span>
                       </span>
-                      <button type="button" className="btn-brand !px-3.5 !py-1.5 text-xs" disabled={busyKeys.has(`join-request-${m.user_id}`)} onClick={() => void answerJoinRequest(m, true)}>
+                      <button type="button" className="btn-brand min-h-[40px] !px-3.5 !py-2.5 text-xs" disabled={busyKeys.has(`join-request-${m.user_id}`)} onClick={() => void answerJoinRequest(m, true)}>
                         <Check className="h-3.5 w-3.5" /> Accept
                       </button>
-                      <button type="button" className="btn-ghost border border-zinc-300 !px-3.5 !py-1.5 text-xs dark:border-zinc-700" disabled={busyKeys.has(`join-request-${m.user_id}`)} onClick={() => void answerJoinRequest(m, false)}>
+                      <button type="button" className="btn-ghost min-h-[40px] border border-zinc-300 !px-3.5 !py-2.5 text-xs dark:border-zinc-700" disabled={busyKeys.has(`join-request-${m.user_id}`)} onClick={() => void answerJoinRequest(m, false)}>
                         <X className="h-3.5 w-3.5" /> Decline
                       </button>
                     </div>
@@ -866,14 +965,14 @@ export default function Groups() {
                     return (
                       <div key={m.user_id} className="flex flex-wrap items-center gap-2">
                         <Avatar profile={m.profile} size="sm" />
-                        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                        <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
                           {m.profile.display_name} <span className="text-zinc-500">@{m.profile.username}</span>
                         </span>
                         {canAdmin && !isOwnerRow && !isSelf ? (
                           <select
                             value={m.role}
                             onChange={(e) => void setMemberRole(m, e.target.value as GroupRole)}
-                            className="rounded-full bg-zinc-100 px-2.5 py-1.5 text-xs dark:bg-zinc-800"
+                            className="min-h-[40px] rounded-full bg-zinc-100 px-3 py-2 text-xs dark:bg-zinc-800"
                             aria-label={`Role for ${m.profile.display_name}`}
                           >
                             <option value="member">Member</option>
@@ -885,11 +984,11 @@ export default function Groups() {
                         )}
                         {!isOwnerRow && !isSelf && (
                           <>
-                            <button type="button" className="btn-ghost !px-2.5 !py-1.5 text-xs" onClick={() => void removeMember(m)} aria-label={`Remove ${m.profile.display_name}`}>
+                            <button type="button" className="btn-ghost min-h-[40px] !px-3 !py-2.5 text-xs" onClick={() => void removeMember(m)} aria-label={`Remove ${m.profile.display_name}`}>
                               <UserMinus className="h-3.5 w-3.5" /> Remove
                             </button>
                             {canAdmin && (
-                              <button type="button" className="btn-ghost !px-2.5 !py-1.5 text-xs text-red-500" onClick={() => void setBanned(m, true)} aria-label={`Ban ${m.profile.display_name}`}>
+                              <button type="button" className="btn-ghost min-h-[40px] !px-3 !py-2.5 text-xs text-red-500" onClick={() => void setBanned(m, true)} aria-label={`Ban ${m.profile.display_name}`}>
                                 <Ban className="h-3.5 w-3.5" /> Ban
                               </button>
                             )}
@@ -909,10 +1008,10 @@ export default function Groups() {
                     {bannedMembers.map((m) => (
                       <div key={m.user_id} className="flex items-center gap-3">
                         <Avatar profile={m.profile} size="sm" />
-                        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                        <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
                           {m.profile.display_name} <span className="text-zinc-500">@{m.profile.username}</span>
                         </span>
-                        <button type="button" className="btn-ghost border border-zinc-300 !px-3.5 !py-1.5 text-xs dark:border-zinc-700" onClick={() => void setBanned(m, false)}>
+                        <button type="button" className="btn-ghost min-h-[40px] border border-zinc-300 !px-3.5 !py-2.5 text-xs dark:border-zinc-700" onClick={() => void setBanned(m, false)}>
                           Unban
                         </button>
                       </div>
@@ -940,6 +1039,106 @@ export default function Groups() {
             </p>
           )}
         </div>
+      )}
+
+      {callPicker && selected && createPortal(
+        <div className="overlay-fade fixed inset-0 z-[100] flex items-end justify-center bg-black/60 sm:items-center"
+          role="dialog" aria-modal="true" aria-label={`Choose who to invite to the group ${callPicker} call`}
+          onClick={(e) => { if (e.target === e.currentTarget) setCallPicker(null) }}>
+          <div className="modal-pop box-border flex max-h-[88dvh] w-full min-w-0 max-w-[100vw] flex-col overflow-x-hidden rounded-t-3xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] dark:bg-zinc-900 sm:max-w-md sm:rounded-3xl">
+            <div className="flex items-center gap-2">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white">
+                {callPicker === 'video' ? <Video className="h-5 w-5" /> : <Phone className="h-5 w-5" />}
+              </span>
+              <div className="min-w-0 flex-1">
+                <h2 className="truncate font-bold leading-tight">Group {callPicker} call</h2>
+                <p className="truncate text-xs text-zinc-500">{selected.name}</p>
+              </div>
+              <button type="button" onClick={() => setCallPicker(null)} aria-label="Close call picker" autoFocus
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <p className="mt-3 rounded-2xl bg-brand-gradient-soft px-3.5 py-2.5 text-sm" role="status">
+              <strong>{callSelection.size + 1} of {MAX_GROUP_CALL} people</strong> in this call
+              {' '}(you + {callSelection.size} invited).
+              {callSelectionFull
+                ? ' The call is full — remove someone to invite another person.'
+                : ` You can invite up to ${maxInvitees} members.`}
+            </p>
+
+            {callCandidates.length > maxInvitees && (
+              <label className="mt-3 flex min-h-[44px] items-center gap-2 rounded-full bg-zinc-100 py-1 pl-3 pr-1 dark:bg-zinc-800">
+                <Search className="h-4 w-4 shrink-0 text-zinc-400" />
+                <input value={callSearch} onChange={(e) => setCallSearch(e.target.value)}
+                  placeholder="Search members…" aria-label="Search members to invite"
+                  className="min-w-0 w-full bg-transparent text-base outline-none sm:text-sm" />
+                {callSearch && (
+                  <button type="button" onClick={() => setCallSearch('')} aria-label="Clear member search"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-400">
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </label>
+            )}
+
+            <div className="mt-2 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+              {!members && (
+                <p className="py-6 text-center text-sm text-zinc-500">Loading members…</p>
+              )}
+              {members && callCandidates.length === 0 && (
+                <p className="py-6 text-center text-sm text-zinc-500">No other members to call yet — invite people to the group first.</p>
+              )}
+              {(members?.length ?? 0) >= 100 && (
+                <p className="px-2.5 pb-1 pt-2 text-xs text-zinc-400">Showing the first 100 members.</p>
+              )}
+              {callCandidates.length > 0 && visibleCallCandidates.length === 0 && (
+                <p className="py-6 text-center text-sm text-zinc-500">No members match “{callSearch.trim()}”.</p>
+              )}
+              {visibleCallCandidates.map((m) => {
+                const checked = callSelection.has(m.user_id)
+                const disabled = !checked && callSelectionFull
+                return (
+                  <button key={m.user_id} type="button" disabled={disabled}
+                    aria-pressed={checked}
+                    aria-label={disabled
+                      ? `${m.profile.display_name} cannot be added — the call already has ${MAX_GROUP_CALL} people`
+                      : `${checked ? 'Remove' : 'Invite'} ${m.profile.display_name}`}
+                    onClick={() => toggleCallInvitee(m.user_id)}
+                    className={`flex min-h-[56px] w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition ${checked ? 'bg-brand-gradient-soft' : ''} ${disabled ? 'opacity-45' : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+                    <Avatar profile={m.profile} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold">{m.profile.display_name}</span>
+                      <span className="block truncate text-xs text-zinc-500">@{m.profile.username}{m.role !== 'member' ? ` · ${m.role}` : ''}</span>
+                    </span>
+                    <span aria-hidden className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 ${checked ? 'border-brand-pink bg-brand-pink text-white' : 'border-zinc-300 text-transparent dark:border-zinc-600'}`}>
+                      <Check className="h-4 w-4" />
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+              {callSelection.size > 0 && (
+                <button type="button" className="btn-ghost min-h-[44px] border border-zinc-300 !px-4 text-sm dark:border-zinc-700"
+                  onClick={() => setCallSelection(new Set())}>
+                  Clear
+                </button>
+              )}
+              <button type="button" className="btn-brand min-w-[10rem] flex-1 !py-2.5 text-sm"
+                disabled={callSelection.size === 0 || groupCallPhase !== 'idle'}
+                onClick={startPickedCall}>
+                {callPicker === 'video' ? <Video className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
+                {callSelection.size === 0
+                  ? 'Select at least 1 person'
+                  : `Start ${callPicker} call (${callSelection.size + 1} people)`}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   )

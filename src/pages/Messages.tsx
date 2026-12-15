@@ -248,6 +248,8 @@ export default function Messages() {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const [showInfo, setShowInfo] = useState(false)
   const [showReportPeer, setShowReportPeer] = useState(false)
+  const [pendingCallKind, setPendingCallKind] = useState<'voice' | 'video' | null>(null)
+  const [callInviteIds, setCallInviteIds] = useState<Set<string>>(new Set())
   const blockedIds = useBlockedIds()
   const { startCall, phase: callPhase } = useCall()
   const { startGroupCall, phase: groupCallPhase } = useGroupCall()
@@ -948,23 +950,27 @@ export default function Messages() {
                   <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
                     aria-label="Group voice call" title="Group voice call (up to 5 people)"
                     disabled={callPhase !== 'idle' || groupCallPhase !== 'idle'}
-                    onClick={() => void startGroupCall({
-                      conversationId: activeConv.id,
-                      title: titleOf(activeConv, user.id),
-                      members: activeConv.members.map(peerFromProfile),
-                      kind: 'voice',
-                    })}>
+                    onClick={() => {
+                      if (activeConv.members.length <= 5) {
+                        void startGroupCall({ conversationId: activeConv.id, title: titleOf(activeConv, user.id), members: activeConv.members.map(peerFromProfile), kind: 'voice' })
+                      } else {
+                        setCallInviteIds(new Set(activeConv.members.filter((m) => m.id !== user.id).slice(0, 4).map((m) => m.id)))
+                        setPendingCallKind('voice')
+                      }
+                    }}>
                     <Phone className="h-5 w-5" />
                   </button>
                   <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
                     aria-label="Group video call" title="Group video call (up to 5 people)"
                     disabled={callPhase !== 'idle' || groupCallPhase !== 'idle'}
-                    onClick={() => void startGroupCall({
-                      conversationId: activeConv.id,
-                      title: titleOf(activeConv, user.id),
-                      members: activeConv.members.map(peerFromProfile),
-                      kind: 'video',
-                    })}>
+                    onClick={() => {
+                      if (activeConv.members.length <= 5) {
+                        void startGroupCall({ conversationId: activeConv.id, title: titleOf(activeConv, user.id), members: activeConv.members.map(peerFromProfile), kind: 'video' })
+                      } else {
+                        setCallInviteIds(new Set(activeConv.members.filter((m) => m.id !== user.id).slice(0, 4).map((m) => m.id)))
+                        setPendingCallKind('video')
+                      }
+                    }}>
                     <Video className="h-5 w-5" />
                   </button>
                 </>
@@ -986,6 +992,52 @@ export default function Messages() {
                 label={`@${peerOf(activeConv, user.id)!.username}`}
                 onClose={() => setShowReportPeer(false)}
               />
+            )}
+            {pendingCallKind && activeConv.kind === 'group' && (
+              <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="Choose who to call"
+                onClick={() => setPendingCallKind(null)}>
+                <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl"
+                  onClick={(e) => e.stopPropagation()}>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <h3 className="min-w-0 truncate text-base font-bold">Choose who to call</h3>
+                    <button type="button" className="btn-ghost shrink-0 !p-2" aria-label="Close" onClick={() => setPendingCallKind(null)}><X className="h-5 w-5" /></button>
+                  </div>
+                  <p className="mb-3 text-sm text-zinc-500">Group calls hold up to 5 people, so pick up to 4 to ring. {callInviteIds.size}/4 selected.</p>
+                  <ul className="space-y-1">
+                    {activeConv.members.filter((m) => m.id !== user.id).map((m) => {
+                      const checked = callInviteIds.has(m.id)
+                      const full = !checked && callInviteIds.size >= 4
+                      return (
+                        <li key={m.id}>
+                          <button type="button" disabled={full} aria-pressed={checked}
+                            className={`flex min-h-11 w-full items-center gap-3 rounded-2xl px-3 py-2 text-left ${checked ? 'bg-brand-pink/10' : ''} ${full ? 'opacity-40' : ''}`}
+                            onClick={() => setCallInviteIds((prev) => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else if (next.size < 4) next.add(m.id); return next })}>
+                            <Avatar profile={m} size="sm" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm font-semibold">{displayNameOf(activeConv, m)}</span>
+                              <span className="block truncate text-xs text-zinc-500">@{m.username}</span>
+                            </span>
+                            {checked && <Check className="h-5 w-5 shrink-0 text-brand-pink" />}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  <button type="button" className="btn-primary mt-4 w-full" disabled={callInviteIds.size === 0}
+                    onClick={() => {
+                      const kind = pendingCallKind
+                      setPendingCallKind(null)
+                      void startGroupCall({
+                        conversationId: activeConv.id,
+                        title: titleOf(activeConv, user.id),
+                        members: activeConv.members.filter((m) => m.id === user.id || callInviteIds.has(m.id)).map(peerFromProfile),
+                        kind,
+                      })
+                    }}>
+                    Start {pendingCallKind} call ({callInviteIds.size + 1} people)
+                  </button>
+                </div>
+              </div>
             )}
             {activeConv.is_request && activeConv.created_by !== user.id && (
               <div className="flex items-center justify-between gap-2 bg-brand-gradient-soft px-4 py-2 text-sm">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clapperboard, Eye, Heart, MessageCircle, Pause, Play, Send, Share2, Volume2, VolumeX, X } from 'lucide-react'
+import { Clapperboard, Eye, Heart, MessageCircle, Pause, Play, Send, Share2, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
@@ -125,7 +125,16 @@ function ReelItem({
   const [replyingTo, setReplyingTo] = useState<CommentWithAuthor | null>(null)
   const [commentError, setCommentError] = useState<string | null>(null)
   const [sendingComment, setSendingComment] = useState(false)
+  const [videoError, setVideoError] = useState(false)
   const tapTimer = useRef<number | null>(null)
+  // Pause-behind-comments bookkeeping: remember whether the reel was
+  // playing when the sheet opened / tab hid, so we only resume a reel
+  // the user hadn't paused themselves. Refs mirror state for the
+  // IntersectionObserver callback (which must not re-subscribe).
+  const showCommentsRef = useRef(false)
+  const intersectingRef = useRef(false)
+  const resumeOnCloseRef = useRef(false)
+  const resumeOnVisibleRef = useRef(false)
   const busyRef = useRef(new Set<string>())
   const runOnce = async (key: string, fn: () => Promise<void>) => {
     if (busyRef.current.has(key)) return
@@ -197,8 +206,10 @@ function ReelItem({
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
+          intersectingRef.current = entry.isIntersecting
           if (entry.isIntersecting) {
-            void vid.play().catch(() => undefined)
+            // Never (re)start playback behind the open comments sheet.
+            if (!showCommentsRef.current) void vid.play().catch(() => undefined)
             if (user && !countedReelViews.has(post.id)) {
               countedReelViews.add(post.id)
               void supabase.rpc('increment_post_view', { p_post_id: post.id }).then(({ error }) => {
@@ -215,6 +226,55 @@ function ReelItem({
     observer.observe(item)
     return () => observer.disconnect()
   }, [post.id, user, isOwn])
+
+  // Comments sheet: pause the reel while it is open (it used to keep
+  // playing — audibly — behind the sheet), resume on close only if it
+  // was playing and is still the on-screen reel. Escape closes and
+  // the page behind is scroll-locked, like every other sheet.
+  useEffect(() => {
+    showCommentsRef.current = showComments
+    const vid = videoRef.current
+    if (!showComments) {
+      if (resumeOnCloseRef.current && intersectingRef.current && vid) {
+        void vid.play().catch(() => undefined)
+      }
+      resumeOnCloseRef.current = false
+      return
+    }
+    resumeOnCloseRef.current = !!vid && !vid.paused
+    vid?.pause()
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowComments(false) }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [showComments])
+
+  // Pause when the tab/app is hidden; resume on return if it was
+  // playing, is on screen, and comments aren't open.
+  useEffect(() => {
+    const onVisibility = () => {
+      const vid = videoRef.current
+      if (!vid) return
+      if (document.hidden) {
+        resumeOnVisibleRef.current = !vid.paused
+        vid.pause()
+      } else if (resumeOnVisibleRef.current && intersectingRef.current && !showCommentsRef.current) {
+        void vid.play().catch(() => undefined)
+        resumeOnVisibleRef.current = false
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
+
+  useEffect(() => () => { if (tapTimer.current) window.clearTimeout(tapTimer.current) }, [])
 
   async function toggleLike() {
     if (!requireAuth()) return
@@ -284,7 +344,7 @@ function ReelItem({
   // Single tap = play/pause, double tap = like (Instagram behaviour).
   function handleVideoTap() {
     const vid = videoRef.current
-    if (!vid) return
+    if (!vid || videoError) return
     if (tapTimer.current) {
       window.clearTimeout(tapTimer.current)
       tapTimer.current = null
@@ -332,6 +392,7 @@ function ReelItem({
         playsInline
         preload="metadata"
         onClick={handleVideoTap}
+        onError={() => { setVideoError(true); setPlaying(false) }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onTimeUpdate={(e) => {
@@ -356,17 +417,32 @@ function ReelItem({
           )}
         </div>
       )}
-      {!playing && !flash && (
+      {!playing && !flash && !videoError && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden>
           <span className="rounded-full bg-black/40 p-5 text-white">
             <Play className="h-10 w-10 fill-white" />
           </span>
         </div>
       )}
+      {videoError && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-zinc-900 px-8 text-center text-white" role="alert">
+          <VideoOff className="h-10 w-10 text-white/60" aria-hidden />
+          <p className="font-semibold">This video couldn't load</p>
+          <p className="text-sm text-white/60">Check your connection and try again.</p>
+          <button type="button" className="btn-brand mt-2 !px-5 !py-2.5 text-sm"
+            onClick={() => {
+              setVideoError(false)
+              const vid = videoRef.current
+              if (vid) { vid.load(); void vid.play().catch(() => undefined) }
+            }}>
+            Try again
+          </button>
+        </div>
+      )}
 
       <button
         type="button"
-        className="absolute right-3 top-3 rounded-full bg-black/50 p-2.5 text-white backdrop-blur transition hover:bg-black/70"
+        className="absolute right-3 top-3 flex h-11 w-11 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition hover:bg-black/70"
         onClick={onToggleMute}
         aria-label={muted ? 'Unmute reels' : 'Mute reels'}
       >
@@ -381,7 +457,7 @@ function ReelItem({
           </span>
           <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(Math.max(post.like_count + likeDelta, 0))}</span>
         </button>
-        <button type="button" className="flex flex-col items-center gap-1" onClick={() => setShowComments(true)} aria-label="View comments">
+        <button type="button" className="flex flex-col items-center gap-1" onClick={() => setShowComments(true)} aria-label="View comments" aria-haspopup="dialog" aria-expanded={showComments}>
           <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
             <MessageCircle className="h-6 w-6" />
           </span>
@@ -401,7 +477,7 @@ function ReelItem({
         </button>
       </div>
       {shareNote && (
-        <p className="absolute bottom-24 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-4 py-2 text-xs font-medium text-white" role="status">
+        <p className="absolute bottom-24 left-1/2 max-w-[calc(100vw-2rem)] -translate-x-1/2 truncate rounded-full bg-black/70 px-4 py-2 text-xs font-medium text-white" role="status">
           {shareNote}
         </p>
       )}
@@ -413,22 +489,22 @@ function ReelItem({
       )}
       {/* Author + caption */}
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-4 pb-5 pr-20 text-white">
-        <div className="flex items-center gap-2">
-          <Link to={`/profile/${post.author.username}`} className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Link to={`/profile/${post.author.username}`} className="flex min-h-[44px] min-w-0 items-center gap-2">
             <Avatar profile={post.author} size="sm" />
             <span className="flex min-w-0 items-center gap-1 font-semibold">
               <span className="truncate">{post.author.display_name}</span>
               <VerifiedBadge profile={post.author} className="h-4 w-4 shrink-0" />
             </span>
-            <span className="shrink-0 text-sm text-white/70">@{post.author.username}</span>
+            <span className="min-w-0 truncate text-sm text-white/70">@{post.author.username}</span>
           </Link>
           {!isOwn && !following && (
-            <button type="button" className="btn-brand ml-1 shrink-0 !px-3 !py-1 text-xs" onClick={() => void followAuthor()}>
+            <button type="button" className="btn-brand ml-1 min-h-[40px] shrink-0 !px-3.5 !py-2 text-xs" onClick={() => void followAuthor()}>
               {post.author.is_private ? 'Request' : 'Follow'}
             </button>
           )}
           {!isOwn && following && (
-            <span className="ml-1 shrink-0 rounded-full bg-white/20 px-3 py-1 text-xs font-medium">
+            <span className="ml-1 flex min-h-[40px] shrink-0 items-center rounded-full bg-white/20 px-3 py-2 text-xs font-medium">
               {followState === 'requested' ? 'Requested' : 'Following'}
             </span>
           )}
@@ -436,7 +512,7 @@ function ReelItem({
         {post.content && (
           <button
             type="button"
-            className="mt-2 block w-full text-left"
+            className="mt-1 block min-h-[40px] w-full py-1 text-left"
             onClick={() => setCaptionOpen((o) => !o)}
             aria-expanded={captionOpen}
             aria-label={captionOpen ? 'Show less caption' : 'Show full caption'}
@@ -467,18 +543,18 @@ function ReelItem({
           aria-label="Comments"
           onClick={(e) => { if (e.target === e.currentTarget) setShowComments(false) }}
         >
-          <div className="modal-pop flex max-h-[72vh] w-full min-w-0 max-w-[min(28rem,100vw)] flex-col rounded-t-4xl bg-white p-4 dark:bg-zinc-900">
+          <div className="modal-pop flex max-h-[72dvh] w-full min-w-0 max-w-[min(28rem,100vw)] flex-col rounded-t-4xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] dark:bg-zinc-900">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="font-bold">Comments</h2>
-              <button type="button" className="btn-ghost !px-2" onClick={() => setShowComments(false)} aria-label="Close comments">
+              <button type="button" className="btn-ghost h-11 w-11 !p-0" onClick={() => setShowComments(false)} aria-label="Close comments" autoFocus>
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
               {commentsError ? (
                 <div className="py-4 text-center text-sm">
                   <p className="font-medium">Comments couldn't load.</p>
-                  <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-xs" onClick={() => void refetchComments()}>Try again</button>
+                  <button type="button" className="btn-brand mt-2 !px-4 !py-2.5 text-xs" onClick={() => void refetchComments()}>Try again</button>
                 </div>
               ) : comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
               {comments?.length === 0 && <p className="py-4 text-center text-sm text-zinc-500">No comments yet — start the conversation.</p>}
@@ -494,17 +570,17 @@ function ReelItem({
                       <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>{' '}
                       <span className="whitespace-pre-wrap break-words">{c.content}</span>
                     </p>
-                    <div className="mt-0.5 flex items-center gap-3 text-xs font-semibold text-zinc-500">
+                    <div className="-ml-2 flex flex-wrap items-center gap-1 text-xs font-semibold text-zinc-500">
                       <button type="button" onClick={() => void toggleCommentLike(c.id)}
                         aria-label={myCommentLikes?.has(c.id) ? 'Unlike comment' : 'Like comment'} aria-pressed={!!myCommentLikes?.has(c.id)}
-                        className={myCommentLikes?.has(c.id) ? 'text-brand-pink' : ''}>
+                        className={`flex min-h-[40px] items-center px-2 ${myCommentLikes?.has(c.id) ? 'text-brand-pink' : ''}`}>
                         {myCommentLikes?.has(c.id) ? '♥ Liked' : '♡ Like'}{(c.like_count ?? 0) > 0 ? ` · ${c.like_count}` : ''}
                       </button>
-                      <button type="button" onClick={() => { if (requireAuth()) { setReplyingTo(c); setCommentText(`@${c.author.username} `) } }}>
+                      <button type="button" className="flex min-h-[40px] items-center px-2" onClick={() => { if (requireAuth()) { setReplyingTo(c); setCommentText(`@${c.author.username} `) } }}>
                         Reply
                       </button>
                       {c.author_id === user?.id && (
-                        <button type="button" className="hover:text-red-500" onClick={() => void deleteComment(c.id)}>
+                        <button type="button" className="flex min-h-[40px] items-center px-2 hover:text-red-500" onClick={() => void deleteComment(c.id)}>
                           Delete
                         </button>
                       )}
@@ -516,7 +592,7 @@ function ReelItem({
             {replyingTo && (
               <p className="mt-2 flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-1.5 text-xs dark:bg-zinc-800">
                 Replying to <strong>{replyingTo.author.display_name}</strong>
-                <button type="button" className="ml-auto font-semibold text-brand-pink" onClick={() => { setReplyingTo(null); setCommentText('') }}>Cancel</button>
+                <button type="button" className="ml-auto flex min-h-[40px] shrink-0 items-center px-2 font-semibold text-brand-pink" onClick={() => { setReplyingTo(null); setCommentText('') }}>Cancel</button>
               </p>
             )}
             {commentError && <p role="alert" className="mt-2 text-sm text-red-500">{commentError}</p>}
@@ -525,13 +601,13 @@ function ReelItem({
               <label className="sr-only" htmlFor={`reel-comment-${post.id}`}>Add a comment</label>
               <input
                 id={`reel-comment-${post.id}`}
-                className="input flex-1"
+                className="input min-w-0 flex-1"
                 placeholder={replyingTo ? `Reply to ${replyingTo.author.display_name}…` : 'Add a comment…'}
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
                 maxLength={1000}
               />
-              <button type="submit" className="btn-brand !p-2.5" aria-label="Post comment" disabled={!commentText.trim() || sendingComment}>
+              <button type="submit" className="btn-brand h-11 w-11 shrink-0 !p-0" aria-label="Post comment" disabled={!commentText.trim() || sendingComment}>
                 <Send className="h-4 w-4" />
               </button>
             </form>

@@ -33,23 +33,32 @@ export default function Discover() {
     getNextPageParam: (lastPage, allPages) => (lastPage.length === PAGE_SIZE ? allPages.length : undefined),
   })
 
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = feed
   useEffect(() => {
     const el = sentinelRef.current
     if (!el) return
     const observer = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting && feed.hasNextPage && !feed.isFetchingNextPage) void feed.fetchNextPage()
+      // Stop auto-fetching after any error: the retry button below is the
+      // only way forward, so a failing page can't loop forever (the old
+      // effect depended on the whole query object, so every failed fetch
+      // re-created the observer and fired it again).
+      if (entries[0].isIntersecting && hasNextPage && !isFetchingNextPage && !isFetchNextPageError && !feed.isError) {
+        void fetchNextPage()
+      }
     }, { rootMargin: '400px' })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [feed])
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, feed.isError, fetchNextPage])
 
   const posts = useMemo(() => feed.data?.pages.flat() ?? [], [feed.data])
   const trending = useMemo(() => {
     const counts = new Map<string, number>()
     posts.forEach((p) => {
-      for (const match of p.content.matchAll(/#([\p{L}\p{N}_]+)/gu)) {
-        counts.set(match[1].toLowerCase(), (counts.get(match[1].toLowerCase()) ?? 0) + 1)
+      const tagsInPost = new Set<string>()
+      for (const match of (p.content ?? '').matchAll(/#([\p{L}\p{N}_]+)/gu)) {
+        tagsInPost.add(match[1].toLowerCase())
       }
+      tagsInPost.forEach((tag) => counts.set(tag, (counts.get(tag) ?? 0) + 1))
     })
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
   }, [posts])
@@ -57,12 +66,12 @@ export default function Discover() {
   return (
     <div className="mx-auto w-full max-w-2xl space-y-3">
       <h1 className="flex items-center gap-2 text-2xl font-extrabold">
-        <Flame className="h-6 w-6 text-brand-orange" /> Discover
+        <Flame className="h-6 w-6 shrink-0 text-brand-orange" /> Discover
       </h1>
       {/* Search lives in the sidebar on desktop; on mobile it drops off the
           bottom bar (Reels took its slot in round 8), so link it here. */}
       <Link to="/search" className="card flex items-center gap-2 p-3 text-sm text-zinc-500 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 lg:hidden">
-        <Search className="h-4 w-4" /> Search people and posts…
+        <Search className="h-4 w-4 shrink-0" /> <span className="truncate">Search people and posts…</span>
       </Link>
       {trending.length > 0 && (
         <section className="card px-3.5 py-3" aria-label="Trending hashtags">
@@ -73,15 +82,15 @@ export default function Discover() {
           <div className="flex flex-wrap gap-2">
             {trending.map(([tag, count]) => (
               <Link key={tag} to={`/tag/${encodeURIComponent(tag)}`}
-                className="rounded-full bg-brand-gradient-soft px-3 py-1.5 text-sm font-medium hover:underline">
-                #{tag} <span className="text-xs text-zinc-500">· {count}</span>
+                className="max-w-full truncate rounded-full bg-brand-gradient-soft px-3 py-1.5 text-sm font-medium hover:underline">
+                #{tag} <span className="text-xs text-zinc-500">· {count.toLocaleString()} {count === 1 ? 'post' : 'posts'}</span>
               </Link>
             ))}
           </div>
         </section>
       )}
       {feed.isLoading && <><PostCardSkeleton /><PostCardSkeleton /></>}
-      {feed.isError && (
+      {feed.isError && posts.length === 0 && (
         <div className="card p-6 text-center">
           <p className="font-medium">Discover couldn't load.</p>
           <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
@@ -97,6 +106,22 @@ export default function Discover() {
       {posts.map((post) => <PostCard key={post.id} post={post} />)}
       <div ref={sentinelRef} aria-hidden />
       {feed.isFetchingNextPage && <PostCardSkeleton />}
+      {posts.length > 0 && feed.isFetchNextPageError && (
+        <div className="card p-5 text-center" role="alert">
+          <p className="font-medium">Couldn't load more posts.</p>
+          <p className="mt-1 text-sm text-zinc-500">Check your connection, then try again.</p>
+          <button type="button" className="btn-brand mt-3" onClick={() => void feed.fetchNextPage()}>Retry</button>
+        </div>
+      )}
+      {posts.length > 0 && feed.isError && !feed.isFetchNextPageError && (
+        <div className="card p-5 text-center" role="alert">
+          <p className="font-medium">Couldn't refresh Discover.</p>
+          <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
+        </div>
+      )}
+      {feed.isSuccess && !feed.hasNextPage && posts.length > 0 && !feed.isFetchNextPageError && (
+        <p className="py-2 text-center text-sm text-zinc-500">You're all caught up — you've seen everything here.</p>
+      )}
     </div>
   )
 }

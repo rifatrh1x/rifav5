@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Phone, Play, Plus, Repeat2, Settings as SettingsIcon, Share2, Sparkles, Video, X } from 'lucide-react'
+import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Phone, Play, Plus, RefreshCw, Repeat2, Settings as SettingsIcon, Share2, Sparkles, Video, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
@@ -30,6 +30,106 @@ interface ProfileMediaItem {
   created_at: string
 }
 
+/** FB/IG-style compact counts: 999, 1.2K, 3.4M (full number stays in
+ *  the aria-labels so screen readers still hear the real count). */
+function formatCount(n: number): string {
+  if (!Number.isFinite(n) || n < 1000) return String(Math.max(0, n ?? 0))
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, '')}K`
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+}
+
+/** A profile website typed without a scheme ("example.com") used to
+ *  become a broken relative link inside Rifav; send it out properly. */
+function websiteHref(website: string): string {
+  return /^https?:\/\//i.test(website) ? website : `https://${website}`
+}
+
+/**
+ * Error state for a profile tab. A failed Posts/Photos/Videos/Reposts
+ * query used to render a completely blank area (data undefined, so the
+ * list mapped nothing and the empty check never matched) — now every tab
+ * says what happened and offers a retry.
+ */
+function TabError({ label, error, retrying, onRetry }: {
+  label: string
+  error: unknown
+  retrying: boolean
+  onRetry: () => void
+}) {
+  return (
+    <div className="card p-6 text-center" role="alert">
+      <p className="font-medium">Couldn't load {label}.</p>
+      {error instanceof Error && (
+        <p className="mx-auto mt-1 max-w-sm break-words text-sm text-zinc-500">{error.message}</p>
+      )}
+      <button type="button" className="btn-brand mt-3" disabled={retrying} onClick={onRetry}>
+        <RefreshCw className={`h-4 w-4 ${retrying ? 'animate-spin' : ''}`} />
+        {retrying ? 'Trying again…' : 'Try again'}
+      </button>
+    </div>
+  )
+}
+
+/** One Photos-tab tile; a dead image URL falls back to a labelled tile
+ *  (still tappable through to its post) instead of a broken-image icon. */
+function ProfilePhotoTile({ item }: { item: ProfileMediaItem }) {
+  const [failed, setFailed] = useState(false)
+  return (
+    <Link
+      to={`/?post=${item.post_id}`}
+      className="block aspect-square overflow-hidden rounded-xl"
+      aria-label="Open the post with this photo"
+    >
+      {failed ? (
+        <span className="flex h-full w-full flex-col items-center justify-center gap-1 bg-brand-gradient-soft px-1 text-center text-[11px] font-medium text-zinc-500">
+          <Images className="h-5 w-5" aria-hidden /> Photo unavailable
+        </span>
+      ) : (
+        <img
+          src={item.url}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(true)}
+          className="img-fade h-full w-full bg-zinc-200/70 object-cover transition hover:opacity-90 dark:bg-zinc-800"
+        />
+      )}
+    </Link>
+  )
+}
+
+/** One Videos-tab tile, same dead-media fallback as the photo tile. */
+function ProfileVideoTile({ item }: { item: ProfileMediaItem }) {
+  const [failed, setFailed] = useState(false)
+  return (
+    <Link
+      to={`/?post=${item.post_id}`}
+      className="relative block aspect-video overflow-hidden rounded-xl bg-black"
+      aria-label="Open the post with this video"
+    >
+      {failed ? (
+        <span className="flex h-full w-full flex-col items-center justify-center gap-1 bg-brand-gradient-soft px-1 text-center text-[11px] font-medium text-zinc-500">
+          <Clapperboard className="h-5 w-5" aria-hidden /> Video unavailable
+        </span>
+      ) : (
+        <>
+          <video
+            src={item.url}
+            preload="metadata"
+            muted
+            playsInline
+            onError={() => setFailed(true)}
+            className="h-full w-full object-cover"
+          />
+          <span className="absolute bottom-2 right-2 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 text-[11px] font-semibold text-white">
+            <Play className="h-3 w-3 fill-white" /> Video
+          </span>
+        </>
+      )}
+    </Link>
+  )
+}
+
 export default function ProfilePage() {
   const { username } = useParams<{ username: string }>()
   const { user, refreshProfile } = useAuth()
@@ -49,9 +149,13 @@ export default function ProfilePage() {
   const [blockError, setBlockError] = useState<string | null>(null)
   const [blockBusy, setBlockBusy] = useState(false)
   const blockedIds = useBlockedIds()
+  // URL of a cover image that failed to load (dead file): hide it so the
+  // brand gradient shows instead of a broken-image icon. Keyed by URL so
+  // uploading a new cover is not hidden by the old one's failure.
+  const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null)
   const { startCall, phase: callPhase } = useCall()
 
-  const { data: profile, isLoading } = useQuery({
+  const { data: profile, isLoading, isError: profileError, error: profileErr, refetch: refetchProfile, isFetching: profileFetching } = useQuery({
     queryKey: ['profile', username],
     enabled: !!username,
     queryFn: async () => {
@@ -81,7 +185,7 @@ export default function ProfilePage() {
   const relationPending = !!user && !isOwn && relationLoading
   const contentLocked = !!profile && profile.is_private && !isOwn && !relationPending && !relation?.following
 
-  const { data: posts, isLoading: postsLoading } = useQuery({
+  const { data: posts, isLoading: postsLoading, isError: postsError, error: postsErr, refetch: refetchPosts, isFetching: postsFetching } = useQuery({
     queryKey: ['profile-posts', profile?.id],
     enabled: !!profile && !contentLocked && !relationPending,
     queryFn: async () => {
@@ -97,15 +201,17 @@ export default function ProfilePage() {
 
   // Reposts tab: the original posts this person reposted, newest repost
   // first, each carrying "Reposted by <this person>" attribution.
-  const { data: reposts, isLoading: repostsLoading } = useQuery({
+  const { data: reposts, isLoading: repostsLoading, isError: repostsError, error: repostsErr, refetch: refetchReposts, isFetching: repostsFetching } = useQuery({
     queryKey: ['profile-reposts', profile?.id],
     enabled: !!profile && tab === 'reposts' && !contentLocked && !relationPending,
     queryFn: async () => {
-      const { data: rows } = await supabase.from('posts')
+      const { data: rows, error: rowsError } = await supabase.from('posts')
         .select('original_post_id, created_at')
         .eq('author_id', profile!.id).eq('kind', 'repost')
         .not('original_post_id', 'is', null)
         .order('created_at', { ascending: false }).limit(30)
+      // Was ignored: a failed repost lookup rendered as "No reposts yet".
+      if (rowsError) throw rowsError
       const ids = ((rows ?? []) as { original_post_id: string }[]).map((r) => r.original_post_id)
       if (ids.length === 0) return [] as PostWithAuthor[]
       const { data, error } = await supabase.from('posts').select(POST_SELECT).in('id', ids)
@@ -157,7 +263,7 @@ export default function ProfilePage() {
   // Photos / Videos tabs: this person's post media, newest first. The
   // !inner join on posts scopes rows to their own non-group posts, the
   // same set the Posts tab shows. Only fetched when the tab is opened.
-  const { data: photos, isLoading: photosLoading } = useQuery({
+  const { data: photos, isLoading: photosLoading, isError: photosError, error: photosErr, refetch: refetchPhotos, isFetching: photosFetching } = useQuery({
     queryKey: ['profile-photos', profile?.id],
     enabled: !!profile && tab === 'photos' && !contentLocked && !relationPending,
     queryFn: async () => {
@@ -173,7 +279,7 @@ export default function ProfilePage() {
     },
   })
 
-  const { data: videos, isLoading: videosLoading } = useQuery({
+  const { data: videos, isLoading: videosLoading, isError: videosError, error: videosErr, refetch: refetchVideos, isFetching: videosFetching } = useQuery({
     queryKey: ['profile-videos', profile?.id],
     enabled: !!profile && tab === 'videos' && !contentLocked && !relationPending,
     queryFn: async () => {
@@ -236,6 +342,17 @@ export default function ProfilePage() {
     </div>
   )
   if (!profile) {
+    // PGRST116 = .single() found no row: the profile really doesn't
+    // exist. Anything else is a load failure and gets a retry instead of
+    // wrongly telling the visitor the person isn't on Rifav.
+    const notFound = (profileErr as { code?: string } | null)?.code === 'PGRST116'
+    if (profileError && !notFound) {
+      return (
+        <div className="mx-auto max-w-2xl">
+          <TabError label="this profile" error={profileErr} retrying={profileFetching} onRetry={() => void refetchProfile()} />
+        </div>
+      )
+    }
     return (
       <div className="card mx-auto max-w-2xl p-8 text-center">
         <p className="text-lg font-semibold">This profile doesn't exist.</p>
@@ -245,15 +362,24 @@ export default function ProfilePage() {
   }
 
   const hideCounts = (profile.focus_mode || profile.hide_follow_counts) && !isOwn
+  const viewerBlocked = !isOwn && blockedIds.has(profile.id)
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-3">
       <section className="card overflow-hidden" aria-label="Profile header">
         <div className="h-32 w-full bg-brand-gradient sm:h-44">
-          {profile.cover_url && <img src={profile.cover_url} alt="" decoding="async" className="img-fade h-full w-full object-cover" />}
+          {profile.cover_url && failedCoverUrl !== profile.cover_url && (
+            <img
+              src={profile.cover_url}
+              alt=""
+              decoding="async"
+              onError={() => setFailedCoverUrl(profile.cover_url)}
+              className="img-fade h-full w-full object-cover"
+            />
+          )}
         </div>
         <div className="p-3.5 sm:p-5">
-          <div className="-mt-14 mb-2.5 flex items-end justify-between sm:-mt-16">
+          <div className="-mt-14 mb-2.5 flex flex-wrap items-end gap-2 sm:-mt-16">
             {isOwn ? (
               <span className="relative shrink-0">
                 <button
@@ -263,7 +389,7 @@ export default function ProfilePage() {
                     ? setViewing(ownStory)
                     : navigate('/?story=1')}
                 >
-                  <Avatar profile={profile} size="xl" ring={!!ownStory} />
+                  <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" ring={!!ownStory} />
                 </button>
                 <button
                   type="button"
@@ -276,9 +402,9 @@ export default function ProfilePage() {
                 </button>
               </span>
             ) : (
-              <Avatar profile={profile} size="xl" ring />
+              <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" ring />
             )}
-            <div className="flex flex-wrap justify-end gap-2 pb-1">
+            <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2 pb-1">
               {isOwn && (
                 <>
                   <Link
@@ -315,8 +441,13 @@ export default function ProfilePage() {
                 <Download className="h-4 w-4" /> <span className="hidden sm:inline">Download card</span>
               </button>
               {isOwn ? (
-                <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" onClick={() => setEditing(!editing)}>
-                  <Pencil className="h-3.5 w-3.5" /> Edit profile
+                <button
+                  type="button"
+                  className="btn-brand !px-3 !py-1.5 text-xs"
+                  disabled={editing}
+                  onClick={() => setEditing(true)}
+                >
+                  <Pencil className="h-3.5 w-3.5" /> {editing ? 'Editing…' : 'Edit profile'}
                 </button>
               ) : (
                 <>
@@ -383,9 +514,9 @@ export default function ProfilePage() {
               )}
             </div>
           </div>
-          <h1 className="flex items-center gap-2 text-2xl font-extrabold">
-            {profile.display_name}
-            <VerifiedBadge profile={profile} className="h-6 w-6" />
+          <h1 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[1.35rem] font-extrabold leading-tight sm:text-2xl">
+            <span className="min-w-0 break-words">{profile.display_name}</span>
+            <VerifiedBadge profile={profile} className="h-6 w-6 shrink-0" />
             {profile.is_private && (
               <span className="flex items-center gap-1 rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-500 dark:bg-zinc-800" title="Profile locked — only approved followers can see posts, photos and videos">
                 <Lock className="h-3.5 w-3.5" aria-hidden /> Profile locked
@@ -397,7 +528,7 @@ export default function ProfilePage() {
           {!isOwn && blockedIds.has(profile.id) && (
             <p className="mt-2 rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">You blocked this user. Their posts are hidden from you. Tap Unblock to undo.</p>
           )}
-          <p className="text-zinc-500">@{profile.username}</p>
+          <p className="break-all text-zinc-500">@{profile.username}</p>
           {isOwn && profile.is_private && (
             <p className="mt-2 flex flex-wrap items-center gap-2 rounded-2xl bg-zinc-100 px-3.5 py-2.5 text-sm dark:bg-zinc-800">
               <Lock className="h-4 w-4 shrink-0" aria-hidden />
@@ -410,12 +541,12 @@ export default function ProfilePage() {
               <span aria-hidden>{mood.emoji}</span> {mood.text || 'Feeling this today'}
             </p>
           )}
-          {profile.bio && <p className="mt-2 whitespace-pre-wrap">{profile.bio}</p>}
+          {profile.bio && <p className="mt-2 whitespace-pre-wrap break-words">{profile.bio}</p>}
           <div className="mt-2 flex flex-wrap gap-4 text-sm text-zinc-500">
-            {profile.location && <span className="flex items-center gap-1"><MapPin className="h-4 w-4" />{profile.location}</span>}
+            {profile.location && <span className="flex min-w-0 items-center gap-1"><MapPin className="h-4 w-4 shrink-0" /><span className="break-words">{profile.location}</span></span>}
             {profile.website && (
-              <a className="flex items-center gap-1 text-brand-violet hover:underline" href={profile.website} target="_blank" rel="noreferrer">
-                <Link2 className="h-4 w-4" />{profile.website.replace(/^https?:\/\//, '')}
+              <a className="flex min-w-0 items-center gap-1 text-brand-violet hover:underline" href={websiteHref(profile.website)} target="_blank" rel="noreferrer">
+                <Link2 className="h-4 w-4 shrink-0" /><span className="break-all">{profile.website.replace(/^https?:\/\//, '')}</span>
               </a>
             )}
             <span className="flex items-center gap-1">
@@ -439,7 +570,7 @@ export default function ProfilePage() {
               )}
             </div>
           )}
-          <div className="mt-3 flex gap-6 text-sm">
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm">
             <button
               type="button"
               className="hover:underline"
@@ -449,7 +580,7 @@ export default function ProfilePage() {
                 requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
               }}
             >
-              <strong>{profile.posts_count}</strong> posts
+              <strong>{formatCount(profile.posts_count)}</strong> posts
             </button>
             {hideCounts ? (
               <>
@@ -458,16 +589,16 @@ export default function ProfilePage() {
               </>
             ) : contentLocked ? (
               <>
-                <span title="Follow to see who follows this profile"><strong>{profile.followers_count}</strong> followers</span>
-                <span title="Follow to see who this profile follows"><strong>{profile.following_count}</strong> following</span>
+                <span title="Follow to see who follows this profile"><strong>{formatCount(profile.followers_count)}</strong> followers</span>
+                <span title="Follow to see who this profile follows"><strong>{formatCount(profile.following_count)}</strong> following</span>
               </>
             ) : (
               <>
                 <button type="button" className="hover:underline" onClick={() => setListKind('followers')} aria-label={`View all ${profile.followers_count} followers`}>
-                  <strong>{profile.followers_count}</strong> followers
+                  <strong>{formatCount(profile.followers_count)}</strong> followers
                 </button>
                 <button type="button" className="hover:underline" onClick={() => setListKind('following')} aria-label={`View the ${profile.following_count} accounts followed`}>
-                  <strong>{profile.following_count}</strong> following
+                  <strong>{formatCount(profile.following_count)}</strong> following
                 </button>
               </>
             )}
@@ -483,7 +614,7 @@ export default function ProfilePage() {
           )}
           {!contentLocked && <StoryHighlights profileId={profile.id} isOwn={isOwn} />}
         </div>
-        {editing && isOwn && <EditProfileForm profile={profile} onDone={() => { setEditing(false); void refreshProfile(); void queryClient.invalidateQueries({ queryKey: ['profile', username] }) }} />}
+        {editing && isOwn && <EditProfileForm profile={profile} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); void refreshProfile(); void queryClient.invalidateQueries({ queryKey: ['profile', username] }) }} />}
       </section>
 
       {showReport && (
@@ -507,19 +638,19 @@ export default function ProfilePage() {
             role="tab"
             aria-selected={tab === key}
             onClick={() => setTab(key)}
-            className={`-mb-px flex flex-1 items-center justify-center gap-1.5 border-b-2 px-2 py-2.5 text-sm transition ${
+            className={`-mb-px flex min-w-0 flex-1 items-center justify-center gap-1 border-b-2 px-1 py-2.5 text-[13px] transition sm:gap-1.5 sm:px-2 sm:text-sm ${
               tab === key
                 ? 'border-brand-pink font-semibold text-zinc-900 dark:text-white'
                 : 'border-transparent font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
             }`}
           >
-            <Icon className="h-4 w-4" /> {label}
+            <Icon className="hidden h-4 w-4 shrink-0 min-[380px]:block" /> <span className="truncate">{label}</span>
           </button>
         ))}
       </div>
 
-      {tab === 'posts' && !isOwn && blockedIds.has(profile.id) ? (
-        <EmptyState icon={Ban} title="You blocked this user" subtitle="Their posts are hidden. Unblock them above to see their posts again." />
+      {viewerBlocked ? (
+        <EmptyState icon={Ban} title="You blocked this user" subtitle="Their posts, photos, videos and reposts are hidden. Unblock them above to see their profile again." />
       ) : tab === 'posts' && (
         contentLocked ? (
           <EmptyState
@@ -529,10 +660,12 @@ export default function ProfilePage() {
           />
         ) : relationPending || postsLoading ? (
           <PostCardSkeleton />
+        ) : postsError ? (
+          <TabError label="these posts" error={postsErr} retrying={postsFetching} onRetry={() => void refetchPosts()} />
         ) : (
         <>
           {posts?.map((post) => <PostCard key={post.id} post={post} />)}
-          {posts?.length === 0 && (
+          {(!posts || posts.length === 0) && (
             isOwn ? (
               <EmptyState
                 icon={Camera}
@@ -552,18 +685,20 @@ export default function ProfilePage() {
         )
       )}
 
-      {tab === 'photos' && (
+      {!viewerBlocked && tab === 'photos' && (
         contentLocked ? (
           <EmptyState
             icon={Lock}
             title="This account is private"
             subtitle="Follow to see their photos."
           />
-        ) : photosLoading ? (
+        ) : relationPending || photosLoading ? (
           <div className="grid grid-cols-3 gap-1.5" aria-label="Loading photos">
             {[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="skeleton aspect-square !rounded-xl" aria-hidden />)}
           </div>
-        ) : photos?.length === 0 ? (
+        ) : photosError ? (
+          <TabError label="these photos" error={photosErr} retrying={photosFetching} onRetry={() => void refetchPhotos()} />
+        ) : !photos || photos.length === 0 ? (
           <EmptyState
             icon={Images}
             title="No photos yet"
@@ -574,33 +709,26 @@ export default function ProfilePage() {
         ) : (
           <section className="card p-2" aria-label="Photos">
             <div className="grid grid-cols-3 gap-1.5">
-              {photos?.map((ph) => (
-                <Link
-                  key={ph.id}
-                  to={`/?post=${ph.post_id}`}
-                  className="block aspect-square overflow-hidden rounded-xl"
-                  aria-label="Open the post with this photo"
-                >
-                  <img src={ph.url} alt="" loading="lazy" decoding="async" className="img-fade h-full w-full bg-zinc-200/70 object-cover transition hover:opacity-90 dark:bg-zinc-800" />
-                </Link>
-              ))}
+              {photos?.map((ph) => <ProfilePhotoTile key={ph.id} item={ph} />)}
             </div>
           </section>
         )
       )}
 
-      {tab === 'videos' && (
+      {!viewerBlocked && tab === 'videos' && (
         contentLocked ? (
           <EmptyState
             icon={Lock}
             title="This account is private"
             subtitle="Follow to see their videos."
           />
-        ) : videosLoading ? (
+        ) : relationPending || videosLoading ? (
           <div className="grid grid-cols-2 gap-1.5" aria-label="Loading videos">
             {[0, 1].map((i) => <div key={i} className="skeleton aspect-video !rounded-xl" aria-hidden />)}
           </div>
-        ) : videos?.length === 0 ? (
+        ) : videosError ? (
+          <TabError label="these videos" error={videosErr} retrying={videosFetching} onRetry={() => void refetchVideos()} />
+        ) : !videos || videos.length === 0 ? (
           <EmptyState
             icon={Clapperboard}
             title="No videos yet"
@@ -611,25 +739,13 @@ export default function ProfilePage() {
         ) : (
           <section className="card p-2" aria-label="Videos">
             <div className="grid grid-cols-2 gap-1.5">
-              {videos?.map((v) => (
-                <Link
-                  key={v.id}
-                  to={`/?post=${v.post_id}`}
-                  className="relative block aspect-video overflow-hidden rounded-xl bg-black"
-                  aria-label="Open the post with this video"
-                >
-                  <video src={v.url} preload="metadata" muted playsInline className="h-full w-full object-cover" />
-                  <span className="absolute bottom-2 right-2 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 text-[11px] font-semibold text-white">
-                    <Play className="h-3 w-3 fill-white" /> Video
-                  </span>
-                </Link>
-              ))}
+              {videos?.map((v) => <ProfileVideoTile key={v.id} item={v} />)}
             </div>
           </section>
         )
       )}
 
-      {tab === 'reposts' && (
+      {!viewerBlocked && tab === 'reposts' && (
         contentLocked ? (
           <EmptyState
             icon={Lock}
@@ -638,7 +754,9 @@ export default function ProfilePage() {
           />
         ) : relationPending || repostsLoading ? (
           <PostCardSkeleton />
-        ) : reposts?.length === 0 ? (
+        ) : repostsError ? (
+          <TabError label="these reposts" error={repostsErr} retrying={repostsFetching} onRetry={() => void refetchReposts()} />
+        ) : !reposts || reposts.length === 0 ? (
           <EmptyState
             icon={Repeat2}
             title="No reposts yet"
@@ -658,7 +776,7 @@ export default function ProfilePage() {
   )
 }
 
-function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: () => void }) {
+function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; onDone: () => void; onCancel: () => void }) {
   const { user, refreshProfile } = useAuth()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -676,18 +794,63 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  // Live previews of the just-uploaded images. The form itself stays
+  // mounted across an upload (see uploadImage), so every unsaved text
+  // edit below survives changing the avatar or cover.
+  const [avatarUrl, setAvatarUrl] = useState(profile.avatar_url)
+  const [coverUrl, setCoverUrl] = useState(profile.cover_url)
+  const [failedCoverPreview, setFailedCoverPreview] = useState<string | null>(null)
+  const [uploading, setUploading] = useState<'avatar' | 'cover' | null>(null)
+
+  const dirty =
+    username !== profile.username ||
+    displayName !== profile.display_name ||
+    bio !== profile.bio ||
+    website !== (profile.website ?? '') ||
+    location !== (profile.location ?? '') ||
+    isPrivate !== profile.is_private ||
+    relationship !== (profile.relationship_status ?? '') ||
+    work !== (profile.work_experience ?? '') ||
+    education !== (profile.education ?? '') ||
+    hobbies !== (profile.hobbies ?? '')
 
   async function uploadImage(file: File, bucket: 'avatars' | 'covers', field: 'avatar_url' | 'cover_url') {
-    if (!user) return
-    const prepared = await compressImage(file)
-    const { url } = await uploadToBucket(bucket, user.id, prepared, 'jpg')
-    await supabase.from('profiles').update({ [field]: url }).eq('id', user.id)
+    if (!user || uploading) return
+    setUploading(field === 'avatar_url' ? 'avatar' : 'cover')
+    setError(null)
+    try {
+      const prepared = await compressImage(file)
+      const { url } = await uploadToBucket(bucket, user.id, prepared, 'jpg')
+      const { error: updateErr } = await supabase.from('profiles').update({ [field]: url }).eq('id', user.id)
+      if (updateErr) throw updateErr
+      if (field === 'avatar_url') setAvatarUrl(url)
+      else setCoverUrl(url)
+      // Refresh the header/auth copies in place. Deliberately NOT
+      // onDone(): that closed the form and threw away every unsaved
+      // edit typed before picking the image. The form state above is
+      // untouched, so the edits are still here to save.
+      await refreshProfile()
+      void queryClient.invalidateQueries({ queryKey: ['profile'] })
+      setNotice(
+        field === 'avatar_url'
+          ? 'Profile photo updated. Your other edits below are still here — tap Save changes when you are ready.'
+          : 'Cover photo updated. Your other edits below are still here — tap Save changes when you are ready.',
+      )
+    } catch (err) {
+      setError(err instanceof Error ? `Could not upload that image: ${err.message}` : 'Could not upload that image. Please try again.')
+    } finally {
+      setUploading(null)
+    }
   }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
-    if (!user) return
+    if (!user || busy || uploading) return
     setError(null)
+    if (!displayName.trim()) {
+      setError('Your display name cannot be empty.')
+      return
+    }
     const nextUsername = username.trim().toLowerCase()
     const usernameChanged = nextUsername !== profile.username
     if (usernameChanged) {
@@ -719,7 +882,7 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
       ...(usernameChanged ? { username: nextUsername } : {}),
       display_name: displayName.trim(),
       bio: bio.trim(),
-      website: website.trim() || null,
+      website: website.trim() ? websiteHref(website.trim()) : null,
       location: location.trim() || null,
       is_private: isPrivate,
     }
@@ -765,15 +928,50 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
 
   return (
     <form onSubmit={onSubmit} className="space-y-3 border-t border-zinc-200 p-4 dark:border-zinc-800 sm:p-5" aria-label="Edit profile">
-      <div className="flex flex-wrap gap-4 text-sm">
-        <label className="btn-ghost cursor-pointer border border-zinc-300 dark:border-zinc-700">
-          Change avatar
-          <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadImage(f, 'avatars', 'avatar_url').then(onDone) }} />
-        </label>
-        <label className="btn-ghost cursor-pointer border border-zinc-300 dark:border-zinc-700">
-          Change cover
-          <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadImage(f, 'covers', 'cover_url').then(onDone) }} />
-        </label>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <Avatar key={avatarUrl ?? 'no-avatar'} profile={{ ...profile, avatar_url: avatarUrl }} size="lg" />
+        <span className="h-16 w-28 shrink-0 overflow-hidden rounded-2xl bg-brand-gradient" aria-hidden>
+          {coverUrl && failedCoverPreview !== coverUrl && (
+            <img
+              src={coverUrl}
+              alt=""
+              decoding="async"
+              onError={() => setFailedCoverPreview(coverUrl)}
+              className="h-full w-full object-cover"
+            />
+          )}
+        </span>
+        <div className="flex min-w-0 flex-wrap gap-2">
+          <label className={`btn-ghost border border-zinc-300 dark:border-zinc-700 ${uploading || busy ? 'pointer-events-none opacity-60' : 'cursor-pointer'}`}>
+            {uploading === 'avatar' ? 'Uploading…' : 'Change avatar'}
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              disabled={!!uploading || busy}
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                // Reset so picking the same file again still fires.
+                e.target.value = ''
+                if (f) void uploadImage(f, 'avatars', 'avatar_url')
+              }}
+            />
+          </label>
+          <label className={`btn-ghost border border-zinc-300 dark:border-zinc-700 ${uploading || busy ? 'pointer-events-none opacity-60' : 'cursor-pointer'}`}>
+            {uploading === 'cover' ? 'Uploading…' : 'Change cover'}
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              disabled={!!uploading || busy}
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                if (f) void uploadImage(f, 'covers', 'cover_url')
+              }}
+            />
+          </label>
+        </div>
       </div>
       <div>
         <label className="mb-1 block text-sm font-medium" htmlFor="ep-username">Username</label>
@@ -781,7 +979,7 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
           <span className="text-sm text-zinc-500">@</span>
           <input
             id="ep-username"
-            className="input flex-1"
+            className="input min-w-0 flex-1"
             value={username}
             onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s/g, ''))}
             autoComplete="off"
@@ -801,7 +999,8 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
       </div>
       <div>
         <label className="mb-1 block text-sm font-medium" htmlFor="ep-bio">Bio</label>
-        <textarea id="ep-bio" className="input" rows={3} maxLength={160} value={bio} onChange={(e) => setBio(e.target.value)} />
+        <textarea id="ep-bio" className="input" rows={3} maxLength={160} value={bio} onChange={(e) => setBio(e.target.value)} aria-describedby="ep-bio-count" />
+        <p id="ep-bio-count" className="mt-1 text-right text-xs text-zinc-500">{bio.length}/160</p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
@@ -851,7 +1050,23 @@ function EditProfileForm({ profile, onDone }: { profile: ProfileType; onDone: ()
       </label>
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       {notice && <p role="status" className="rounded-2xl bg-brand-gradient-soft px-3 py-2 text-sm">{notice}</p>}
-      <button type="submit" className="btn-brand" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="submit" className="btn-brand" disabled={busy || !!uploading}>
+          {busy ? 'Saving…' : uploading ? 'Uploading image…' : 'Save changes'}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost border border-zinc-300 dark:border-zinc-700"
+          disabled={busy || !!uploading}
+          onClick={() => {
+            if (dirty && !window.confirm('Discard your unsaved profile changes?')) return
+            onCancel()
+          }}
+        >
+          Cancel
+        </button>
+        {dirty && <span className="text-xs text-zinc-500">Unsaved changes</span>}
+      </div>
     </form>
   )
 }

@@ -37,7 +37,7 @@ function AutoScrollToggle() {
   useEffect(() => { if (s.running) setAskForce(false) }, [s.running])
 
   return (
-    <div data-autoscroll-pill className="flex items-center justify-between gap-3 px-1">
+    <div data-autoscroll-pill className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-1">
       <p className="min-w-0 truncate text-[13px] font-medium text-zinc-500">
         {askForce
           ? 'Reduced motion is on — start anyway?'
@@ -88,7 +88,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
   const [viewing, setViewing] = useState<StoryWithAuthor | null>(null)
-  const { data: stories } = useQuery({
+  const { data: stories, isLoading: storiesLoading, isError: storiesError, refetch: refetchStories } = useQuery({
     queryKey: ['stories'],
     queryFn: async () => {
       const { data, error: err } = await supabase
@@ -121,7 +121,19 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
           </button>
           <span className="text-[11px] text-zinc-500">Your Vibe</span>
         </div>
-        {stories?.map((story) => (
+        {storiesLoading && [0, 1, 2].map((i) => (
+          <div key={i} className="flex w-16 shrink-0 flex-col items-center gap-1" aria-hidden>
+            <div className="skeleton h-14 w-14 rounded-full" />
+            <div className="skeleton h-3 w-10 rounded-full" />
+          </div>
+        ))}
+        {storiesError && (
+          <div className="flex items-center gap-2 self-center text-sm text-zinc-500">
+            <span>Couldn't load Vibes.</span>
+            <button type="button" className="font-semibold text-brand-pink hover:underline" onClick={() => void refetchStories()}>Retry</button>
+          </div>
+        )}
+        {(stories ?? []).filter((story) => story.author).map((story) => (
           <button key={story.id} type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
             onClick={() => void openStory(story)} aria-label={`View ${story.author.display_name}'s Vibe`}>
             <span className="rounded-full bg-brand-gradient p-[2.5px]">
@@ -130,7 +142,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
             <span className="w-16 truncate text-center text-[11px] text-zinc-500">{story.author.display_name.split(' ')[0]}</span>
           </button>
         ))}
-        {stories?.length === 0 && (
+        {!storiesLoading && !storiesError && stories?.length === 0 && (
           <p className="self-center text-sm text-zinc-500">No Vibes yet today — be the first to share one!</p>
         )}
       </div>
@@ -181,17 +193,18 @@ function DailyPromptCard() {
       <p className="mt-1 text-lg font-medium">{prompt.question}</p>
       <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (!requireAuth()) return; mutation.mutate() }}>
         <label className="sr-only" htmlFor="prompt-answer">Your answer</label>
-        <input id="prompt-answer" className="input flex-1" placeholder="Share your answer…"
+        <input id="prompt-answer" className="input min-w-0 flex-1" placeholder="Share your answer…"
           value={answer} onChange={(e) => setAnswer(e.target.value)} maxLength={500} />
-        <button type="submit" className="btn-brand !p-2.5" aria-label="Post answer" disabled={!answer.trim()}>
+        <button type="submit" className="btn-brand shrink-0 !p-2.5" aria-label="Post answer" disabled={!answer.trim() || mutation.isPending}>
           <Send className="h-4 w-4" />
         </button>
       </form>
+      {mutation.isError && <p role="alert" className="mt-2 text-sm text-red-500">Couldn't post your answer — please try again.</p>}
       <ul className="mt-3 space-y-2">
-        {answers?.map((a) => (
+        {(answers ?? []).filter((a) => a.author).map((a) => (
           <li key={a.id} className="flex items-start gap-2 text-sm">
             <Avatar profile={a.author} size="sm" />
-            <p><span className="font-semibold">{a.author.display_name}</span> {a.content}</p>
+            <p className="min-w-0 break-words"><span className="font-semibold">{a.author.display_name}</span> {a.content}</p>
           </li>
         ))}
       </ul>
@@ -254,8 +267,8 @@ function Suggestions() {
                 <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
               </span>
             </Link>
-            <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" disabled={followingIds.has(person.id)} onClick={() => void follow(person)}>
-              {person.is_private ? 'Request' : 'Follow'}
+            <button type="button" className="btn-brand shrink-0 !px-3 !py-1.5 text-xs" disabled={followingIds.has(person.id)} onClick={() => void follow(person)}>
+              {followingIds.has(person.id) ? 'Working…' : person.is_private ? 'Request' : 'Follow'}
             </button>
           </li>
         ))}
@@ -342,8 +355,8 @@ function NewUserSuggestions() {
           </span>
         </span>
       </Link>
-      <button type="button" className="btn-brand !px-4 !py-1.5 text-sm" disabled={followingIds.has(person.id)} onClick={() => void follow(person)}>
-        {person.is_private ? 'Request' : 'Follow'}
+      <button type="button" className="btn-brand shrink-0 !px-4 !py-1.5 text-sm" disabled={followingIds.has(person.id)} onClick={() => void follow(person)}>
+        {followingIds.has(person.id) ? 'Working…' : person.is_private ? 'Request' : 'Follow'}
       </button>
     </li>
   )
@@ -399,7 +412,7 @@ export default function Feed() {
   // here) — pin that post at the top of the feed so it is the first
   // thing they see. RLS decides whether they may see it at all.
   const sharedPostId = searchParams.get('post')
-  const { data: sharedPost } = useQuery({
+  const { data: sharedPost, isLoading: sharedLoading, isError: sharedError, refetch: refetchShared } = useQuery({
     queryKey: ['shared-post', sharedPostId],
     enabled: !!sharedPostId,
     queryFn: async () => {
@@ -412,12 +425,13 @@ export default function Feed() {
 
   // Followed ids cached across feed pages (was re-fetched on every
   // infinite-scroll page). Follow actions below invalidate it.
-  const { data: followedIds } = useQuery({
+  const { data: followedIds, isError: followedError, refetch: refetchFollowed } = useQuery({
     queryKey: ['followed-ids', user?.id],
     enabled: !!user,
     staleTime: 60_000,
     queryFn: async () => {
-      const { data } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
+      const { data, error } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
+      if (error) throw error
       return [user!.id, ...(data ?? []).map((f) => f.following_id as string)]
     },
   })
@@ -478,15 +492,20 @@ export default function Feed() {
       lastPage.length === PAGE_SIZE ? allPages.length : undefined,
   })
 
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = feed
   useEffect(() => {
     const el = sentinelRef.current
     if (!el) return
     const observer = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting && feed.hasNextPage && !feed.isFetchingNextPage) void feed.fetchNextPage()
+      // Stop auto-fetching after any error: the retry button below is the
+      // only way forward, so a failing page can't loop forever.
+      if (entries[0].isIntersecting && hasNextPage && !isFetchingNextPage && !isFetchNextPageError && !feed.isError) {
+        void fetchNextPage()
+      }
     }, { rootMargin: '400px' })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [feed])
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, feed.isError, fetchNextPage])
 
   const posts = (feed.data?.pages.flat() ?? []).filter((p) => p.id !== sharedPost?.id)
 
@@ -503,18 +522,34 @@ export default function Feed() {
         </div>
         <NewUserSuggestions />
         <DailyPromptCard />
+        {sharedPostId && sharedLoading && <PostCardSkeleton />}
+        {sharedPostId && !sharedLoading && !sharedPost && (
+          <div className="card p-6 text-center">
+            <p className="font-medium">This shared post isn't available.</p>
+            <p className="mt-1 text-sm text-zinc-500">It may have been deleted, or it isn't visible to you.</p>
+            {sharedError && (
+              <button type="button" className="btn-brand mt-3" onClick={() => void refetchShared()}>Try again</button>
+            )}
+          </div>
+        )}
         {sharedPost && (
           <div>
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Shared post</p>
             <PostCard post={sharedPost} />
           </div>
         )}
-        {feed.isLoading && (
+        {(feed.isLoading || (!!user && followedIds === undefined && !followedError)) && (
           <div className="space-y-3" aria-label="Loading posts">
             <PostCardSkeleton /><PostCardSkeleton />
           </div>
         )}
-        {feed.isError && (
+        {followedError && posts.length === 0 && (
+          <div className="card p-6 text-center">
+            <p className="font-medium">We couldn't load your feed.</p>
+            <button type="button" className="btn-brand mt-3" onClick={() => void refetchFollowed()}>Try again</button>
+          </div>
+        )}
+        {feed.isError && posts.length === 0 && (
           <div className="card p-6 text-center">
             <p className="font-medium">We couldn't load your feed.</p>
             <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
@@ -533,6 +568,22 @@ export default function Feed() {
         {posts.map((post) => <PostCard key={post.id} post={post} />)}
         <div ref={sentinelRef} aria-hidden />
         {feed.isFetchingNextPage && <PostCardSkeleton />}
+        {posts.length > 0 && feed.isFetchNextPageError && (
+          <div className="card p-5 text-center" role="alert">
+            <p className="font-medium">Couldn't load more posts.</p>
+            <p className="mt-1 text-sm text-zinc-500">Check your connection, then try again.</p>
+            <button type="button" className="btn-brand mt-3" onClick={() => void feed.fetchNextPage()}>Retry</button>
+          </div>
+        )}
+        {posts.length > 0 && feed.isError && !feed.isFetchNextPageError && (
+          <div className="card p-5 text-center" role="alert">
+            <p className="font-medium">Couldn't refresh your feed.</p>
+            <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
+          </div>
+        )}
+        {feed.isSuccess && !feed.hasNextPage && posts.length > 0 && !feed.isFetchNextPageError && (
+          <p className="py-2 text-center text-sm text-zinc-500">You're all caught up — you've seen everything here.</p>
+        )}
       </div>
       <Suggestions />
     </div>
