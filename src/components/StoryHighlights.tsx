@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Music2, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { Check, Loader2, Music2, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
 import type { HighlightItem, Story, StoryHighlight } from '../types/database'
@@ -471,5 +471,294 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
       </div>
     </div>,
     document.body,
+  )
+}
+
+/** True when this story snapshot is already inside the highlight. */
+function highlightContains(h: StoryHighlight, story: Story): boolean {
+  return highlightItems(h).some((item) => {
+    if (item.story_id) return item.story_id === story.id
+    // Legacy one-story highlight (no story_id): match the snapshot itself.
+    return item.media_url === story.media_url
+      && (item.text_content ?? '') === (story.text_content ?? '')
+      && (item.music_url ?? null) === (story.music_url ?? null)
+      && (item.background ?? null) === (story.background ?? null)
+  })
+}
+
+function HighlightCoverCircle({ highlight, size = 'h-12 w-12' }: { highlight: StoryHighlight; size?: string }) {
+  const cover = coverOf(highlight)
+  return (
+    <span className="shrink-0 rounded-full p-[2px]" style={{ background: GRADIENT }}>
+      <span className="block rounded-full bg-white p-[2px] dark:bg-zinc-950">
+        {cover.media_url ? (
+          <img src={cover.media_url} alt="" loading="lazy" className={`${size} rounded-full object-cover`} />
+        ) : (
+          <span className={`flex ${size} items-center justify-center rounded-full px-1 text-center text-[9px] font-bold leading-tight text-white`}
+            style={{ background: cover.background ?? GRADIENT }}>
+            {cover.text_content?.slice(0, 18) ?? '✨'}
+          </span>
+        )}
+      </span>
+    </span>
+  )
+}
+
+/**
+ * Facebook/Instagram-style "Highlight" action for my OWN current story:
+ * tap Highlight in the story viewer → bottom sheet → add this story to an
+ * existing highlight (covers shown) or create a New highlight with a title.
+ * The story is snapshotted (incl. music) into the highlight's items, so it
+ * stays after the 24h story expires. Duplicates are refused.
+ */
+export function StoryHighlightAction({ story, className = '' }: { story: Story; className?: string }) {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [showNew, setShowNew] = useState(false)
+  const [newTitle, setNewTitle] = useState('')
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  const toastTimer = useRef<number | null>(null)
+
+  const { data: highlights, isLoading, isError, refetch } = useQuery({
+    queryKey: ['story-highlights', story.author_id],
+    enabled: open,
+    queryFn: async () => {
+      const { data, error: err } = await supabase.from('story_highlights').select('*')
+        .eq('owner_id', story.author_id).order('created_at', { ascending: true }).limit(30)
+      if (err) throw err
+      return (data ?? []) as unknown as StoryHighlight[]
+    },
+  })
+
+  // No highlights yet → go straight to the New highlight form.
+  useEffect(() => {
+    if (open && highlights && highlights.length === 0) setShowNew(true)
+  }, [open, highlights])
+
+  // Sheet behaviour: Escape closes, page behind doesn't scroll.
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
+  }, [open])
+
+  useEffect(() => () => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+  }, [])
+
+  function showToast(message: string) {
+    setToast(message)
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200)
+  }
+
+  function finish(message: string) {
+    void queryClient.invalidateQueries({ queryKey: ['story-highlights', story.author_id] })
+    setOpen(false)
+    setShowNew(false)
+    setNewTitle('')
+    setError(null)
+    showToast(message)
+  }
+
+  async function addToExisting(highlight: StoryHighlight) {
+    if (busyId) return
+    if (highlightContains(highlight, story)) {
+      finish(`Already in “${highlight.title}”`)
+      return
+    }
+    setBusyId(highlight.id)
+    setError(null)
+    try {
+      // Re-read the row first so a highlight edited elsewhere isn't clobbered.
+      const { data, error: readErr } = await supabase.from('story_highlights').select('*')
+        .eq('id', highlight.id).eq('owner_id', story.author_id).single()
+      if (readErr) throw readErr
+      const fresh = data as unknown as StoryHighlight
+      if (highlightContains(fresh, story)) {
+        finish(`Already in “${fresh.title}”`)
+        return
+      }
+      const items = [...highlightItems(fresh), storyToItem(story)]
+      const { error: err } = await supabase.from('story_highlights')
+        .update({ items, cover_url: fresh.cover_url ?? coverOf(fresh).media_url })
+        .eq('id', fresh.id).eq('owner_id', story.author_id)
+      if (err) throw err
+      finish(`Added to “${fresh.title}”`)
+    } catch {
+      setError('Could not add this story. Please try again.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function createNew() {
+    const title = newTitle.trim().slice(0, 30)
+    if (!title || busyId) return
+    setBusyId('new')
+    setError(null)
+    try {
+      const item = storyToItem(story)
+      const payload: Record<string, unknown> = {
+        owner_id: story.author_id,
+        title,
+        items: [item],
+        cover_url: item.media_url,
+        // Legacy columns mirror the cover so old clients still render it.
+        media_url: item.media_url,
+        media_type: item.media_type,
+        text_content: item.text_content,
+        background: item.background,
+      }
+      let { error: err } = await supabase.from('story_highlights').insert(payload)
+      if (err && /items|cover_url|column|schema/i.test(err.message)) {
+        // highlights-multi.sql not run yet: legacy one-story highlight.
+        const { items: _i, cover_url: _c, ...legacy } = payload
+        ;({ error: err } = await supabase.from('story_highlights').insert(legacy))
+      }
+      if (err) throw err
+      finish(`Highlight “${title}” created`)
+    } catch {
+      setError('Could not create this highlight. Please try again.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Add this story to a highlight"
+        aria-haspopup="dialog"
+        className={`flex min-h-11 items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-white/25 active:scale-95 ${className}`}
+        onClick={(e) => { e.stopPropagation(); setError(null); setOpen(true) }}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <Sparkles className="h-5 w-5" />
+        Highlight
+      </button>
+
+      {open && createPortal(
+        <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+          role="dialog" aria-modal="true" aria-label="Add to highlight">
+          <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default"
+            onClick={() => setOpen(false)} />
+          <div className="glass modal-pop relative box-border max-h-[88dvh] w-full min-w-0 max-w-[min(28rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-soft sm:rounded-3xl">
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-zinc-700 sm:hidden" aria-hidden />
+            <div className="mb-1 flex items-center gap-2">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white" style={{ background: GRADIENT }}>
+                <Sparkles className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h2 className="truncate font-bold leading-tight">Add to highlight</h2>
+                <p className="truncate text-xs text-zinc-500">Keep this story on your profile</p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setOpen(false)}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {isLoading && (
+              <div className="space-y-2 py-2" aria-hidden>
+                <div className="skeleton h-16 w-full" />
+                <div className="skeleton h-16 w-full" />
+              </div>
+            )}
+            {isError && (
+              <div className="py-3 text-center">
+                <p className="text-sm text-zinc-500">Could not load your highlights.</p>
+                <button type="button" className="btn-ghost mt-2" onClick={() => void refetch()}>Try again</button>
+              </div>
+            )}
+
+            {highlights && highlights.length > 0 && (
+              <div className="mt-2 divide-y divide-zinc-100 dark:divide-zinc-800">
+                {highlights.map((h) => {
+                  const already = highlightContains(h, story)
+                  const count = highlightItems(h).length
+                  return (
+                    <button key={h.id} type="button" disabled={already || !!busyId}
+                      aria-label={already ? `Already in ${h.title}` : `Add to ${h.title}`}
+                      className="flex min-h-[4.25rem] w-full min-w-0 items-center gap-3 rounded-2xl px-1 py-2 text-left transition enabled:hover:bg-zinc-50 enabled:active:scale-[0.99] disabled:opacity-70 dark:enabled:hover:bg-zinc-800/60"
+                      onClick={() => void addToExisting(h)}>
+                      <HighlightCoverCircle highlight={h} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-semibold">{h.title}</span>
+                        <span className="block text-xs text-zinc-500">
+                          {count} {count === 1 ? 'story' : 'stories'}
+                        </span>
+                      </span>
+                      {busyId === h.id
+                        ? <Loader2 className="h-5 w-5 shrink-0 animate-spin text-brand-pink" aria-hidden />
+                        : already
+                          ? <span className="flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"><Check className="h-3.5 w-3.5" /> Added</span>
+                          : <Plus className="h-5 w-5 shrink-0 text-zinc-400" aria-hidden />}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            {highlights && highlights.length === 0 && !showNew && (
+              <p className="py-2 text-sm text-zinc-500">You have no highlights yet — create your first one.</p>
+            )}
+
+            {!showNew ? (
+              <button type="button" disabled={!!busyId}
+                className="mt-2 flex min-h-[4.25rem] w-full min-w-0 items-center gap-3 rounded-2xl px-1 py-2 text-left transition hover:bg-zinc-50 active:scale-[0.99] dark:hover:bg-zinc-800/60"
+                onClick={() => setShowNew(true)}>
+                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-zinc-300 text-zinc-500 dark:border-zinc-700">
+                  <Plus className="h-6 w-6" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold">New highlight</span>
+                  <span className="block text-xs text-zinc-500">Start a new collection with this story</span>
+                </span>
+              </button>
+            ) : (
+              <form className="mt-3 rounded-3xl bg-zinc-50 p-3 dark:bg-zinc-800/60"
+                onSubmit={(e) => { e.preventDefault(); void createNew() }}>
+                <label className="mb-1 block text-sm font-medium" htmlFor="new-highlight-title">Highlight name</label>
+                <div className="flex min-w-0 gap-2">
+                  <input id="new-highlight-title" className="input min-w-0 flex-1" maxLength={30}
+                    placeholder="e.g. Travel, Family, Work" autoFocus
+                    value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
+                  <button type="submit" className="btn-brand shrink-0" disabled={!newTitle.trim() || !!busyId}>
+                    {busyId === 'new' ? 'Creating…' : 'Create'}
+                  </button>
+                </div>
+                {highlights && highlights.length > 0 && (
+                  <button type="button" className="mt-2 text-sm font-medium text-zinc-500"
+                    onClick={() => { setShowNew(false); setNewTitle('') }}>
+                    Cancel
+                  </button>
+                )}
+              </form>
+            )}
+
+            {error && <p role="alert" className="mt-3 text-sm text-red-500">{error}</p>}
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {toast && createPortal(
+        <p role="status"
+          className="modal-pop fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-[90] flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-zinc-900 px-4 py-2.5 text-sm font-semibold text-white shadow-soft dark:bg-white dark:text-zinc-900">
+          <Check className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden />
+          <span className="truncate">{toast}</span>
+        </p>,
+        document.body,
+      )}
+    </>
   )
 }
