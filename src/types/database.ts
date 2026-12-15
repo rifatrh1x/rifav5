@@ -8,7 +8,45 @@ export type GroupPrivacy = 'public' | 'private'
 export type GroupRole = 'owner' | 'admin' | 'moderator' | 'member'
 export type NotificationType =
   | 'like' | 'comment' | 'reply' | 'follow' | 'follow_request'
-  | 'mention' | 'repost' | 'group_invite' | 'message' | 'badge'
+  | 'mention' | 'repost' | 'group_invite' | 'message' | 'badge' | 'call'
+
+export type CallKind = 'voice' | 'video'
+export type CallStatus =
+  | 'ringing' | 'accepted' | 'declined' | 'missed'
+  | 'cancelled' | 'busy' | 'ended' | 'failed'
+
+/** One voice/video call record (calls.sql). Media is peer-to-peer and
+ *  never stored — this row is only history / missed-call state. */
+export interface CallRow {
+  id: string
+  caller_id: string
+  callee_id: string
+  kind: CallKind
+  status: CallStatus
+  answered_at: string | null
+  ended_at: string | null
+  duration_sec: number
+  created_at: string
+}
+
+export interface GroupCallRow {
+  id: string
+  conversation_id: string | null
+  host_id: string
+  title: string
+  kind: CallKind
+  status: 'active' | 'ended'
+  created_at: string
+  ended_at: string | null
+}
+
+export interface GroupCallParticipantRow {
+  group_call_id: string
+  user_id: string
+  status: 'invited' | 'joined' | 'declined' | 'left' | 'missed'
+  joined_at: string | null
+  left_at: string | null
+}
 
 export interface Profile {
   id: string
