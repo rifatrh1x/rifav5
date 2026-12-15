@@ -34,7 +34,7 @@ self.addEventListener('push', (event) => {
     body: payload.body || 'You have a new notification.',
     icon: payload.icon || logo,
     badge: payload.badge || badge,
-    tag: payload.tag || 'rifav-notification',
+    tag: (payload.tag || 'rifav-notification') + '-' + Date.now(),
     renotify: true,
     silent: false,
     vibrate: [80, 40, 80],
