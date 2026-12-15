@@ -156,7 +156,7 @@ export default function StoryViewer({
   const hasImage = story.media_type === 'image' && !!story.media_url
 
   return createPortal(
-    <div className="overlay-fade fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-black sm:bg-black/90 sm:p-4"
+    <div className="overlay-fade fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-black sm:p-4"
       role="dialog" aria-modal="true" aria-label={isOwn ? 'Your story' : `${author?.display_name ?? 'Story'}`}>
       {/* Blurred fill so tall phones / wide screens never show the app
           or hard black bars around the 9:16 story stage. */}

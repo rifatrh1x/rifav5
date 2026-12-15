@@ -183,7 +183,7 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
   const prev = () => setIndex(Math.max(index - 1, 0))
 
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black sm:bg-black/90 sm:p-3" role="dialog" aria-modal="true" aria-label={`Highlight: ${highlight.title}`}>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black sm:p-3" role="dialog" aria-modal="true" aria-label={`Highlight: ${highlight.title}`}>
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
       <div
         className="relative flex h-dvh w-full min-w-0 select-none flex-col overflow-hidden sm:aspect-[9/16] sm:h-auto sm:max-h-[92dvh] sm:max-w-[min(24rem,100vw)] sm:rounded-3xl"
