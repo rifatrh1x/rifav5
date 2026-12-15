@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Video,
 } from 'lucide-react'
@@ -40,6 +40,13 @@ export default function Calls() {
   const { startCall, phase } = useCall()
   const { phase: groupPhase } = useGroupCall()
   const [filter, setFilter] = useState<'all' | 'missed'>('all')
+  const queryClient = useQueryClient()
+  // Opening Calls clears the missed-call badge.
+  useEffect(() => {
+    if (!user) return
+    localStorage.setItem(`rifav-calls-seen-${user.id}`, new Date().toISOString())
+    void queryClient.invalidateQueries({ queryKey: ['missed-calls'] })
+  }, [user?.id, queryClient])
 
   const { data: calls, isLoading, isError, refetch } = useQuery({
     queryKey: ['calls', user?.id],

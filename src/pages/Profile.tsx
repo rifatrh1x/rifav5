@@ -14,8 +14,8 @@ import EmptyState from '../components/EmptyState'
 import { ProfileHeaderSkeleton, RowSkeleton } from '../components/Skeletons'
 import { Camera, Flag, Lock } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
-import StoryHighlights, { StoryHighlightAction } from '../components/StoryHighlights'
-import MusicSticker from '../components/MusicSticker'
+import StoryHighlights from '../components/StoryHighlights'
+import StoryViewer from '../components/StoryViewer'
 import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
 import { useCall } from '../context/CallContext'
 import { peerFromProfile } from '../lib/calls'
@@ -652,11 +652,7 @@ export default function ProfilePage() {
       )}
 
       {viewing && (
-        <StoryViewer
-          story={viewing}
-          isOwn={!!user && user.id === viewing.author_id}
-          onClose={() => setViewing(null)}
-        />
+        <StoryViewer story={viewing} author={profile} onClose={() => setViewing(null)} />
       )}
     </div>
   )
@@ -1066,51 +1062,3 @@ function RowFollowButton({
   )
 }
 
-/** Full-screen viewer for my current story (Dec 10), with the
- *  Facebook/Instagram-style Highlight action for my own story. */
-function StoryViewer({
-  story,
-  isOwn,
-  onClose,
-}: {
-  story: Story
-  isOwn: boolean
-  onClose: () => void
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Your story">
-      <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div
-        className="modal-pop relative flex aspect-[9/16] max-h-[85dvh] w-full min-w-0 max-w-[min(24rem,100vw)] flex-col overflow-hidden rounded-3xl shadow-soft"
-        style={{ background: story.background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}
-      >
-        {story.media_url && <img src={story.media_url} alt="" className="absolute inset-0 h-full w-full object-cover" />}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
-        <div className="relative flex items-center justify-between p-3 text-white">
-          <p className="font-semibold drop-shadow">Your story</p>
-          <button type="button" aria-label="Close" className="flex h-11 w-11 items-center justify-center rounded-full bg-black/30"
-            onClick={onClose}>
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-        <div className="relative mt-auto space-y-3 p-4">
-          {story.text_content && (
-            <p className="text-center text-xl font-bold text-white drop-shadow">{story.text_content}</p>
-          )}
-          {story.music_url && (
-            <div className="flex justify-center">
-              <MusicSticker key={story.id} url={story.music_url} title={story.music_title ?? 'Music'}
-                artist={story.music_artist ?? 'Rifav Beats'} coverUrl={story.music_cover_url}
-                startSec={story.music_start_sec ?? 0} volume={story.music_volume ?? 0.8} dark autoPlay />
-            </div>
-          )}
-          {isOwn && (
-            <div className="flex justify-center pb-[env(safe-area-inset-bottom)]">
-              <StoryHighlightAction key={story.id} story={story} className="!bg-black/40 px-5 backdrop-blur" />
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}

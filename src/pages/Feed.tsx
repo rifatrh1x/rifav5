@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronsDown, Heart, MessageCircle, Plus, Send, Sparkles, Square, Trash2, X } from 'lucide-react'
+import { ChevronsDown, Plus, Send, Sparkles, Square, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import {
   getAutoScrollState, startAutoScroll, stopAutoScroll,
@@ -9,7 +9,7 @@ import {
 } from '../lib/autoScroll'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
-import { POST_SELECT, type PostWithAuthor, type Profile, type StoryCommentWithAuthor, type StoryWithAuthor } from '../types/database'
+import { POST_SELECT, type PostWithAuthor, type Profile, type StoryWithAuthor } from '../types/database'
 import { bySuggestionRank, followPerson } from '../lib/follow'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
@@ -17,8 +17,7 @@ import type { ComposerMode } from '../components/PostComposer'
 // Composer (35KB + music picker) loads after first paint; the feed
 // itself is what people came for. Placeholder keeps layout stable.
 const PostComposer = lazy(() => import('../components/PostComposer'))
-import MusicSticker from '../components/MusicSticker'
-import { StoryHighlightAction } from '../components/StoryHighlights'
+import StoryViewer from '../components/StoryViewer'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 
@@ -88,66 +87,7 @@ function AutoScrollToggle() {
 function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
-  const queryClient = useQueryClient()
   const [viewing, setViewing] = useState<StoryWithAuthor | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [showVibeComments, setShowVibeComments] = useState(false)
-  const [vibeCommentText, setVibeCommentText] = useState('')
-
-  const { data: vibeLikes } = useQuery({
-    queryKey: ['story-likes', viewing?.id, user?.id],
-    enabled: !!viewing,
-    queryFn: async () => {
-      const { data } = await supabase.from('story_likes').select('user_id').eq('story_id', viewing!.id)
-      const rows = (data ?? []) as unknown as { user_id: string }[]
-      return { count: rows.length, mine: !!user && rows.some((r) => r.user_id === user.id) }
-    },
-  })
-
-  const { data: vibeComments } = useQuery({
-    queryKey: ['story-comments', viewing?.id],
-    enabled: !!viewing,
-    queryFn: async () => {
-      const { data, error: err } = await supabase
-        .from('story_comments')
-        .select('*, author:profiles!story_comments_user_id_fkey(*)')
-        .eq('story_id', viewing!.id)
-        .order('created_at', { ascending: true })
-        .limit(100)
-      if (err) throw err
-      return (data ?? []) as unknown as StoryCommentWithAuthor[]
-    },
-  })
-
-  async function toggleVibeLike() {
-    if (!requireAuth()) return
-    if (!user || !viewing) return
-    const { error: err } = vibeLikes?.mine
-      ? await supabase.from('story_likes').delete().eq('story_id', viewing.id).eq('user_id', user.id)
-      : await supabase.from('story_likes').insert({ story_id: viewing.id, user_id: user.id })
-    if (err) { setError(err.message); return }
-    void queryClient.invalidateQueries({ queryKey: ['story-likes', viewing.id] })
-  }
-
-  async function addVibeComment(e: FormEvent) {
-    e.preventDefault()
-    if (!requireAuth()) return
-    if (!user || !viewing || !vibeCommentText.trim()) return
-    const { error: err } = await supabase.from('story_comments').insert({
-      story_id: viewing.id, user_id: user.id, content: vibeCommentText.trim(),
-    })
-    if (err) { setError(err.message); return }
-    setVibeCommentText('')
-    void queryClient.invalidateQueries({ queryKey: ['story-comments', viewing.id] })
-  }
-
-  async function deleteVibeComment(commentId: string) {
-    if (!viewing) return
-    const { error: err } = await supabase.from('story_comments').delete().eq('id', commentId)
-    if (err) { setError(err.message); return }
-    void queryClient.invalidateQueries({ queryKey: ['story-comments', viewing.id] })
-  }
-
   const { data: stories } = useQuery({
     queryKey: ['stories'],
     queryFn: async () => {
@@ -163,8 +103,6 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   })
 
   async function openStory(story: StoryWithAuthor) {
-    setShowVibeComments(false)
-    setVibeCommentText('')
     setViewing(story)
     if (user && story.author_id !== user.id) {
       await supabase.from('story_views').upsert({ story_id: story.id, viewer_id: user.id })
@@ -196,96 +134,9 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
           <p className="self-center text-sm text-zinc-500">No Vibes yet today — be the first to share one!</p>
         )}
       </div>
-      {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
 
       {viewing && (
-        <div className="overlay-fade fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Vibe viewer">
-          <div className="modal-pop relative max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-[min(24rem,100vw)] overflow-y-auto rounded-3xl shadow-soft" style={{ background: viewing.background }}>
-            <button type="button" className="absolute right-3 top-3 z-10 rounded-full bg-black/40 p-1.5 text-white"
-              onClick={() => setViewing(null)} aria-label="Close Vibe">
-              <X className="h-5 w-5" />
-            </button>
-            <div className="flex items-center gap-2 p-4 text-white">
-              <Avatar profile={viewing.author} size="sm" />
-              <span className="font-semibold">{viewing.author.display_name}</span>
-              <span className="text-xs text-white/70">{viewing.view_count} views</span>
-            </div>
-            {viewing.media_type === 'image' && viewing.media_url
-              ? <img src={viewing.media_url} alt="" decoding="async" className="img-fade max-h-[55vh] w-full bg-black/20 object-cover" />
-              : <p className="flex min-h-64 items-center justify-center p-8 text-center text-2xl font-bold text-white">{viewing.text_content}</p>}
-            {viewing.music_url && (
-              <div className="flex justify-center bg-black/30 px-3 pt-3">
-                <MusicSticker key={viewing.id} url={viewing.music_url} title={viewing.music_title ?? 'Music'} artist={viewing.music_artist ?? 'Rifav Beats'} coverUrl={viewing.music_cover_url} startSec={viewing.music_start_sec ?? 0} volume={viewing.music_volume ?? 0.8} dark autoPlay />
-              </div>
-            )}
-            <div className="space-y-2 bg-black/30 p-3 text-white">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-medium transition hover:bg-white/25"
-                  aria-label={vibeLikes?.mine ? 'Unlike this Vibe' : 'Like this Vibe'}
-                  aria-pressed={!!vibeLikes?.mine}
-                  onClick={() => void toggleVibeLike()}
-                >
-                  <Heart className={`h-5 w-5 ${vibeLikes?.mine ? 'fill-red-400 text-red-400' : ''}`} />
-                  {vibeLikes?.count ?? 0}
-                </button>
-                <button
-                  type="button"
-                  className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-medium transition hover:bg-white/25"
-                  aria-label="View comments on this Vibe"
-                  aria-expanded={showVibeComments}
-                  onClick={() => setShowVibeComments(!showVibeComments)}
-                >
-                  <MessageCircle className="h-5 w-5" />
-                  {vibeComments?.length ?? 0}
-                </button>
-                {user?.id === viewing.author_id && (
-                  <StoryHighlightAction key={viewing.id} story={viewing} />
-                )}
-                <span className="ml-auto hidden text-xs text-white/70 sm:block">{viewing.view_count} views</span>
-              </div>
-              {showVibeComments && (
-                <div className="space-y-2">
-                  <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
-                    {vibeComments?.length === 0 && (
-                      <p className="text-sm text-white/70">No comments yet — say something kind.</p>
-                    )}
-                    {vibeComments?.map((c) => (
-                      <div key={c.id} className="flex items-start gap-2">
-                        <Avatar profile={c.author} size="xs" />
-                        <p className="min-w-0 flex-1 text-sm leading-snug">
-                          <strong>{c.author.display_name}</strong>{' '}
-                          <span className="text-white/85">{c.content}</span>
-                        </p>
-                        {(user?.id === c.user_id || user?.id === viewing.author_id) && (
-                          <button type="button" className="shrink-0 rounded-full bg-white/10 p-1" aria-label="Delete comment"
-                            onClick={() => void deleteVibeComment(c.id)}>
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                  <form onSubmit={addVibeComment} className="flex items-center gap-2">
-                    <label className="sr-only" htmlFor="vibe-comment">Comment on this Vibe</label>
-                    <input
-                      id="vibe-comment"
-                      className="min-w-0 flex-1 rounded-full bg-white/15 px-3.5 py-2 text-sm text-white placeholder:text-white/60 focus:outline-none"
-                      placeholder="Reply to this Vibe…"
-                      value={vibeCommentText}
-                      onChange={(e) => setVibeCommentText(e.target.value)}
-                      maxLength={500}
-                    />
-                    <button type="submit" className="btn-brand !p-2.5" aria-label="Send comment" disabled={!vibeCommentText.trim()}>
-                      <Send className="h-4 w-4" />
-                    </button>
-                  </form>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <StoryViewer story={viewing} author={viewing.author} onClose={() => setViewing(null)} />
       )}
     </section>
   )
