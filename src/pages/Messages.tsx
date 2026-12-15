@@ -17,6 +17,7 @@ import EmptyState from '../components/EmptyState'
 import { ChatListSkeleton } from '../components/Skeletons'
 import { Flag, MessageCircle } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
+import AnchoredMenu from '../components/AnchoredMenu'
 import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
 import { useCall } from '../context/CallContext'
 import { useGroupCall } from '../context/GroupCallContext'
@@ -80,6 +81,7 @@ const ConversationRow = memo(function ConversationRow({
 }) {
   const peer = peerOf(conv, myId)
   const title = titleOf(conv, myId)
+  const menuBtnRef = useRef<HTMLButtonElement>(null)
   return (
     <li className="relative flex items-center">
       <Link to={`/messages/${conv.id}`}
@@ -117,6 +119,7 @@ const ConversationRow = memo(function ConversationRow({
         </span>
       </Link>
       <button
+        ref={menuBtnRef}
         type="button"
         className="btn-ghost shrink-0 !p-1.5"
         aria-label={`Options for ${title}`}
@@ -126,11 +129,7 @@ const ConversationRow = memo(function ConversationRow({
       >
         <MoreHorizontal className="h-4 w-4" />
       </button>
-      {menuOpen && (
-        <>
-          <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
-            onClick={onCloseMenu} />
-          <div role="menu" className="glass modal-pop absolute right-1 top-11 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+      <AnchoredMenu anchorRef={menuBtnRef} open={menuOpen} onClose={onCloseMenu} label="Conversation options">
             <button
               type="button" role="menuitem"
               className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
@@ -141,9 +140,7 @@ const ConversationRow = memo(function ConversationRow({
             <p className="px-3 pb-1.5 pt-0.5 text-[11px] leading-snug text-zinc-500">
               Removes this chat from your list.
             </p>
-          </div>
-        </>
-      )}
+      </AnchoredMenu>
     </li>
   )
 })
@@ -264,6 +261,7 @@ export default function Messages() {
   const [voiceReset, setVoiceReset] = useState(0)
   const [sendingVoice, setSendingVoice] = useState(false)
   const [openMsgMenuId, setOpenMsgMenuId] = useState<string | null>(null)
+  const msgMenuBtnRef = useRef<HTMLButtonElement>(null)
   const [draft, setDraft] = useState('')
   const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [typingName, setTypingName] = useState<string | null>(null)
@@ -1122,18 +1120,13 @@ export default function Messages() {
                           </span>
                         )}
                         {!msg.is_deleted && (
-                          <button type="button" aria-label="Message options" aria-haspopup="menu" aria-expanded={menuOpen}
+                          <button ref={menuOpen ? msgMenuBtnRef : undefined} type="button" aria-label="Message options" aria-haspopup="menu" aria-expanded={menuOpen}
                             className={`absolute top-1 ${mine ? '-left-7' : '-right-7'} rounded-full p-1 text-zinc-400 transition hover:bg-zinc-200 hover:text-zinc-600 dark:hover:bg-zinc-800 ${menuOpen ? 'opacity-100' : 'opacity-0 focus:opacity-100 group-hover/row:opacity-100 max-sm:opacity-60'}`}
                             onClick={() => setOpenMsgMenuId(menuOpen ? null : msg.id)}>
                             <ChevronDown className="h-4 w-4" />
                           </button>
                         )}
-                        {menuOpen && (
-                          <>
-                            <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-20 cursor-default"
-                              onClick={() => setOpenMsgMenuId(null)} />
-                            <div role="menu" aria-label="Message options"
-                              className={`glass modal-pop absolute bottom-full z-30 mb-1 w-56 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700 ${mine ? 'right-0' : 'left-0'}`}>
+                        <AnchoredMenu anchorRef={msgMenuBtnRef} open={menuOpen} onClose={() => setOpenMsgMenuId(null)} align={mine ? 'right' : 'left'} width={224} label="Message options">
                               <div className="flex items-center justify-between px-1 py-1" role="group" aria-label="React to this message">
                                 {REACTION_EMOJIS.map((emoji) => {
                                   const active = msgReactions.some((r) => r.user_id === user.id && r.emoji === emoji)
@@ -1165,9 +1158,7 @@ export default function Messages() {
                                   <Trash2 className="h-4 w-4" /> Delete message
                                 </button>
                               )}
-                            </div>
-                          </>
-                        )}
+                        </AnchoredMenu>
                       </div>
                     </div>
                   </div>
