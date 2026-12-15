@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, Heart, MessageCircle, Send, Trash2, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -41,6 +42,7 @@ export default function StoryViewer({
   const [reply, setReply] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [portrait, setPortrait] = useState(true)
 
   const { data: likes } = useQuery({
     queryKey: ['story-likes', story.id, user?.id],
@@ -153,8 +155,8 @@ export default function StoryViewer({
 
   const hasImage = story.media_type === 'image' && !!story.media_url
 
-  return (
-    <div className="overlay-fade fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black sm:bg-black/90 sm:p-4"
+  return createPortal(
+    <div className="overlay-fade fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-black sm:bg-black/90 sm:p-4"
       role="dialog" aria-modal="true" aria-label={isOwn ? 'Your story' : `${author?.display_name ?? 'Story'}`}>
       {/* Blurred fill so tall phones / wide screens never show the app
           or hard black bars around the 9:16 story stage. */}
@@ -167,18 +169,19 @@ export default function StoryViewer({
       {/* Exact 9:16 stage: fills the phone width, height capped by the
           screen; on desktop a centered 9:16 card. */}
       <div
-        className="modal-pop relative flex h-[min(100dvh,177.78vw)] w-[min(100vw,56.25dvh)] min-w-0 flex-col overflow-hidden shadow-soft sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)] sm:rounded-3xl"
+        className="relative flex h-dvh w-full min-w-0 flex-col overflow-hidden sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)] sm:rounded-3xl"
         style={{ background: story.background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}
       >
         {hasImage && (
           <>
             {/* Blurred copy fills the stage behind non-9:16 photos… */}
-            <img src={story.media_url!} alt="" aria-hidden decoding="async"
-              className="absolute inset-0 h-full w-full scale-110 object-cover brightness-75 blur-2xl saturate-150" />
+            {!portrait && <img src={story.media_url!} alt="" aria-hidden decoding="async"
+              className="absolute inset-0 h-full w-full scale-110 object-cover brightness-75 blur-2xl saturate-150" />}
             {/* …and the real photo is contained, never cropped or cut.
                 A true 9:16 photo fills the stage edge to edge. */}
             <img src={story.media_url!} alt="" decoding="async"
-              className="absolute inset-0 h-full w-full object-contain" />
+              onLoad={(e) => setPortrait(e.currentTarget.naturalHeight >= e.currentTarget.naturalWidth)}
+              className={`absolute inset-0 h-full w-full ${portrait ? 'object-cover' : 'object-contain'}`} />
           </>
         )}
         <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/55 to-transparent" />
@@ -294,6 +297,7 @@ export default function StoryViewer({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

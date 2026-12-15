@@ -132,6 +132,7 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
   const items = useMemo(() => highlightItems(highlight), [highlight])
   const [index, setIndex] = useState(0)
   const [paused, setPaused] = useState(false)
+  const [hlPortrait, setHlPortrait] = useState(true)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const item = items[Math.min(index, items.length - 1)]
@@ -182,16 +183,16 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
   const prev = () => setIndex(Math.max(index - 1, 0))
 
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 p-3" role="dialog" aria-modal="true" aria-label={`Highlight: ${highlight.title}`}>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black sm:bg-black/90 sm:p-3" role="dialog" aria-modal="true" aria-label={`Highlight: ${highlight.title}`}>
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
       <div
-        className="modal-pop relative flex aspect-[9/16] max-h-[92dvh] w-full min-w-0 max-w-[min(24rem,100vw)] select-none flex-col overflow-hidden rounded-3xl shadow-soft"
+        className="relative flex h-dvh w-full min-w-0 select-none flex-col overflow-hidden sm:aspect-[9/16] sm:h-auto sm:max-h-[92dvh] sm:max-w-[min(24rem,100vw)] sm:rounded-3xl"
         style={{ background: item.background ?? GRADIENT }}
         onPointerDown={() => setPaused(true)}
         onPointerUp={() => setPaused(false)}
         onPointerLeave={() => setPaused(false)}
       >
-        {item.media_url && <img src={item.media_url} alt="" className="absolute inset-0 h-full w-full object-cover" draggable={false} />}
+        {item.media_url && <><img src={item.media_url} alt="" aria-hidden className="absolute inset-0 h-full w-full scale-110 object-cover brightness-75 blur-2xl saturate-150" draggable={false} /><img key={index} src={item.media_url} alt="" onLoad={(e)=>setHlPortrait(e.currentTarget.naturalHeight>=e.currentTarget.naturalWidth)} className={`absolute inset-0 h-full w-full ${hlPortrait?'object-cover':'object-contain'}`} draggable={false} /></>}
         <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
 
         {/* Progress bars */}
