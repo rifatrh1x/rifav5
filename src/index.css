@@ -1,5 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&display=swap');
-
+/* Sora font loads via <link> in index.html (parallel, not render-blocking @import). */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -89,6 +88,12 @@
 .page-enter {
   animation: page-enter .3s ease backwards; /* backwards, not both: a retained transform makes this wrapper the containing block for position:fixed children, pushing bottom-sheet modals (music picker) to the bottom of the whole page, off-screen on phones */
 }
+/* Post entrance (was framer-motion; CSS keeps the same feel for ~0KB). */
+@keyframes post-enter {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+.post-enter { animation: post-enter .25s ease-out backwards; }
 /* Dialogs, sheets and menus pop instead of appearing abruptly. */
 .modal-pop {
   animation: modal-pop .18s ease-out both;
