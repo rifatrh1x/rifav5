@@ -55,6 +55,7 @@ export interface Post {
   music_artist: string | null
   music_start_sec: number | null
   music_volume: number | null
+  music_cover_url: string | null
   scheduled_for: string | null
   published_at: string
   edited_at: string | null
@@ -130,6 +131,7 @@ export interface Story {
   music_artist: string | null
   music_start_sec: number | null
   music_volume: number | null
+  music_cover_url: string | null
   expires_at: string
   created_at: string
 }
