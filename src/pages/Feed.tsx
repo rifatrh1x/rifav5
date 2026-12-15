@@ -196,7 +196,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
 
       {viewing && (
         <div className="overlay-fade fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Vibe viewer">
-          <div className="modal-pop relative w-full max-w-sm overflow-hidden rounded-3xl shadow-soft" style={{ background: viewing.background }}>
+          <div className="modal-pop relative w-full min-w-0 max-w-[min(24rem,100vw)] overflow-hidden rounded-3xl shadow-soft" style={{ background: viewing.background }}>
             <button type="button" className="absolute right-3 top-3 z-10 rounded-full bg-black/40 p-1.5 text-white"
               onClick={() => setViewing(null)} aria-label="Close Vibe">
               <X className="h-5 w-5" />

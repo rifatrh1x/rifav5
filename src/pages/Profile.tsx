@@ -967,7 +967,7 @@ function FollowListModal({
       aria-label={`${title} of ${profile.display_name}`}
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div className="card modal-pop w-full max-w-md overflow-hidden p-0">
+      <div className="card modal-pop w-full min-w-0 max-w-[min(28rem,100vw)] overflow-hidden p-0">
         <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <h2 className="font-bold">{title}</h2>
           <button type="button" className="btn-ghost !px-2" onClick={onClose} aria-label="Close list">
@@ -1113,7 +1113,7 @@ function StoryViewer({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label={title}>
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
       <div
-        className="modal-pop relative flex aspect-[9/16] max-h-[85vh] w-full max-w-sm flex-col overflow-hidden rounded-3xl shadow-soft"
+        className="modal-pop relative flex aspect-[9/16] max-h-[85vh] w-full min-w-0 max-w-[min(24rem,100vw)] flex-col overflow-hidden rounded-3xl shadow-soft"
         style={{ background: background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}
       >
         {mediaUrl && <img src={mediaUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />}
@@ -1189,7 +1189,7 @@ function HighlightPicker({
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="New story highlight">
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="glass modal-pop relative max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
+      <div className="glass modal-pop relative max-h-[88vh] w-full min-w-0 max-w-[min(28rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-base font-bold">New highlight</h2>
           <button type="button" className="btn-ghost !p-2" aria-label="Close" onClick={onClose}>

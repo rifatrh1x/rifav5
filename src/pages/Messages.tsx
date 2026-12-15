@@ -1309,7 +1309,7 @@ function ChatInfo({
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="Chat settings">
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="glass modal-pop relative max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
+      <div className="glass modal-pop relative max-h-[88vh] w-full min-w-0 max-w-[min(28rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-base font-bold">{isGroup ? 'Group settings' : 'Chat settings'}</h2>
           <button type="button" className="btn-ghost !p-2" aria-label="Close chat settings" onClick={onClose}>
