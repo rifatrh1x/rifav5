@@ -108,6 +108,11 @@ export default function Admin() {
       if (report.post_id) {
         const { error: err } = await supabase.from('posts').delete().eq('id', report.post_id)
         if (err) throw err
+      } else if (report.music_track_id || report.music_url) {
+        const { error: err } = await supabase.rpc('admin_remove_music', {
+          p_track_id: report.music_track_id, p_music_url: report.music_url,
+        })
+        if (err) throw err
       } else if (report.comment_id) {
         const { error: err } = await supabase.from('comments').delete().eq('id', report.comment_id)
         if (err) throw err
@@ -273,19 +278,26 @@ export default function Admin() {
                 </Link>
               </p>
             )}
+            {(report.music_title || report.music_url) && (
+              <div className="rounded-2xl border border-zinc-200 p-3 text-sm dark:border-zinc-800">
+                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">Reported song</p>
+                <p className="font-semibold">{report.music_title ?? 'Unknown song'}</p>
+                {report.music_url && <audio controls preload="none" src={report.music_url} className="mt-2 w-full" />}
+              </div>
+            )}
             {report.group && (
               <p className="text-sm">Reported group: <strong>{report.group.name}</strong></p>
             )}
 
             <div className="flex flex-wrap gap-2">
-              {(report.post_id || report.comment_id) && report.status !== 'actioned' && (
+              {(report.post_id || report.comment_id || report.music_track_id || report.music_url) && report.status !== 'actioned' && (
                 <button
                   type="button"
                   className="rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-600 disabled:opacity-50"
                   disabled={deleteContent.isPending}
                   onClick={() => deleteContent.mutate(report)}
                 >
-                  <span className="flex items-center gap-1.5"><Trash2 className="h-4 w-4" /> Delete {report.post_id ? 'post' : 'comment'}</span>
+                  <span className="flex items-center gap-1.5"><Trash2 className="h-4 w-4" /> Delete {report.post_id ? 'post' : report.music_track_id || report.music_url ? 'song everywhere' : 'comment'}</span>
                 </button>
               )}
               {report.status === 'open' && (

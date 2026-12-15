@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-const UPDATED = 'December 11, 2026'
+const UPDATED = 'December 15, 2026'
 
 function LegalShell({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
   return (
@@ -19,6 +19,7 @@ function LegalShell({ title, intro, children }: { title: string; intro: string; 
           <Link to="/privacy" className="text-brand-violet hover:underline">Privacy Policy</Link>
           <Link to="/terms" className="text-brand-violet hover:underline">Terms of Service</Link>
           <Link to="/guidelines" className="text-brand-violet hover:underline">Community Guidelines</Link>
+          <Link to="/copyright" className="text-brand-violet hover:underline">Copyright</Link>
           <Link to="/delete-account" className="text-brand-violet hover:underline">Delete your account</Link>
           <Link to="/login" className="text-brand-violet hover:underline">Log in</Link>
         </nav>
@@ -95,6 +96,9 @@ export function TermsOfService() {
       <Section heading="2. Your content">
         <p>You own the content you post. By posting it on Rifav, you grant us a non-exclusive, worldwide, royalty-free licence to store, display and distribute it within Rifav — only as needed to operate the service and only to the audience you selected. You can delete your content at any time, which ends the licence for future display. You are responsible for having the rights to everything you post.</p>
       </Section>
+      <Section heading="2a. Music and uploaded audio">
+        <p>Rifav's built-in music library is original, royalty-free music made for Rifav. Songs in the Community library and "Original audio" are uploaded by users. Only upload music or audio you created yourself or have permission to share, and always credit the real artist. Uploading someone else's song without permission breaks these terms: we may remove the song everywhere it is used, and repeat infringers lose their accounts. Anyone can report a song in the app (tap the song, then Report), and rights holders can request removal on our <Link to="/copyright" className="text-brand-violet hover:underline">Copyright page</Link>.</p>
+      </Section>
       <Section heading="3. Acceptable use">
         <p>You agree not to: break the law; harass, threaten or impersonate others; post content described in our Community Guidelines as disallowed; spam, scam or phish; upload malware; scrape or bulk-collect data; interfere with the service or its security; or create accounts to evade a ban. Automated access is allowed only where we expressly permit it.</p>
       </Section>
@@ -139,7 +143,7 @@ export function CommunityGuidelines() {
         <p>Group owners and moderators set additional rules for their spaces and may approve posts, remove members or ban repeat offenders. Anonymous Confessions hide your name from members, not from moderators — the same rules apply.</p>
       </Section>
       <Section heading="How enforcement works">
-        <p>Anyone can report a post, comment, profile or group. Administrators review reports and may remove content, issue a warning, or suspend the account depending on severity and history. Repeat or severe violations lead to permanent removal. If you believe a decision was wrong, you may appeal by creating a new report explaining why, and a different review will be made where possible.</p>
+        <p>Anyone can report a post, comment, profile, group or song (tap the song, then Report). Copyright reports are reviewed and infringing songs are removed everywhere they are used. Administrators review reports and may remove content, issue a warning, or suspend the account depending on severity and history. Repeat or severe violations lead to permanent removal. If you believe a decision was wrong, you may appeal by creating a new report explaining why, and a different review will be made where possible.</p>
       </Section>
       <Section heading="A note on kindness">
         <p>Behind every profile is a person. Disagree with ideas, not people; assume good faith; and remember that a kind comment can make someone's whole day. That's the vibe Rifav is here for.</p>
@@ -176,6 +180,28 @@ export function DeleteAccountPage() {
       </Section>
       <Section heading="Before you delete">
         <p>If you want a copy of your data first, use <strong>Settings → Account → Download my data</strong> in the app before deleting.</p>
+      </Section>
+    </LegalShell>
+  )
+}
+
+/** Copyright / takedown contact — Play UGC + copyright policy. */
+export function CopyrightPage() {
+  return (
+    <LegalShell
+      title="Copyright & takedown"
+      intro="Rifav respects creators' rights. The built-in music library is original and royalty-free. Community songs and Original audio are uploaded by users, who must own or have permission for what they upload and credit the real artist."
+    >
+      <Section heading="Report a song in the app (fastest)">
+        <p>Tap the song on any post, story or Reel to open its audio page, then tap <strong>Report</strong> and choose "Copyright / music rights". Moderators review reports and remove infringing songs everywhere they are used.</p>
+      </Section>
+      <Section heading="Rights holders: request a takedown by email">
+        <p>Email <a className="text-brand-violet hover:underline" href="mailto:rifathosen24x@gmail.com?subject=Rifav%20copyright%20takedown%20request">rifathosen24x@gmail.com</a> with the subject "Rifav copyright takedown request" and include:</p>
+        <p>1. Your name and contact email. 2. The work you own (song title and artist). 3. A link to the Rifav post/song, or the song title and the username who uploaded it. 4. A statement that you own the rights or act for the owner, and that the use is not authorised. 5. Your electronic signature (typing your full name is enough).</p>
+        <p>We normally review and act within 7 days, remove infringing audio everywhere it is used, and tell the uploader. Repeat infringers lose their accounts.</p>
+      </Section>
+      <Section heading="If your song was removed by mistake">
+        <p>Reply to the removal notice or email the same address explaining your rights (for example, it is your own recording). We will re-review and restore it if the claim was wrong.</p>
       </Section>
     </LegalShell>
   )
