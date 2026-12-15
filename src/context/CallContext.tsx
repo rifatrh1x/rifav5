@@ -5,7 +5,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import { useAuth } from './AuthContext'
 import {
-  ICE_SERVERS, RING_TIMEOUT_MS, getCallMedia, mediaErrorMessage, ringtone,
+  ICE_SERVERS, RING_TIMEOUT_MS, getCallMedia, getCameraTrack, mediaErrorMessage, ringtone,
   type CallKind, type CallPeer,
 } from '../lib/calls'
 import type { CallRow, CallStatus } from '../types/database'
@@ -34,6 +34,7 @@ export type CallPhase = 'idle' | 'outgoing' | 'incoming' | 'connecting' | 'in-ca
 interface SignalPayload {
   callId: string
   kind?: CallKind
+  cameraOn?: boolean
   from?: CallPeer
   sdp?: RTCSessionDescriptionInit
   candidate?: RTCIceCandidateInit
@@ -47,6 +48,12 @@ interface CallState {
   remoteStream: MediaStream | null
   muted: boolean
   cameraOff: boolean
+  /** Peer's camera is currently sending video. */
+  remoteCameraOn: boolean
+  /** Camera switch (voice<->video) is in flight. */
+  switchingCamera: boolean
+  /** Transient in-call notice (e.g. camera permission denied). */
+  callNotice: string | null
   speakerOn: boolean
   elapsedSec: number
   reconnecting: boolean
@@ -56,7 +63,11 @@ interface CallState {
   declineCall: () => void
   endCall: () => void
   toggleMute: () => void
+  /** Turn own camera on/off. In a voice call this upgrades to video;
+   *  turning it off in a video call downgrades own side to voice. */
   toggleCamera: () => void
+  /** Explicit voice<->video switch (same as toggleCamera, named for UI). */
+  switchCallKind: () => void
   toggleSpeaker: () => void
   remoteAudioRef: React.RefObject<HTMLAudioElement>
 }
@@ -105,6 +116,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null)
   const [muted, setMuted] = useState(false)
   const [cameraOff, setCameraOff] = useState(false)
+  const [remoteCameraOn, setRemoteCameraOn] = useState(false)
+  const [switchingCamera, setSwitchingCamera] = useState(false)
+  const [callNotice, setCallNotice] = useState<string | null>(null)
   const [speakerOn, setSpeakerOn] = useState(true)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [reconnecting, setReconnecting] = useState(false)
@@ -128,10 +142,30 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const connectTimerRef = useRef<number | null>(null)
   const endedTimerRef = useRef<number | null>(null)
   const remoteAudioRef = useRef<HTMLAudioElement>(null)
+  const videoSenderRef = useRef<RTCRtpSender | null>(null)
+  const localCameraOnRef = useRef(false)
+  const remoteCameraOnRef = useRef(false)
+  const makingOfferRef = useRef(false)
+  const switchingRef = useRef(false)
+  const noticeTimerRef = useRef<number | null>(null)
 
   const setPhaseBoth = useCallback((p: CallPhase) => {
     phaseRef.current = p
     setPhase(p)
+  }, [])
+
+  /** kind = video while either side's camera is on (once connected). */
+  const syncKind = useCallback(() => {
+    if (phaseRef.current === 'outgoing' || phaseRef.current === 'incoming') return
+    const next: CallKind = localCameraOnRef.current || remoteCameraOnRef.current ? 'video' : 'voice'
+    kindRef.current = next
+    setKind(next)
+  }, [])
+
+  const showNotice = useCallback((message: string) => {
+    setCallNotice(message)
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = window.setTimeout(() => setCallNotice(null), 4000)
   }, [])
 
   const cleanupMedia = useCallback(() => {
@@ -154,6 +188,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setRemoteStream(null)
     pcRef.current?.close()
     pcRef.current = null
+    videoSenderRef.current = null
+    localCameraOnRef.current = false
+    remoteCameraOnRef.current = false
+    makingOfferRef.current = false
+    switchingRef.current = false
+    setRemoteCameraOn(false)
+    setSwitchingCamera(false)
+    setCallNotice(null)
     if (callChannelRef.current) {
       void supabase.removeChannel(callChannelRef.current)
       callChannelRef.current = null
@@ -213,12 +255,29 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const createPeerConnection = useCallback((stream: MediaStream) => {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS })
     pcRef.current = pc
-    stream.getTracks().forEach((track) => pc.addTrack(track, stream))
+    stream.getTracks().forEach((track) => {
+      const sender = pc.addTrack(track, stream)
+      if (track.kind === 'video') videoSenderRef.current = sender
+    })
     pc.ontrack = (event) => {
+      const track = event.track
+      if (track.kind === 'video') {
+        const updateRemoteCamera = () => {
+          const on = track.readyState === 'live' && !track.muted
+          remoteCameraOnRef.current = on
+          setRemoteCameraOn(on)
+          syncKind()
+        }
+        track.onunmute = updateRemoteCamera
+        track.onmute = updateRemoteCamera
+        track.onended = updateRemoteCamera
+        updateRemoteCamera()
+      }
       setRemoteStream((prev) => {
-        const next = prev ? new MediaStream(prev.getTracks()) : new MediaStream()
-        if (!next.getTracks().some((t) => t.id === event.track.id)) next.addTrack(event.track)
-        return next
+        const tracks = (prev?.getTracks() ?? []).filter(
+          (t) => t.id !== track.id && t.readyState === 'live',
+        )
+        return new MediaStream([...tracks, track])
       })
     }
     pc.onicecandidate = (event) => {
@@ -251,7 +310,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
     }
     return pc
-  }, [finish, setPhaseBoth, signal])
+  }, [finish, setPhaseBoth, signal, syncKind])
+
+  /** Send an offer (initial connect or renegotiation for added video). */
+  const negotiate = useCallback(async () => {
+    const pc = pcRef.current
+    const callId = callIdRef.current
+    if (!pc || !callId || makingOfferRef.current) return
+    try {
+      makingOfferRef.current = true
+      await pc.setLocalDescription(await pc.createOffer())
+      if (pc.localDescription) signal('offer', { callId, sdp: pc.localDescription.toJSON() })
+    } catch {
+      /* signalingState race — the peer's next signal resyncs */
+    } finally {
+      makingOfferRef.current = false
+    }
+  }, [signal])
 
   const joinCallChannel = useCallback((callId: string) => {
     const channel = supabase.channel(`call-${callId}`, {
@@ -272,43 +347,38 @@ export function CallProvider({ children }: { children: ReactNode }) {
           void updateCallRow(callId, { status: 'failed', ended_at: new Date().toISOString() })
           finish('Call could not connect. Check both connections and try again.')
         }, 30_000)
-        try {
-          if (!offerSentRef.current) {
-            const offer = await pc.createOffer()
-            await pc.setLocalDescription(offer)
-            offerSentRef.current = true
-          }
-          if (pc.localDescription) {
-            signal('offer', { callId, sdp: pc.localDescription.toJSON() })
-          }
-        } catch {
-          finish('Call could not start. Please try again.')
-        }
+        offerSentRef.current = true
+        await negotiate()
       })
       .on('broadcast', { event: 'offer' }, async ({ payload }) => {
         const p = payload as SignalPayload
-        if (p.callId !== callIdRef.current || roleRef.current !== 'callee' || !p.sdp) return
+        if (p.callId !== callIdRef.current || !p.sdp) return
         const pc = pcRef.current
-        if (!pc || pc.remoteDescription) return
+        if (!pc) return
         if (readyTimerRef.current !== null) {
           window.clearInterval(readyTimerRef.current)
           readyTimerRef.current = null
         }
+        // Perfect negotiation: callee is polite and rolls back on glare
+        // (both sides switching to video at once); caller ignores.
+        const polite = roleRef.current === 'callee'
+        const collision = makingOfferRef.current || pc.signalingState !== 'stable'
+        if (collision && !polite) return
         try {
+          if (collision) await pc.setLocalDescription({ type: 'rollback' })
           await pc.setRemoteDescription(p.sdp)
           await flushIce()
-          const answer = await pc.createAnswer()
-          await pc.setLocalDescription(answer)
-          signal('answer', { callId, sdp: answer })
+          await pc.setLocalDescription(await pc.createAnswer())
+          if (pc.localDescription) signal('answer', { callId, sdp: pc.localDescription.toJSON() })
         } catch {
-          finish('Call could not connect. Please try again.')
+          if (phaseRef.current === 'connecting') finish('Call could not connect. Please try again.')
         }
       })
       .on('broadcast', { event: 'answer' }, async ({ payload }) => {
         const p = payload as SignalPayload
-        if (p.callId !== callIdRef.current || roleRef.current !== 'caller' || !p.sdp) return
+        if (p.callId !== callIdRef.current || !p.sdp) return
         const pc = pcRef.current
-        if (!pc || pc.remoteDescription) return
+        if (!pc || pc.signalingState !== 'have-local-offer') return
         if (readyTimerRef.current !== null) {
           window.clearInterval(readyTimerRef.current)
           readyTimerRef.current = null
@@ -317,8 +387,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
           await pc.setRemoteDescription(p.sdp)
           await flushIce()
         } catch {
-          finish('Call could not connect. Please try again.')
+          if (phaseRef.current === 'connecting') finish('Call could not connect. Please try again.')
         }
+      })
+      .on('broadcast', { event: 'camera' }, ({ payload }) => {
+        const p = payload as SignalPayload
+        if (p.callId !== callIdRef.current || typeof p.cameraOn !== 'boolean') return
+        remoteCameraOnRef.current = p.cameraOn
+        setRemoteCameraOn(p.cameraOn)
+        syncKind()
       })
       .on('broadcast', { event: 'ice' }, async ({ payload }) => {
         const p = payload as SignalPayload
@@ -343,7 +420,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           for (const s of queued) void channel.send({ type: 'broadcast', event: s.event, payload: s.payload })
         }
       })
-  }, [finish, flushIce, setPhaseBoth, signal])
+  }, [finish, flushIce, negotiate, setPhaseBoth, signal, syncKind])
 
   const startCall = useCallback(async (target: CallPeer, callKind: CallKind) => {
     if (!user || !profile || (phaseRef.current !== 'idle' && phaseRef.current !== 'ended')) return
@@ -364,6 +441,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
     localStreamRef.current = stream
     setLocalStream(stream)
+    localCameraOnRef.current = callKind === 'video'
+    setCameraOff(callKind !== 'video')
 
     const { data, error } = await supabase
       .from('calls')
@@ -415,6 +494,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
     localStreamRef.current = stream
     setLocalStream(stream)
+    localCameraOnRef.current = kindRef.current === 'video'
+    setCameraOff(kindRef.current !== 'video')
     createPeerConnection(stream)
     joinCallChannel(callId)
     answeredAtRef.current = Date.now()
@@ -468,12 +549,64 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setMuted(!track.enabled)
   }, [])
 
+  /**
+   * Camera on/off = voice<->video switch for own side.
+   * OFF: replaceTrack(null) + stop the track (camera light really goes
+   * out; peer's video track mutes). ON: acquire a FRESH camera track —
+   * re-enabling the old one is what left the black preview — and
+   * replaceTrack it in; if this call started as voice (no video sender
+   * yet) addTrack + renegotiate so the peer receives the new m-line.
+   */
+  const setCamera = useCallback(async (on: boolean) => {
+    const pc = pcRef.current
+    const stream = localStreamRef.current
+    const callId = callIdRef.current
+    if (!pc || !stream || !callId || switchingRef.current) return
+    if (on === localCameraOnRef.current) return
+    switchingRef.current = true
+    setSwitchingCamera(true)
+    try {
+      const audioTracks = stream.getAudioTracks()
+      if (on) {
+        const track = await getCameraTrack()
+        if (callIdRef.current !== callId || pcRef.current !== pc) { track.stop(); return }
+        if (videoSenderRef.current) {
+          await videoSenderRef.current.replaceTrack(track)
+        } else {
+          videoSenderRef.current = pc.addTrack(track, stream)
+          await negotiate()
+        }
+        const next = new MediaStream([...audioTracks, track])
+        localStreamRef.current = next
+        setLocalStream(next)
+        localCameraOnRef.current = true
+        setCameraOff(false)
+      } else {
+        stream.getVideoTracks().forEach((t) => t.stop())
+        if (videoSenderRef.current) {
+          try { await videoSenderRef.current.replaceTrack(null) } catch { /* sender gone */ }
+        }
+        const next = new MediaStream(audioTracks)
+        localStreamRef.current = next
+        setLocalStream(next)
+        localCameraOnRef.current = false
+        setCameraOff(true)
+      }
+      syncKind()
+      signal('camera', { callId, cameraOn: on })
+    } catch (err) {
+      showNotice(mediaErrorMessage(err, 'video'))
+    } finally {
+      switchingRef.current = false
+      setSwitchingCamera(false)
+    }
+  }, [negotiate, showNotice, signal, syncKind])
+
   const toggleCamera = useCallback(() => {
-    const track = localStreamRef.current?.getVideoTracks()[0]
-    if (!track) return
-    track.enabled = !track.enabled
-    setCameraOff(!track.enabled)
-  }, [])
+    void setCamera(!localCameraOnRef.current)
+  }, [setCamera])
+
+  const switchCallKind = toggleCamera
 
   const toggleSpeaker = useCallback(() => {
     setSpeakerOn((prev) => {
@@ -521,6 +654,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       kindRef.current = payload.kind ?? 'voice'
       setKind(payload.kind ?? 'voice')
       roleRef.current = 'callee'
+      setCameraOff((payload.kind ?? 'voice') !== 'video')
       setPhaseBoth('incoming')
       ringtone.start('incoming')
       ringTimerRef.current = window.setTimeout(() => {
@@ -614,9 +748,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     <CallContext.Provider
       value={{
         phase, peer, kind, localStream, remoteStream, muted, cameraOff,
+        remoteCameraOn, switchingCamera, callNotice,
         speakerOn, elapsedSec, reconnecting, endedMessage,
         startCall, acceptCall, declineCall, endCall,
-        toggleMute, toggleCamera, toggleSpeaker, remoteAudioRef,
+        toggleMute, toggleCamera, switchCallKind, toggleSpeaker, remoteAudioRef,
       }}
     >
       {children}

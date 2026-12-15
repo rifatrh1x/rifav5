@@ -5,7 +5,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import { useAuth } from './AuthContext'
 import {
-  ICE_SERVERS, RING_TIMEOUT_MS, getCallMedia, mediaErrorMessage, ringtone,
+  ICE_SERVERS, RING_TIMEOUT_MS, getCallMedia, getCameraTrack, mediaErrorMessage, ringtone,
   type CallKind, type CallPeer,
 } from '../lib/calls'
 
@@ -29,6 +29,7 @@ export interface GroupParticipant {
   peer: CallPeer
   stream: MediaStream | null
   connected: boolean
+  cameraOn: boolean
 }
 
 interface GroupSignal {
@@ -40,6 +41,7 @@ interface GroupSignal {
   host?: CallPeer
   sdp?: RTCSessionDescriptionInit
   candidate?: RTCIceCandidateInit
+  cameraOn?: boolean
 }
 
 interface GroupCallState {
@@ -51,6 +53,8 @@ interface GroupCallState {
   localStream: MediaStream | null
   muted: boolean
   cameraOff: boolean
+  switchingCamera: boolean
+  callNotice: string | null
   elapsedSec: number
   endedMessage: string | null
   startGroupCall: (opts: {
@@ -101,6 +105,8 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
   const [localStream, setLocalStream] = useState<MediaStream | null>(null)
   const [muted, setMuted] = useState(false)
   const [cameraOff, setCameraOff] = useState(false)
+  const [switchingCamera, setSwitchingCamera] = useState(false)
+  const [callNotice, setCallNotice] = useState<string | null>(null)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [endedMessage, setEndedMessage] = useState<string | null>(null)
 
@@ -118,6 +124,11 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
   const ringTimerRef = useRef<number | null>(null)
   const endedTimerRef = useRef<number | null>(null)
   const helloTimerRef = useRef<number | null>(null)
+  const videoSendersRef = useRef(new Map<string, RTCRtpSender>())
+  const makingOfferRef = useRef(new Set<string>())
+  const localCameraOnRef = useRef(false)
+  const switchingRef = useRef(false)
+  const noticeTimerRef = useRef<number | null>(null)
 
   const setPhaseBoth = useCallback((p: GroupCallPhase) => {
     phaseRef.current = p
@@ -133,7 +144,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     setParticipants((prev) => {
       const byId = new Map(prev.map((p) => [p.peer.id, p]))
       return [...peersRef.current.values()].map((peer) => byId.get(peer.id) ?? {
-        peer, stream: null, connected: false,
+        peer, stream: null, connected: false, cameraOn: false,
       })
     })
   }, [])
@@ -147,6 +158,12 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     setLocalStream(null)
     pcsRef.current.forEach((pc) => pc.close())
     pcsRef.current.clear()
+    videoSendersRef.current.clear()
+    makingOfferRef.current.clear()
+    localCameraOnRef.current = false
+    switchingRef.current = false
+    setSwitchingCamera(false)
+    setCallNotice(null)
     peersRef.current.clear()
     pendingIceRef.current.clear()
     setParticipants([])
@@ -180,6 +197,40 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     void channel.send({ type: 'broadcast', event, payload })
   }, [])
 
+  const showNotice = useCallback((message: string) => {
+    setCallNotice(message)
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = window.setTimeout(() => setCallNotice(null), 4000)
+  }, [])
+
+  /** kind = video while anyone's camera is on (once in the room). */
+  const syncKind = useCallback((anyRemoteOn?: boolean) => {
+    if (phaseRef.current !== 'in-call') return
+    setParticipants((prev) => {
+      const remoteOn = anyRemoteOn ?? prev.some((x) => x.cameraOn)
+      const next: CallKind = localCameraOnRef.current || remoteOn ? 'video' : 'voice'
+      kindRef.current = next
+      setKind(next)
+      return prev
+    })
+  }, [])
+
+  const negotiate = useCallback(async (peerId: string) => {
+    const pc = pcsRef.current.get(peerId)
+    const roomId = roomIdRef.current
+    const myPeer = me()
+    if (!pc || !roomId || !myPeer || makingOfferRef.current.has(peerId)) return
+    try {
+      makingOfferRef.current.add(peerId)
+      await pc.setLocalDescription(await pc.createOffer())
+      if (pc.localDescription) {
+        signal('g-offer', { roomId, from: myPeer, to: peerId, sdp: pc.localDescription.toJSON() })
+      }
+    } catch { /* glare resyncs on next signal */ } finally {
+      makingOfferRef.current.delete(peerId)
+    }
+  }, [me, signal])
+
   const flushIce = useCallback(async (peerId: string) => {
     const pc = pcsRef.current.get(peerId)
     if (!pc || !pc.remoteDescription) return
@@ -191,6 +242,8 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
   const dropPeer = useCallback((peerId: string) => {
     pcsRef.current.get(peerId)?.close()
     pcsRef.current.delete(peerId)
+    videoSendersRef.current.delete(peerId)
+    makingOfferRef.current.delete(peerId)
     peersRef.current.delete(peerId)
     pendingIceRef.current.delete(peerId)
     setParticipants((prev) => prev.filter((p) => p.peer.id !== peerId))
@@ -207,14 +260,30 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     pcsRef.current.set(peer.id, pc)
     peersRef.current.set(peer.id, peer)
     syncParticipants()
-    stream.getTracks().forEach((track) => pc.addTrack(track, stream))
+    stream.getTracks().forEach((track) => {
+      const sender = pc.addTrack(track, stream)
+      if (track.kind === 'video') videoSendersRef.current.set(peer.id, sender)
+    })
     pc.ontrack = (event) => {
-      setParticipants((prev) => prev.map((p) => {
+      const track = event.track
+      const apply = () => setParticipants((prev) => prev.map((p) => {
         if (p.peer.id !== peer.id) return p
-        const next = p.stream ? new MediaStream(p.stream.getTracks()) : new MediaStream()
-        if (!next.getTracks().some((t) => t.id === event.track.id)) next.addTrack(event.track)
-        return { ...p, stream: next }
+        const tracks = (p.stream?.getTracks() ?? []).filter(
+          (t) => t.id !== track.id && t.readyState === 'live',
+        )
+        return {
+          ...p,
+          stream: new MediaStream([...tracks, track]),
+          cameraOn: track.kind === 'video'
+            ? track.readyState === 'live' && !track.muted : p.cameraOn,
+        }
       }))
+      if (track.kind === 'video') {
+        track.onunmute = () => { apply(); syncKind(true) }
+        track.onmute = apply
+        track.onended = apply
+      }
+      apply()
     }
     pc.onicecandidate = (event) => {
       if (event.candidate) {
@@ -229,7 +298,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
       if (state === 'failed' || state === 'closed') dropPeer(peer.id)
     }
     return pc
-  }, [dropPeer, me, signal, syncParticipants])
+  }, [dropPeer, me, signal, syncKind, syncParticipants])
 
   const joinRoom = useCallback((roomId: string) => {
     const channel = supabase.channel(`group-call-${roomId}`, {
@@ -246,33 +315,33 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
           return
         }
         const pc = createPc(p.from)
-        const myPeer = me()
-        if (!pc || !myPeer) return
-        try {
-          const offer = await pc.createOffer()
-          await pc.setLocalDescription(offer)
-          signal('g-offer', { roomId, from: myPeer, to: p.from.id, sdp: offer })
-        } catch { /* peer will re-hello */ }
+        if (!pc) return
+        await negotiate(p.from.id)
       })
       .on('broadcast', { event: 'g-offer' }, async ({ payload }) => {
         const p = payload as GroupSignal
         if (p.roomId !== roomIdRef.current || !p.from || p.to !== user?.id || !p.sdp) return
         const pc = createPc(p.from)
         const myPeer = me()
-        if (!pc || !myPeer) return
+        if (!pc || !myPeer || !user) return
+        const polite = user.id < p.from.id
+        const collision = makingOfferRef.current.has(p.from.id) || pc.signalingState !== 'stable'
+        if (collision && !polite) return
         try {
+          if (collision) await pc.setLocalDescription({ type: 'rollback' })
           await pc.setRemoteDescription(p.sdp)
           await flushIce(p.from.id)
-          const answer = await pc.createAnswer()
-          await pc.setLocalDescription(answer)
-          signal('g-answer', { roomId, from: myPeer, to: p.from.id, sdp: answer })
+          await pc.setLocalDescription(await pc.createAnswer())
+          if (pc.localDescription) {
+            signal('g-answer', { roomId, from: myPeer, to: p.from.id, sdp: pc.localDescription.toJSON() })
+          }
         } catch { /* ignore stale offer */ }
       })
       .on('broadcast', { event: 'g-answer' }, async ({ payload }) => {
         const p = payload as GroupSignal
         if (p.roomId !== roomIdRef.current || !p.from || p.to !== user?.id || !p.sdp) return
         const pc = pcsRef.current.get(p.from.id)
-        if (!pc || pc.remoteDescription) return
+        if (!pc || pc.signalingState !== 'have-local-offer') return
         try {
           await pc.setRemoteDescription(p.sdp)
           await flushIce(p.from.id)
@@ -289,6 +358,15 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
           return
         }
         try { await pc.addIceCandidate(p.candidate) } catch { /* stale */ }
+      })
+      .on('broadcast', { event: 'g-camera' }, ({ payload }) => {
+        const p = payload as GroupSignal
+        if (p.roomId !== roomIdRef.current || !p.from || typeof p.cameraOn !== 'boolean') return
+        setParticipants((prev) => prev.map((x) => (
+          x.peer.id === p.from!.id ? { ...x, cameraOn: p.cameraOn! } : x
+        )))
+        if (p.cameraOn) syncKind(true)
+        else window.setTimeout(() => syncKind(), 50)
       })
       .on('broadcast', { event: 'g-leave' }, ({ payload }) => {
         const p = payload as GroupSignal
@@ -322,7 +400,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
           }, 2500)
         }
       })
-  }, [createPc, dropPeer, finish, flushIce, me, signal, user])
+  }, [createPc, dropPeer, finish, flushIce, me, negotiate, signal, syncKind, user])
 
   const enterRoom = useCallback(async (roomId: string, callKind: CallKind): Promise<boolean> => {
     let stream: MediaStream
@@ -334,6 +412,8 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     }
     localStreamRef.current = stream
     setLocalStream(stream)
+    localCameraOnRef.current = callKind === 'video'
+    setCameraOff(callKind !== 'video')
     roomIdRef.current = roomId
     joinedAtRef.current = Date.now()
     joinRoom(roomId)
@@ -447,12 +527,57 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
     setMuted(!track.enabled)
   }, [])
 
+  /** Camera on/off across the mesh; fresh track + replaceTrack (black-
+   *  preview fix), addTrack + renegotiate per peer when upgrading a
+   *  voice group call to video. */
   const toggleCamera = useCallback(() => {
-    const track = localStreamRef.current?.getVideoTracks()[0]
-    if (!track) return
-    track.enabled = !track.enabled
-    setCameraOff(!track.enabled)
-  }, [])
+    void (async () => {
+      const stream = localStreamRef.current
+      const roomId = roomIdRef.current
+      const myPeer = me()
+      if (!stream || !roomId || switchingRef.current) return
+      const on = !localCameraOnRef.current
+      switchingRef.current = true
+      setSwitchingCamera(true)
+      try {
+        const audioTracks = stream.getAudioTracks()
+        if (on) {
+          const track = await getCameraTrack()
+          if (roomIdRef.current !== roomId) { track.stop(); return }
+          for (const [peerId, pc] of pcsRef.current) {
+            const sender = videoSendersRef.current.get(peerId)
+            if (sender) await sender.replaceTrack(track)
+            else {
+              videoSendersRef.current.set(peerId, pc.addTrack(track, stream))
+              void negotiate(peerId)
+            }
+          }
+          const next = new MediaStream([...audioTracks, track])
+          localStreamRef.current = next
+          setLocalStream(next)
+          localCameraOnRef.current = true
+          setCameraOff(false)
+        } else {
+          stream.getVideoTracks().forEach((t) => t.stop())
+          for (const sender of videoSendersRef.current.values()) {
+            try { await sender.replaceTrack(null) } catch { /* peer gone */ }
+          }
+          const next = new MediaStream(audioTracks)
+          localStreamRef.current = next
+          setLocalStream(next)
+          localCameraOnRef.current = false
+          setCameraOff(true)
+        }
+        if (myPeer) signal('g-camera', { roomId, from: myPeer, cameraOn: on })
+        window.setTimeout(() => syncKind(), 50)
+      } catch (err) {
+        showNotice(mediaErrorMessage(err, 'video'))
+      } finally {
+        switchingRef.current = false
+        setSwitchingCamera(false)
+      }
+    })()
+  }, [me, negotiate, showNotice, signal, syncKind])
 
   useEffect(() => {
     if (phase !== 'in-call') return
@@ -504,6 +629,7 @@ export function GroupCallProvider({ children }: { children: ReactNode }) {
   return (
     <GroupCallContext.Provider value={{
       phase, title, kind, host, participants, localStream, muted, cameraOff,
+      switchingCamera, callNotice,
       elapsedSec, endedMessage, startGroupCall, acceptGroupCall,
       declineGroupCall, leaveGroupCall, toggleMute, toggleCamera,
     }}>
