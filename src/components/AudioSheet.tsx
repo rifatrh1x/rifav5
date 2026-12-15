@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Bookmark, Heart, Music2, Pause, Play, X } from 'lucide-react'
+import { Bookmark, Flag, Heart, Music2, Pause, Play, X } from 'lucide-react'
+import ReportDialog from './ReportDialog'
 import { supabase } from '../lib/supabase'
 import { POST_SELECT, type PostWithAuthor } from '../types/database'
 import { useSavedMusic, type MusicRef } from '../lib/savedMusic'
@@ -24,6 +25,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
   const { isSaved, toggle } = useSavedMusic()
   const [playing, setPlaying] = useState(false)
   const [playError, setPlayError] = useState<string | null>(null)
+  const [reporting, setReporting] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
   useEffect(() => () => { audioRef.current?.pause(); releaseMusicPlayback(audioRef.current) }, [])
@@ -120,7 +122,16 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
             className={`flex items-center gap-1.5 rounded-full border px-4 py-2.5 text-sm font-semibold ${saved ? 'border-brand-pink text-brand-pink' : 'border-zinc-300 dark:border-zinc-700'}`}>
             <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} /> {saved ? 'Saved' : 'Save'}
           </button>
+          <button type="button" aria-label={`Report song ${track.title}`}
+            onClick={() => { if (requireAuth()) setReporting(true) }}
+            className="flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2.5 text-sm font-semibold text-zinc-500 dark:border-zinc-700">
+            <Flag className="h-4 w-4" /> Report
+          </button>
         </div>
+        {reporting && (
+          <ReportDialog label="song" onClose={() => setReporting(false)}
+            target={{ musicTrackId: registered?.trackId, musicTitle: registered?.title ?? track.title, musicUrl: track.url, reportedUserId: registered?.ownerId }} />
+        )}
 
         <h3 className="mt-5 text-sm font-bold">Posts using this audio</h3>
         <div className="mt-2 space-y-2">

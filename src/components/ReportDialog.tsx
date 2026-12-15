@@ -8,9 +8,13 @@ export interface ReportTarget {
   commentId?: string
   reportedUserId?: string
   groupId?: string
+  musicTrackId?: string
+  musicTitle?: string
+  musicUrl?: string
 }
 
 const REASONS = [
+  'Copyright / music rights',
   'Harassment or bullying',
   'Hate speech',
   'Sexual or inappropriate content',
@@ -51,6 +55,9 @@ export default function ReportDialog({
       post_id: target.postId ?? null,
       comment_id: target.commentId ?? null,
       group_id: target.groupId ?? null,
+      music_track_id: target.musicTrackId ?? null,
+      music_title: target.musicTitle ?? null,
+      music_url: target.musicUrl ?? null,
       reason: fullReason.slice(0, 500),
     })
     setBusy(false)
