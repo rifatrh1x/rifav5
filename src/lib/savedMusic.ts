@@ -9,10 +9,11 @@ export interface SavedMusic {
   music_url: string
   title: string
   artist: string
+  cover_url: string | null
   created_at: string
 }
 
-export interface MusicRef { url: string; title: string; artist: string }
+export interface MusicRef { url: string; title: string; artist: string; coverUrl?: string }
 
 /** Instagram-style saved audio: bookmark a song, find it again in the picker. */
 export function useSavedMusic() {
@@ -42,7 +43,7 @@ export function useSavedMusic() {
         if (error) throw error
       } else {
         const { error } = await supabase.from('saved_music').insert({
-          user_id: user.id, music_url: track.url, title: track.title, artist: track.artist,
+          user_id: user.id, music_url: track.url, title: track.title, artist: track.artist, cover_url: track.coverUrl ?? null,
         })
         // Unique user+url: a double-tap race just means it is already saved.
         if (error && error.code !== '23505') throw error
