@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Ban, Bookmark, Eye, Flag, Heart, Languages, MessageCircle, MoreHorizontal, Pencil, Play, Repeat2, Send, Share2, Trash2,
+  Ban, Bookmark, Eye, Flag, Heart, ImageOff, Languages, MessageCircle, MoreHorizontal, Pencil, Play, Repeat2, Send, Share2, Trash2, VideoOff,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -187,6 +187,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   // surface a short message under the action bar instead.
   const [actionError, setActionError] = useState<string | null>(null)
   const [shareCopied, setShareCopied] = useState(false)
+  // Media that failed to load (dead URL / offline): show a friendly
+  // tile instead of the browser broken-image icon / black box.
+  const [brokenMedia, setBrokenMedia] = useState<ReadonlySet<string>>(new Set())
+  const markMediaBroken = (id: string) =>
+    setBrokenMedia((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
   const [reportTarget, setReportTarget] = useState<{ target: ReportTarget; label: string } | null>(null)
   const blockedIds = useBlockedIds()
   const [repostBusy, setRepostBusy] = useState(false)
@@ -209,6 +214,14 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   useEffect(() => {
     if (showComments) commentInputRef.current?.focus()
   }, [showComments])
+
+  // Escape closes the emoji-reaction popover (FB/IG basic).
+  useEffect(() => {
+    if (!showReactions) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowReactions(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showReactions])
 
   function openComments() {
     if (showComments) commentInputRef.current?.focus()
@@ -646,12 +659,12 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             <span className="text-xs text-zinc-500">@{c.author.username} · {timeAgo(c.created_at)}</span>
           </p>
           <RichText text={c.content} className="whitespace-pre-wrap break-words text-sm" />
-          <div className="mt-0.5 flex flex-wrap items-center gap-3">
+          <div className="-ml-2 flex flex-wrap items-center gap-1">
             <button
               type="button"
               aria-label={like.liked ? 'Unlike this comment' : 'Like this comment'}
               aria-pressed={like.liked}
-              className={`flex items-center gap-1 text-xs font-medium ${like.liked ? 'text-brand-pink' : 'text-zinc-500 hover:text-brand-pink'}`}
+              className={`flex min-h-[40px] items-center gap-1 px-2 text-xs font-medium ${like.liked ? 'text-brand-pink' : 'text-zinc-500 hover:text-brand-pink'}`}
               disabled={busyKeys.has(`comment-like-${c.id}`)}
               onClick={() => void toggleCommentLike(c)}
             >
@@ -660,7 +673,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             </button>
             <button
               type="button"
-              className="text-xs font-medium text-zinc-500 hover:text-brand-pink"
+              className="flex min-h-[40px] items-center px-2 text-xs font-medium text-zinc-500 hover:text-brand-pink"
               aria-expanded={replyTo === c.id}
               onClick={() => {
                 if (!requireAuth()) return
@@ -673,7 +686,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             {c.author_id !== user?.id ? (
               <button
                 type="button"
-                className="text-xs font-medium text-zinc-500 hover:text-red-500"
+                className="flex min-h-[40px] items-center px-2 text-xs font-medium text-zinc-500 hover:text-red-500"
                 onClick={() => { if (!requireAuth()) return; setReportTarget({ target: { commentId: c.id, reportedUserId: c.author_id }, label: 'comment' }) }}
               >
                 Report
@@ -681,7 +694,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             ) : (
               <button
                 type="button"
-                className="flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-red-500 disabled:opacity-50"
+                className="flex min-h-[40px] items-center gap-1 px-2 text-xs font-medium text-zinc-500 hover:text-red-500 disabled:opacity-50"
                 disabled={busyKeys.has(`comment-delete-${c.id}`)}
                 onClick={() => void deleteComment(c)}
               >
@@ -709,12 +722,12 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                 maxLength={1000}
                 autoFocus
               />
-              <button type="button" className="shrink-0 text-xs font-medium text-zinc-500" onClick={() => setReplyTo(null)}>
+              <button type="button" className="flex min-h-[40px] shrink-0 items-center px-1 text-xs font-medium text-zinc-500" onClick={() => setReplyTo(null)}>
                 Cancel
               </button>
               <button
                 type="submit"
-                className="btn-brand shrink-0 !p-2.5"
+                className="btn-brand h-11 w-11 shrink-0 !p-0"
                 aria-label="Send reply"
                 disabled={!replyText.trim() || commentMutation.isPending}
               >
@@ -811,8 +824,8 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           <Avatar profile={post.is_anonymous ? null : post.author} />
         </Link>
         <div className="min-w-0 flex-1">
-          <span className="inline-flex items-center gap-1">
-            <Link to={`/profile/${post.author.username}`} className="font-semibold hover:underline">
+          <span className="flex min-w-0 items-center gap-1">
+            <Link to={`/profile/${post.author.username}`} className="truncate font-semibold hover:underline">
               {post.is_anonymous ? 'Anonymous' : post.author.display_name}
             </Link>
             {!post.is_anonymous && <VerifiedBadge profile={post.author} className="h-4 w-4" />}
@@ -827,7 +840,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           <button
             ref={menuBtnRef}
             type="button"
-            className="btn-ghost !px-2"
+            className="btn-ghost h-11 w-11 !p-0"
             aria-label="More options for this post"
             aria-haspopup="menu"
             aria-expanded={showMenu}
@@ -843,7 +856,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                     <div className="mt-2 flex gap-2">
                       <button
                         type="button"
-                        className="rounded-full bg-red-500 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                        className="min-h-[40px] rounded-full bg-red-500 px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-60"
                         disabled={deleteMutation.isPending}
                         onClick={() => deleteMutation.mutate()}
                       >
@@ -863,21 +876,21 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                   <>
                     <button
                       type="button" role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); void translate() }}
                     >
                       <Languages className="h-4 w-4" /> {translating ? 'Translating…' : translated ? 'Hide translation' : !post.content.trim() ? 'Translate post' : isBanglaText(post.content) ? 'Translate to English' : 'Translate to Bangla'}
                     </button>
                     <button
                       type="button" role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); setEditText(post.content); setEditingPost(true) }}
                     >
                       <Pencil className="h-4 w-4" /> Edit post
                     </button>
                     <button
                       type="button" role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => setConfirmingDelete(true)}
                     >
                       <Trash2 className="h-4 w-4" /> Delete post
@@ -887,28 +900,28 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                   <>
                     <button
                       type="button" role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); if (!requireAuth()) return; void runOnce('bookmark', async () => { await bookmarkMutation.mutateAsync().catch(() => undefined) }) }}
                     >
                       <Bookmark className="h-4 w-4" /> {bookmarked ? 'Remove bookmark' : 'Bookmark post'}
                     </button>
                     <button
                       type="button" role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); void share() }}
                     >
                       <Share2 className="h-4 w-4" /> Share post
                     </button>
                     <button
                       type="button" role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); void translate() }}
                     >
                       <Languages className="h-4 w-4" /> {translating ? 'Translating…' : translated ? 'Hide translation' : !post.content.trim() ? 'Translate post' : isBanglaText(post.content) ? 'Translate to English' : 'Translate to Bangla'}
                     </button>
                     <button
                       type="button" role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       onClick={() => { setShowMenu(false); if (!requireAuth()) return; setReportTarget({ target: { postId: post.id, reportedUserId: post.author_id }, label: 'post' }) }}
                     >
                       <Flag className="h-4 w-4" /> Report post
@@ -916,7 +929,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                     {!post.is_anonymous && (
                       <button
                         type="button" role="menuitem"
-                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm text-red-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                         onClick={() => { setShowMenu(false); if (!requireAuth()) return; void blockAuthor() }}
                       >
                         <Ban className="h-4 w-4" /> Block @{post.author.username}
@@ -960,7 +973,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             <RichText text={post.content} />
             <button
               type="button"
-              className="mt-1 flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-brand-pink disabled:opacity-60"
+              className="-ml-2 flex min-h-[40px] items-center gap-1 px-2 text-xs font-medium text-zinc-500 hover:text-brand-pink disabled:opacity-60"
               disabled={translating}
               aria-expanded={!!translated}
               onClick={() => void translate()}
@@ -981,7 +994,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
         <div className="mt-2 rounded-2xl bg-brand-gradient-soft p-3">
           <p className="mb-1 flex items-center justify-between text-xs font-semibold text-zinc-500">
             <span>Translated from {translated.from}</span>
-            <button type="button" className="font-medium hover:text-brand-pink" onClick={() => setTranslated(null)}>
+            <button type="button" className="-mr-2 flex min-h-[40px] shrink-0 items-center px-2 font-medium hover:text-brand-pink" onClick={() => setTranslated(null)}>
               Show original
             </button>
           </p>
@@ -997,9 +1010,15 @@ function PostCard({ post }: { post: PostWithAuthor }) {
         // Facebook-style: media runs edge-to-edge across the card
         // (negative margins cancel the card padding, no rounded
         // corners), with the counts row + action bar directly beneath.
-        <div className={`-mx-4 mt-3 grid gap-0.5 ${media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+        <div className={`-mx-3.5 mt-3 grid gap-0.5 ${media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
           {media.map((m, i) =>
-            m.media_type === 'video' ? (
+            brokenMedia.has(m.id) ? (
+              <div key={m.id} role="img" aria-label={m.media_type === 'video' ? 'Video unavailable' : 'Photo unavailable'}
+                className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-1.5 bg-zinc-100 px-4 text-center text-zinc-400 dark:bg-zinc-800">
+                {m.media_type === 'video' ? <VideoOff className="h-8 w-8" aria-hidden /> : <ImageOff className="h-8 w-8" aria-hidden />}
+                <span className="text-xs font-medium">{m.media_type === 'video' ? "This video couldn't load" : "This photo couldn't load"}</span>
+              </div>
+            ) : m.media_type === 'video' ? (
               // Tap a video -> full-screen video feed (Part A's VideoFeed),
               // starting at this video, then other recent videos.
               <button
@@ -1012,7 +1031,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                   setVideoFeedAt(Math.max(0, ownVideos.findIndex((v) => v.id === m.id)))
                 }}
               >
-                <video src={m.url} preload="metadata" muted playsInline className="max-h-[32rem] w-full object-cover" />
+                <video src={m.url} preload="metadata" muted playsInline onError={() => markMediaBroken(m.id)} className="max-h-[32rem] w-full bg-black object-cover" />
                 <span className="absolute inset-0 flex items-center justify-center" aria-hidden>
                   <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur transition hover:scale-105">
                     <Play className="ml-0.5 h-7 w-7 fill-white" />
@@ -1029,7 +1048,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                 aria-label="View photo full screen"
                 onClick={() => setLightboxAt(i)}
               >
-                <img src={m.url} alt="" loading="lazy" decoding="async" className="img-fade max-h-[32rem] w-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+                <img src={m.url} alt="" loading="lazy" decoding="async" onError={() => markMediaBroken(m.id)} className="img-fade max-h-[32rem] w-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
               </button>
             ),
           )}
@@ -1048,14 +1067,14 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                 key={i}
                 type="button"
                 onClick={() => void vote(i)}
-                className={`relative w-full overflow-hidden rounded-2xl border px-4 py-2 text-left text-sm transition ${
+                className={`relative min-h-[44px] w-full overflow-hidden rounded-2xl border px-4 py-2.5 text-left text-sm transition ${
                   mine ? 'border-brand-pink font-semibold' : 'border-zinc-300 dark:border-zinc-700'
                 }`}
               >
                 <span className="absolute inset-y-0 left-0 bg-brand-gradient opacity-20" style={{ width: `${pct}%` }} />
-                <span className="relative flex justify-between">
-                  <span>{option}{mine ? ' ✓' : ''}</span>
-                  <span>{focusMode ? '' : `${pct}%`}</span>
+                <span className="relative flex items-center justify-between gap-2">
+                  <span className="min-w-0 break-words">{option}{mine ? ' ✓' : ''}</span>
+                  <span className="shrink-0">{focusMode ? '' : `${pct}%`}</span>
                 </span>
               </button>
             )
@@ -1083,7 +1102,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             </span>
             <span className="flex-1" />
             {post.comment_count > 0 && (
-              <button type="button" className="hover:underline" onClick={openComments}>
+              <button type="button" className="flex min-h-[40px] items-center px-1 hover:underline" onClick={openComments}>
                 {post.comment_count} {post.comment_count === 1 ? 'comment' : 'comments'}
               </button>
             )}
@@ -1110,13 +1129,13 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             <span className="text-sm font-medium">Like</span>
           </button>
           <div className="relative">
-            <button type="button" className="btn-ghost !px-2.5" aria-label="React with an emoji" onClick={() => setShowReactions(!showReactions)}>
+            <button type="button" className="btn-ghost h-11 w-11 !p-0" aria-label="React with an emoji" aria-expanded={showReactions} onClick={() => setShowReactions(!showReactions)}>
               <span aria-hidden>{myReaction ?? '😊'}</span>
             </button>
             {showReactions && (
-              <div className="glass absolute bottom-11 left-0 z-10 flex gap-1 rounded-full border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+              <div className="glass no-scrollbar absolute bottom-12 left-0 z-10 flex max-w-[calc(100vw-2rem)] gap-0.5 overflow-x-auto rounded-full border border-zinc-200 p-1 shadow-soft dark:border-zinc-700">
                 {REACTION_EMOJIS.map((e) => (
-                  <button key={e} type="button" className="rounded-full p-1 text-xl transition hover:scale-125" onClick={() => void react(e)} aria-label={`React ${e}`}>
+                  <button key={e} type="button" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl transition hover:scale-125" onClick={() => void react(e)} aria-label={`React ${e}`}>
                     {e}
                   </button>
                 ))}
@@ -1144,7 +1163,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           </button>
           <button
             type="button"
-            className={`btn-ghost !px-2.5 ${myRepost ? 'text-emerald-500' : ''}`}
+            className={`btn-ghost min-w-[44px] !px-2.5 ${myRepost ? 'text-emerald-500' : ''}`}
             aria-label={myRepost ? 'Undo repost' : 'Repost'}
             aria-pressed={!!myRepost}
             title={myRepost ? 'Undo repost' : 'Repost'}
@@ -1156,7 +1175,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           </button>
           <button
             type="button"
-            className={`btn-ghost !px-2.5 ${bookmarked ? 'text-brand-orange' : ''}`}
+            className={`btn-ghost min-w-[44px] !px-2.5 ${bookmarked ? 'text-brand-orange' : ''}`}
             aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this post'}
             aria-pressed={!!bookmarked}
             disabled={busyKeys.has('bookmark')}
@@ -1179,7 +1198,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           {commentsError ? (
             <div className="py-3 text-center text-sm">
               <p className="font-medium">Comments couldn't load.</p>
-              <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-xs" onClick={() => void refetchComments()}>Try again</button>
+              <button type="button" className="btn-brand mt-2 !px-4 !py-2.5 text-xs" onClick={() => void refetchComments()}>Try again</button>
             </div>
           ) : comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
           {comments?.length === 0 && <p className="py-2 text-sm text-zinc-500">No comments yet — start the conversation.</p>}
@@ -1205,7 +1224,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             />
             <button
               type="submit"
-              className="btn-brand shrink-0 !p-2.5"
+              className="btn-brand h-11 w-11 shrink-0 !p-0"
               aria-label="Send comment"
               disabled={!commentText.trim() || commentMutation.isPending}
             >

@@ -30,6 +30,27 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
 
   useEffect(() => () => { audioRef.current?.pause(); releaseMusicPlayback(audioRef.current) }, [])
 
+  // Escape closes + body scroll-lock while the sheet is open. When the
+  // nested ReportDialog is open, Escape closes only that dialog (its
+  // own handler does the same), not the whole audio page.
+  useEffect(() => {
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (reporting) setReporting(false)
+      else onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [onClose, reporting])
+
   function preview() {
     if (playing) { audioRef.current?.pause(); releaseMusicPlayback(audioRef.current); setPlaying(false); return }
     const a = audioRef.current ?? new Audio(track.url)
@@ -95,7 +116,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label={`Audio: ${track.title}`}
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="modal-pop box-border max-h-[88dvh] w-full min-w-0 max-w-[100vw] overflow-x-hidden overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:max-w-md sm:rounded-3xl">
+      <div className="modal-pop box-border max-h-[88dvh] w-full min-w-0 max-w-[100vw] overflow-x-hidden overflow-y-auto overscroll-contain rounded-t-3xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] dark:bg-zinc-900 sm:max-w-md sm:rounded-3xl">
         <div className="flex items-center gap-3">
           <button type="button" onClick={preview} aria-label={`${playing ? 'Pause' : 'Play'} ${track.title}`} aria-pressed={playing}
             className="relative shrink-0 transition active:scale-95">
@@ -113,18 +134,18 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
               {isLoading ? 'Counting posts…' : usesError ? 'Post count unavailable' : `${data?.count ?? 0} ${(data?.count ?? 0) === 1 ? 'post' : 'posts'} used this audio`}
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close audio page" className="rounded-full bg-zinc-100 p-1.5 dark:bg-zinc-800"><X className="h-5 w-5" /></button>
+          <button type="button" onClick={onClose} aria-label="Close audio page" autoFocus className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800"><X className="h-5 w-5" /></button>
         </div>
 
-        <div className="mt-4 flex gap-2">
-          <button type="button" className="btn-brand flex-1 !py-2.5 text-sm" onClick={useThisAudio}>Use this audio</button>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" className="btn-brand min-w-[9rem] flex-1 !py-2.5 text-sm" onClick={useThisAudio}>Use this audio</button>
           <button type="button" onClick={() => toggle({ ...track, coverUrl })} aria-pressed={saved}
-            className={`flex items-center gap-1.5 rounded-full border px-4 py-2.5 text-sm font-semibold ${saved ? 'border-brand-pink text-brand-pink' : 'border-zinc-300 dark:border-zinc-700'}`}>
+            className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-4 py-2.5 text-sm font-semibold ${saved ? 'border-brand-pink text-brand-pink' : 'border-zinc-300 dark:border-zinc-700'}`}>
             <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} /> {saved ? 'Saved' : 'Save'}
           </button>
           <button type="button" aria-label={`Report song ${track.title}`}
             onClick={() => { if (requireAuth()) setReporting(true) }}
-            className="flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2.5 text-sm font-semibold text-zinc-500 dark:border-zinc-700">
+            className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2.5 text-sm font-semibold text-zinc-500 dark:border-zinc-700">
             <Flag className="h-4 w-4" /> Report
           </button>
         </div>
@@ -140,7 +161,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
           {usesError && (
             <div className="py-4 text-center text-sm">
               <p className="font-medium">Posts using this audio couldn't load.</p>
-              <button type="button" className="btn-brand mt-2 !px-4 !py-1.5 text-xs" onClick={() => void refetchUses()}>Try again</button>
+              <button type="button" className="btn-brand mt-2 !px-4 !py-2.5 text-xs" onClick={() => void refetchUses()}>Try again</button>
             </div>
           )}
           {!isLoading && !usesError && (data?.posts.length ?? 0) === 0 && (
@@ -150,11 +171,11 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
             const media = post.media?.[0]
             return (
               <Link key={post.id} to={`/profile/${post.author.username}`} onClick={onClose}
-                className="flex items-center gap-3 rounded-2xl bg-zinc-100 p-2.5 dark:bg-zinc-800">
+                className="flex min-h-[56px] items-center gap-3 rounded-2xl bg-zinc-100 p-2.5 dark:bg-zinc-800">
                 {media?.media_type === 'image'
-                  ? <img src={media.url} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
+                  ? <img src={media.url} alt="" loading="lazy" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }} className="h-12 w-12 shrink-0 rounded-xl bg-zinc-200 object-cover dark:bg-zinc-700" />
                   : media?.media_type === 'video'
-                    ? <video src={media.url} muted playsInline preload="metadata" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
+                    ? <video src={media.url} muted playsInline preload="metadata" onError={(e) => { e.currentTarget.removeAttribute('src'); e.currentTarget.load() }} className="h-12 w-12 shrink-0 rounded-xl bg-zinc-200 object-cover dark:bg-zinc-700" />
                     : <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-brand-gradient-soft text-brand-pink"><Music2 className="h-5 w-5" /></span>}
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5 text-sm font-semibold">

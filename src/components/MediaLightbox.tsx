@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, Download, Loader2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, ImageOff, Loader2, X } from 'lucide-react'
 
 /**
  * MediaLightbox (Part A, item 3) — Facebook-style full-screen photo/video
@@ -76,6 +76,11 @@ export default function MediaLightbox({
   const [zoomed, setZoomed] = useState(false)
   const [zoomOrigin, setZoomOrigin] = useState('50% 50%')
   const [downloading, setDownloading] = useState(false)
+  // Broken-media fallback (dead URL / offline): friendly tile + retry
+  // instead of the browser's broken-image icon or a black void.
+  const [mediaError, setMediaError] = useState(false)
+  const [retryKey, setRetryKey] = useState(0)
+  const [avatarError, setAvatarError] = useState(false)
   const touch = useRef<{ x: number; y: number; t: number } | null>(null)
   const lastTap = useRef(0)
 
@@ -98,9 +103,22 @@ export default function MediaLightbox({
     if (open) {
       setIndex(Math.min(Math.max(initialIndex, 0), Math.max(count - 1, 0)))
       setZoomed(false)
+      setMediaError(false)
+      setAvatarError(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialIndex])
+
+  useEffect(() => { setMediaError(false) }, [index])
+
+  // Preload the neighbouring photos so swiping feels instant.
+  useEffect(() => {
+    if (!open || count < 2) return
+    for (const n of [index - 1, index + 1]) {
+      const it = items[((n % count) + count) % count]
+      if (it && it.type !== 'video') { const im = new Image(); im.src = it.url }
+    }
+  }, [open, index, count, items])
 
   // Keyboard + body scroll lock while open.
   useEffect(() => {
@@ -112,10 +130,13 @@ export default function MediaLightbox({
     }
     document.addEventListener('keydown', onKey)
     const prevOverflow = document.body.style.overflow
+    const prevHtmlOverflow = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = prevOverflow
+      document.documentElement.style.overflow = prevHtmlOverflow
     }
   }, [open, index, go, onClose])
 
@@ -156,7 +177,7 @@ export default function MediaLightbox({
   }
 
   const btnCls =
-    'flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95'
+    'flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95 disabled:opacity-50'
 
   return createPortal(
     <div
@@ -184,11 +205,11 @@ export default function MediaLightbox({
       }}
     >
       {/* Top bar: author, counter, download, close */}
-      <div className="relative z-10 flex items-center gap-3 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white sm:px-5">
+      <div className="relative z-10 flex items-center gap-2 px-[max(0.75rem,env(safe-area-inset-left))] pb-2 pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.75rem,env(safe-area-inset-top))] text-white sm:gap-3 sm:px-5">
         {author && (author.display_name || author.username) ? (
-          <div className="flex min-w-0 items-center gap-2.5">
-            {author.avatar_url ? (
-              <img src={author.avatar_url} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover" />
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            {author.avatar_url && !avatarError ? (
+              <img src={author.avatar_url} alt="" onError={() => setAvatarError(true)} className="h-9 w-9 shrink-0 rounded-full object-cover" />
             ) : (
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-xs font-bold">
                 {(author.display_name || author.username || '?').slice(0, 2).toUpperCase()}
@@ -206,7 +227,7 @@ export default function MediaLightbox({
         ) : (
           <span className="text-sm font-semibold">Rifav</span>
         )}
-        <span className="mx-auto rounded-full bg-white/10 px-3 py-1 text-xs font-medium tabular-nums" aria-live="polite">
+        <span className="shrink-0 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium tabular-nums" aria-live="polite">
           {index + 1} / {count}
         </span>
         {allowDownload && (
@@ -226,18 +247,30 @@ export default function MediaLightbox({
           if (e.target === e.currentTarget) onClose()
         }}
       >
-        {isVideo ? (
+        {mediaError ? (
+          <div className="flex max-w-[calc(100vw-3rem)] flex-col items-center gap-2 px-6 text-center text-white" role="alert">
+            <ImageOff className="h-10 w-10 text-white/60" aria-hidden />
+            <p className="font-semibold">{isVideo ? "This video couldn't load" : "This photo couldn't load"}</p>
+            <p className="text-sm text-white/60">Check your connection and try again.</p>
+            <button type="button" className="btn-brand mt-2 !px-5 !py-2.5 text-sm"
+              onClick={() => { setMediaError(false); setRetryKey((k) => k + 1) }}>
+              Try again
+            </button>
+          </div>
+        ) : isVideo ? (
           <video
-            key={item.url}
+            key={`${item.url}-${retryKey}`}
             src={item.url}
             className="max-h-full max-w-full"
             controls
             autoPlay
             playsInline
+            onError={() => setMediaError(true)}
           />
         ) : (
           <img
-            key={item.url}
+            key={`${item.url}-${retryKey}`}
+            onError={() => setMediaError(true)}
             src={item.url}
             alt={item.alt ?? shownCaption ?? 'Photo'}
             draggable={false}
@@ -279,7 +312,7 @@ export default function MediaLightbox({
 
       {/* Caption */}
       {shownCaption && (
-        <p className="relative z-10 mx-auto w-full max-w-2xl whitespace-pre-wrap break-words px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 text-center text-sm text-white/90">
+        <p className="relative z-10 mx-auto max-h-[30dvh] w-full max-w-2xl overflow-y-auto overscroll-contain whitespace-pre-wrap break-words px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 text-center text-sm text-white/90">
           {shownCaption}
         </p>
       )}

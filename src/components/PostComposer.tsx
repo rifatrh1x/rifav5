@@ -21,6 +21,49 @@ const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[
 
 export type ComposerMode = 'post' | 'story' | 'note'
 
+/** Thumbnail preview for a picked photo/video; falls back to the file
+ *  name if the browser can't render it, so a broken pick is never a
+ *  silent blank box. */
+function FilePreview({ file, onRemove, removeLabel }: {
+  file: File
+  onRemove: () => void
+  removeLabel: string
+}) {
+  const [url, setUrl] = useState<string | null>(null)
+  const [broken, setBroken] = useState(false)
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file)
+    setUrl(objectUrl)
+    setBroken(false)
+    return () => URL.revokeObjectURL(objectUrl)
+  }, [file])
+  const isVideo = file.type.startsWith('video/')
+  return (
+    <span className="relative block min-w-0 overflow-hidden rounded-2xl bg-zinc-100 dark:bg-zinc-800">
+      {url && !broken ? (
+        isVideo ? (
+          <video src={url} muted playsInline preload="metadata" onError={() => setBroken(true)}
+            className="aspect-[4/3] w-full object-cover" aria-label={file.name} />
+        ) : (
+          <img src={url} alt={file.name} onError={() => setBroken(true)}
+            className="aspect-[4/3] w-full object-cover" />
+        )
+      ) : (
+        <span className="flex aspect-[4/3] w-full items-center justify-center px-3 text-center text-xs text-zinc-500">
+          {isVideo ? '🎬' : '📷'} <span className="ml-1 min-w-0 truncate">{file.name}</span>
+        </span>
+      )}
+      <span className="absolute inset-x-0 bottom-0 truncate bg-black/45 px-2 py-1 text-[11px] font-medium text-white">
+        {file.name}
+      </span>
+      <button type="button" aria-label={removeLabel} onClick={onRemove}
+        className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white transition active:scale-90">
+        <X className="h-4 w-4" />
+      </button>
+    </span>
+  )
+}
+
 const MOODS = ['😊', '😌', '🤩', '😴', '🥰', '🤔', '😎', '🌧️']
 /** mood_statuses.text is capped at 60 chars in the database, so Notes are too. */
 const NOTE_MAX = 60
@@ -74,6 +117,12 @@ export default function PostComposer({
   const [noteText, setNoteText] = useState('')
   const [noteError, setNoteError] = useState<string | null>(null)
   const [noteDone, setNoteDone] = useState(false)
+  // Which note fields the user has actually edited, so loading the current
+  // note can prefill the rest without overwriting their typing.
+  const [noteTextTouched, setNoteTextTouched] = useState(false)
+  const [noteEmojiTouched, setNoteEmojiTouched] = useState(false)
+  const [confirmClearNote, setConfirmClearNote] = useState(false)
+  const noteSyncedIdRef = useRef<string | null | undefined>(undefined)
   const [music, setMusic] = useState<SelectedMusic | null>(null)
   const [showMusic, setShowMusic] = useState(false)
   // Music-video original audio: register the video's own sound so others
@@ -272,7 +321,10 @@ export default function PostComposer({
         const prepared = await compressImage(storyFile)
         const { url } = await uploadToBucket('stories', user.id, prepared, 'jpg')
         const { error: err } = await supabase.from('stories').insert({
-          author_id: user.id, media_type: 'image', media_url: url, ...musicFields,
+          // The caption rides along as text_content — the Story viewer
+          // already renders it over the photo. (It used to be dropped.)
+          author_id: user.id, media_type: 'image', media_url: url,
+          text_content: storyText.trim(), ...musicFields,
         })
         if (err) throw err
       } else {
@@ -297,16 +349,29 @@ export default function PostComposer({
 
   // ---- Note mode: note + mood, stored exactly like the old MoodSetter
   // (mood_statuses: delete the current row, insert the new one; 24h expiry).
-  const { data: myNote } = useQuery({
+  const { data: myNote, isLoading: noteLoading, isError: noteLoadError, refetch: refetchNote } = useQuery({
     queryKey: ['my-mood', user?.id],
     enabled: !!user && !groupId,
     queryFn: async () => {
-      const { data } = await supabase.from('mood_statuses').select('*')
+      const { data, error } = await supabase.from('mood_statuses').select('*')
         .eq('user_id', user!.id).gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false }).limit(1).maybeSingle()
+      if (error) throw error
       return data
     },
   })
+  // Prefill the form from the current note (once per note row, and only
+  // the fields the user hasn't edited yet). Without this the form started
+  // blank with a default emoji, so tapping "Update note" — or just picking
+  // a new emoji — silently wiped the existing note text.
+  useEffect(() => {
+    if (myNote === undefined) return // still loading
+    const noteId = myNote?.id ?? null
+    if (noteSyncedIdRef.current === noteId) return
+    noteSyncedIdRef.current = noteId
+    if (!noteEmojiTouched) setNoteEmoji(myNote?.emoji || '😊')
+    if (!noteTextTouched) setNoteText(myNote?.text ?? '')
+  }, [myNote, noteEmojiTouched, noteTextTouched])
   const noteMutation = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -321,6 +386,9 @@ export default function PostComposer({
     onSuccess: () => {
       setNoteError(null)
       setNoteDone(true)
+      setConfirmClearNote(false)
+      setNoteTextTouched(false)
+      setNoteEmojiTouched(false)
       void queryClient.invalidateQueries({ queryKey: ['my-mood'] })
       void queryClient.invalidateQueries({ queryKey: ['mood-notes'] })
       void queryClient.invalidateQueries({ queryKey: ['profile-mood'] })
@@ -328,7 +396,20 @@ export default function PostComposer({
     onError: (err: Error) => { setNoteDone(false); setNoteError(err.message) },
     onSettled: () => { submittingRef.current = false },
   })
-  const canNote = (noteText.trim().length > 0 || noteEmoji !== (myNote?.emoji ?? '')) && !noteMutation.isPending
+  const noteChanged = myNote
+    ? noteText.trim() !== (myNote.text ?? '').trim() || noteEmoji !== myNote.emoji
+    : noteText.trim().length > 0 || noteEmoji.length > 0
+  // Never save blind: while the current note is loading or failed to load,
+  // saving could wipe a note we simply haven't seen yet.
+  const canNote = noteChanged && !noteMutation.isPending && !noteLoading && !noteLoadError
+  function submitNote() {
+    // Clearing the text of an existing note needs an explicit confirm.
+    if (myNote?.text?.trim() && !noteText.trim() && !confirmClearNote) {
+      setConfirmClearNote(true)
+      return
+    }
+    submitOnce(() => noteMutation.mutate())
+  }
 
   // Guests see a teaser instead of the editor — tapping it opens the
   // "Log in to continue" prompt rather than a dead form.
@@ -341,10 +422,10 @@ export default function PostComposer({
           onClick={() => requireAuth()}
         >
           <Avatar profile={null} />
-          <span className="flex-1 rounded-full bg-zinc-100 px-4 py-2.5 text-[15px] text-zinc-400 dark:bg-zinc-800">
+          <span className="min-w-0 flex-1 truncate rounded-full bg-zinc-100 px-4 py-2.5 text-[15px] text-zinc-400 dark:bg-zinc-800">
             Share your vibe…
           </span>
-          <span className="btn-brand !px-5 !py-2 text-sm">Post</span>
+          <span className="btn-brand shrink-0 !px-5 !py-2 text-sm">Post</span>
         </button>
       </section>
     )
@@ -392,14 +473,11 @@ export default function PostComposer({
           />
 
           {files.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-2">
+            <div className="mb-2 grid grid-cols-2 gap-2">
               {files.map((file, i) => (
-                <span key={i} className="flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-1 text-xs dark:bg-zinc-800">
-                  {file.name.slice(0, 22)}
-                  <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}>
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </span>
+                <FilePreview key={`${file.name}-${file.lastModified}-${i}`} file={file}
+                  removeLabel={`Remove ${file.name}`}
+                  onRemove={() => setFiles(files.filter((_, j) => j !== i))} />
               ))}
             </div>
           )}
@@ -456,11 +534,17 @@ export default function PostComposer({
                   aria-label={`Poll option ${i + 1}`}
                 />
               ))}
-              {pollOptions.length < 4 && (
-                <button type="button" className="text-sm font-medium text-brand-pink" onClick={() => setPollOptions([...pollOptions, ''])}>
-                  + Add option
+              <div className="flex flex-wrap items-center gap-3">
+                {pollOptions.length < 4 && (
+                  <button type="button" className="text-sm font-medium text-brand-pink" onClick={() => setPollOptions([...pollOptions, ''])}>
+                    + Add option
+                  </button>
+                )}
+                <button type="button" className="ml-auto flex items-center gap-1 text-sm font-medium text-zinc-500 hover:text-red-500"
+                  onClick={() => { setShowPoll(false); setPollQuestion(''); setPollOptions(['', '']) }}>
+                  <X className="h-4 w-4" /> Remove poll
                 </button>
-              )}
+              </div>
             </div>
           )}
 
@@ -481,9 +565,14 @@ export default function PostComposer({
               multiple
               hidden
               onChange={(e) => {
-                const next = [...files, ...Array.from(e.target.files ?? [])].slice(0, 4)
+                const picked = Array.from(e.target.files ?? [])
+                const usable = picked.filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
+                const next = [...files, ...usable].slice(0, 4)
                 setFiles(next)
                 e.target.value = ''
+                if (usable.length < picked.length) setError('Only photos and videos can be added.')
+                else if (files.length + usable.length > 4) setError('You can add up to 4 photos or videos per post.')
+                else setError(null)
                 if (next.length > 0) { setVoice(null); setShowVoice(false) }
               }}
             />
@@ -510,7 +599,7 @@ export default function PostComposer({
               <input
                 type="datetime-local"
                 value={scheduledFor}
-                min={new Date().toISOString().slice(0, 16)}
+                min={(() => { const d = new Date(Date.now() + 60_000); const pad = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` })()}
                 onChange={(e) => setScheduledFor(e.target.value)}
                 className="w-0 opacity-0"
                 aria-label="Publish at"
@@ -521,17 +610,40 @@ export default function PostComposer({
                 Time Capsule: {new Date(scheduledFor).toLocaleString()}
               </span>
             )}
+            {content.length > 0 && (
+              <span className={`text-xs ${content.length >= 2000 ? 'font-semibold text-red-500' : 'text-zinc-400'}`}>
+                {content.length.toLocaleString()}/2,000
+              </span>
+            )}
             <select
               value={visibility}
               onChange={(e) => setVisibility(e.target.value as PostVisibility)}
-              className="ml-auto rounded-full bg-zinc-100 px-3 py-1.5 text-sm dark:bg-zinc-800"
+              className="ml-auto min-w-0 max-w-[8.5rem] rounded-full bg-zinc-100 px-3 py-1.5 text-sm dark:bg-zinc-800 sm:max-w-none"
               aria-label="Who can see this post"
             >
               {VISIBILITY.map((v) => (
                 <option key={v.value} value={v.value}>{v.label}</option>
               ))}
             </select>
-            <button type="button" className="btn-brand !px-5 !py-2 text-sm" disabled={!canPost} onClick={() => submitOnce(() => mutation.mutate())}>
+            <button type="button" className="btn-brand shrink-0 !px-5 !py-2 text-sm" disabled={!canPost}
+              onClick={() => {
+                // A half-filled poll or a past schedule time used to be
+                // silently dropped / published immediately — say so instead.
+                if (showPoll && pollQuestion.trim() && pollOptions.map((o) => o.trim()).filter(Boolean).length < 2) {
+                  setError('Add at least 2 poll options, or remove the poll.')
+                  return
+                }
+                if (showPoll && !pollQuestion.trim() && pollOptions.some((o) => o.trim())) {
+                  setError('Add a poll question, or remove the poll.')
+                  return
+                }
+                if (scheduledFor && new Date(scheduledFor).getTime() <= Date.now()) {
+                  setError('Pick a future time for your Time Capsule post.')
+                  return
+                }
+                setError(null)
+                submitOnce(() => mutation.mutate())
+              }}>
               {mutation.isPending ? 'Posting…' : scheduledFor ? 'Schedule' : 'Post'}
             </button>
           </div>
@@ -548,24 +660,28 @@ export default function PostComposer({
               <Clock className="h-4 w-4 text-brand-pink" /> Vibe for 24 hours
             </p>
             <p className="mt-0.5 text-xs text-zinc-500">Your Story shows in the Vibes strip and disappears after 24 hours.</p>
-            <label className="sr-only" htmlFor="composer-story-text">Write a text Story</label>
+            <label className="sr-only" htmlFor="composer-story-text">
+              {storyFile ? 'Add a caption to your photo Story' : 'Write a text Story'}
+            </label>
             <textarea
               id="composer-story-text"
               value={storyText}
               onChange={(e) => { setStoryText(e.target.value); setStoryDone(false) }}
               rows={2}
               maxLength={STORY_TEXT_MAX}
-              placeholder="Write a text Vibe…"
-              disabled={!!storyFile}
-              className="mt-2 w-full resize-none bg-transparent text-[15px] outline-none placeholder:text-zinc-400 disabled:opacity-50"
+              placeholder={storyFile ? 'Add a caption to your photo…' : 'Write a text Vibe…'}
+              className="mt-2 w-full resize-none bg-transparent text-[15px] outline-none placeholder:text-zinc-400"
             />
             {storyFile && (
-              <p className="mb-2 flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-1 text-xs dark:bg-zinc-800">
-                📷 {storyFile.name.slice(0, 26)}
-                <button type="button" aria-label="Remove photo" onClick={() => setStoryFile(null)}>
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </p>
+              <div className="mb-2 max-w-[220px]">
+                <FilePreview file={storyFile} removeLabel="Remove photo"
+                  onRemove={() => { setStoryFile(null); setStoryDone(false) }} />
+                <p className="mt-1 text-xs text-zinc-500">
+                  {storyText.trim()
+                    ? 'Your caption will show on the photo.'
+                    : 'Add a caption above if you like — it shows on the photo.'}
+                </p>
+              </div>
             )}
             <div className="flex flex-wrap items-center gap-1 border-t border-zinc-200/70 pt-3 dark:border-zinc-800">
               <input
@@ -573,10 +689,19 @@ export default function PostComposer({
                 type="file"
                 accept="image/*"
                 hidden
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) { setStoryFile(f); setStoryDone(false) } e.target.value = '' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  e.target.value = ''
+                  if (!f) return
+                  if (!f.type.startsWith('image/')) { setStoryError('Stories support photos — please pick an image.'); return }
+                  // Adding/changing the photo keeps any caption already typed.
+                  setStoryFile(f); setStoryDone(false); setStoryError(null)
+                }}
               />
-              <button type="button" className="btn-ghost !px-2.5" onClick={() => storyFileRef.current?.click()} aria-label="Add a photo Story">
+              <button type="button" className="btn-ghost min-h-[44px] !px-2.5" onClick={() => storyFileRef.current?.click()}
+                aria-label={storyFile ? 'Change Story photo' : 'Add a photo Story'}>
                 <ImagePlus className="h-5 w-5 text-brand-violet" />
+                {storyFile && <span className="text-sm font-medium">Change photo</span>}
               </button>
               <button type="button" className={`btn-ghost min-h-[44px] min-w-[44px] !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
                 <Music2 className="h-5 w-5 text-brand-violet" />
@@ -590,10 +715,10 @@ export default function PostComposer({
                   </button>
                 </span>
               )}
-              <span className="text-xs text-zinc-400">{storyText.trim().length}/{STORY_TEXT_MAX}</span>
+              <span className="text-xs text-zinc-400">{storyText.length}/{STORY_TEXT_MAX}</span>
               <button
                 type="button"
-                className="btn-brand ml-auto !px-5 !py-2 text-sm"
+                className="btn-brand ml-auto shrink-0 !px-5 !py-2 text-sm"
                 disabled={!canStory}
                 onClick={() => submitOnce(() => storyMutation.mutate())}
               >
@@ -622,27 +747,54 @@ export default function PostComposer({
               {MOODS.map((m) => (
                 <button key={m} type="button" aria-label={`Mood ${m}`} aria-pressed={noteEmoji === m}
                   className={`rounded-full p-1 text-xl transition hover:scale-125 ${noteEmoji === m ? 'bg-brand-gradient-soft' : ''}`}
-                  onClick={() => { setNoteEmoji(m); setNoteDone(false) }}>{m}</button>
+                  disabled={noteLoading}
+                onClick={() => { setNoteEmoji(m); setNoteEmojiTouched(true); setNoteDone(false) }}>{m}</button>
               ))}
             </div>
             <label className="sr-only" htmlFor="composer-note-text">Write a short note</label>
             <input
               id="composer-note-text"
               className="input mt-2"
-              placeholder="Write a short note…"
+              placeholder={noteLoading ? 'Loading your current note…' : 'Write a short note…'}
               maxLength={NOTE_MAX}
               value={noteText}
-              onChange={(e) => { setNoteText(e.target.value); setNoteDone(false) }}
+              disabled={noteLoading}
+              onChange={(e) => { setNoteText(e.target.value); setNoteTextTouched(true); setNoteDone(false); setConfirmClearNote(false) }}
             />
-            <div className="mt-2 flex items-center gap-2">
-              <span className="text-xs text-zinc-400">{noteText.trim().length}/{NOTE_MAX}</span>
+            {noteLoadError && (
+              <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-red-500">
+                Couldn't load your current note, so saving is paused to avoid wiping it.
+                <button type="button" className="font-semibold underline" onClick={() => void refetchNote()}>Retry</button>
+              </p>
+            )}
+            {confirmClearNote && myNote?.text && (
+              <div className="mt-2 rounded-2xl bg-amber-50 p-3 text-sm dark:bg-amber-950/40" role="alert">
+                <p className="break-words">
+                  This will clear the text of your current note (“{myNote.text}”). Your mood emoji will stay.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" className="btn-brand !px-4 !py-1.5 text-sm" disabled={noteMutation.isPending} onClick={submitNote}>
+                    {noteMutation.isPending ? 'Saving…' : 'Clear note text'}
+                  </button>
+                  <button type="button" className="btn-ghost border border-zinc-300 !px-4 !py-1.5 text-sm dark:border-zinc-700"
+                    onClick={() => { setConfirmClearNote(false); setNoteText(myNote.text ?? ''); setNoteTextTouched(false) }}>
+                    Keep my note
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className="text-xs text-zinc-400">{noteText.length}/{NOTE_MAX}</span>
+              {myNote && !noteChanged && !noteLoading && (
+                <span className="text-xs text-zinc-500">This is your current note — edit it to update.</span>
+              )}
               <button
                 type="button"
-                className="btn-brand ml-auto !px-5 !py-2 text-sm"
+                className="btn-brand ml-auto shrink-0 !px-5 !py-2 text-sm"
                 disabled={!canNote}
-                onClick={() => submitOnce(() => noteMutation.mutate())}
+                onClick={submitNote}
               >
-                {noteMutation.isPending ? 'Saving…' : myNote ? 'Update note' : 'Set note'}
+                {noteMutation.isPending ? 'Saving…' : noteLoading ? 'Loading…' : myNote ? 'Update note' : 'Set note'}
               </button>
             </div>
             {noteDone && <p className="mt-2 text-sm font-medium text-emerald-500">Note set for 24 hours ✨</p>}

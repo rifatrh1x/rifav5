@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Flag, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -44,6 +44,24 @@ export default function ReportDialog({
   const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // Escape closes + body scroll-lock while open (FB/IG sheet basics).
+  // Locks <html> too: body-only overflow is ignored by some mobile
+  // browsers. Previous values are restored so a sheet underneath
+  // (e.g. AudioSheet) stays locked when this dialog closes.
+  useEffect(() => {
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [onClose])
+
   async function submit() {
     if (!user || busy) return
     setBusy(true)
@@ -66,12 +84,12 @@ export default function ReportDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label={`Report ${label}`}>
+    <div className="overlay-fade fixed inset-0 z-[110] flex items-end justify-center bg-black/50 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center" role="dialog" aria-modal="true" aria-label={`Report ${label}`}>
       <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 cursor-default" onClick={onClose} />
-      <div className="card modal-pop relative max-h-[calc(100dvh-1.5rem)] w-full min-w-0 max-w-[min(28rem,100vw)] space-y-3 overflow-y-auto p-5">
+      <div className="card modal-pop relative max-h-[calc(100dvh-1.5rem)] w-full min-w-0 max-w-[min(28rem,calc(100vw-1.5rem))] space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain p-5">
         <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 font-bold"><Flag className="h-5 w-5 text-red-500" /> Report {label}</h2>
-          <button type="button" className="btn-ghost !p-1.5" aria-label="Close report dialog" onClick={onClose}>
+          <h2 className="flex min-w-0 items-center gap-2 font-bold"><Flag className="h-5 w-5 shrink-0 text-red-500" /> <span className="truncate">Report {label}</span></h2>
+          <button type="button" className="btn-ghost h-11 w-11 shrink-0 !p-0" aria-label="Close report dialog" onClick={onClose} autoFocus>
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -94,7 +112,7 @@ export default function ReportDialog({
                   role="radio"
                   aria-checked={reason === r}
                   onClick={() => setReason(r)}
-                  className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm ${reason === r ? 'bg-brand-gradient-soft font-semibold' : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}
+                  className={`flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm ${reason === r ? 'bg-brand-gradient-soft font-semibold' : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}
                 >
                   <span className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${reason === r ? 'border-brand-pink bg-brand-pink' : 'border-zinc-300 dark:border-zinc-600'}`} aria-hidden />
                   {r}
@@ -111,9 +129,9 @@ export default function ReportDialog({
               value={details}
               onChange={(e) => setDetails(e.target.value)}
             />
-            {error && <p role="alert" className="text-sm text-red-500">Could not send report — {error}</p>}
+            {error && <p role="alert" className="break-words text-sm text-red-500">Could not send report — {error}</p>}
             <div className="flex gap-2">
-              <button type="button" className="flex-1 rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              <button type="button" className="min-h-[44px] flex-1 rounded-full bg-red-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
                 disabled={busy || !user} onClick={() => void submit()}>
                 {busy ? 'Sending…' : 'Send report'}
               </button>
