@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, CalendarClock, Camera, Clock, Globe2, ImagePlus, Lock, Mic, Music2, PenLine, StickyNote, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
@@ -124,6 +124,11 @@ export default function PostComposer({
   const [confirmClearNote, setConfirmClearNote] = useState(false)
   const noteSyncedIdRef = useRef<string | null | undefined>(undefined)
   const [music, setMusic] = useState<SelectedMusic | null>(null)
+  // Story music sticker size/position (Instagram-style, saved on story)
+  const [musicScale, setMusicScale] = useState(1)
+  const [musicPos, setMusicPos] = useState({ x: 50, y: 72 })
+  const stickerStageRef = useRef<HTMLDivElement>(null)
+  const storyPreviewUrl = useMemo(() => (storyFile ? URL.createObjectURL(storyFile) : null), [storyFile])
   const [showMusic, setShowMusic] = useState(false)
   // Music-video original audio: register the video's own sound so others
   // can reuse it (FB/IG "Original audio"), credited to the artist name.
@@ -316,22 +321,27 @@ export default function PostComposer({
         music_url: musicUrl, music_title: music?.title ?? null, music_artist: music?.file && profile ? `@${profile.username}` : music?.artist ?? null,
         music_cover_url: music?.coverUrl ?? null,
         music_start_sec: music?.startSec ?? 0, music_volume: music?.volume ?? 0.8,
+        music_scale: musicScale, music_pos_x: musicPos.x, music_pos_y: musicPos.y,
+      }
+      const insertStory = async (row: Record<string, unknown>) => {
+        let { error: err } = await supabase.from('stories').insert(row)
+        if (err && /music_scale|music_pos|column|schema/i.test(err.message)) {
+          const { music_scale: _s, music_pos_x: _x, music_pos_y: _y, ...rest } = row
+          ;({ error: err } = await supabase.from('stories').insert(rest))
+        }
+        if (err) throw err
       }
       if (storyFile) {
         const prepared = await compressImage(storyFile)
         const { url } = await uploadToBucket('stories', user.id, prepared, 'jpg')
-        const { error: err } = await supabase.from('stories').insert({
-          // The caption rides along as text_content — the Story viewer
-          // already renders it over the photo. (It used to be dropped.)
+        await insertStory({
           author_id: user.id, media_type: 'image', media_url: url,
           text_content: storyText.trim(), ...musicFields,
         })
-        if (err) throw err
       } else {
-        const { error: err } = await supabase.from('stories').insert({
+        await insertStory({
           author_id: user.id, media_type: 'text', text_content: storyText.trim(), ...musicFields,
         })
-        if (err) throw err
       }
     },
     onSuccess: () => {
@@ -681,6 +691,38 @@ export default function PostComposer({
                     ? 'Your caption will show on the photo.'
                     : 'Add a caption above if you like — it shows on the photo.'}
                 </p>
+              </div>
+            )}
+            {music && (
+              <div className="mb-3">
+                <div ref={stickerStageRef}
+                  className="relative mx-auto aspect-[9/16] max-h-[420px] w-full max-w-[240px] touch-none select-none overflow-hidden rounded-3xl bg-gradient-to-br from-violet-600 via-pink-500 to-orange-400"
+                  onPointerMove={(e) => {
+                    if (e.buttons !== 1 || !stickerStageRef.current) return
+                    const r = stickerStageRef.current.getBoundingClientRect()
+                    setMusicPos({
+                      x: Math.min(92, Math.max(8, ((e.clientX - r.left) / r.width) * 100)),
+                      y: Math.min(94, Math.max(6, ((e.clientY - r.top) / r.height) * 100)),
+                    })
+                  }}>
+                  {storyPreviewUrl && <img src={storyPreviewUrl} alt="" className="absolute inset-0 h-full w-full object-cover" draggable={false} />}
+                  <div className="absolute z-10 cursor-grab active:cursor-grabbing"
+                    style={{ left: `${musicPos.x}%`, top: `${musicPos.y}%`, transform: `translate(-50%,-50%) scale(${musicScale})` }}
+                    onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId) }}>
+                    <MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} />
+                  </div>
+                  <p className="absolute inset-x-0 bottom-2 text-center text-[11px] font-medium text-white/90 drop-shadow">Drag the song sticker</p>
+                </div>
+                <div className="mx-auto mt-2 flex max-w-[280px] items-center gap-2">
+                  <button type="button" aria-label="Smaller sticker" className="btn-ghost min-h-[44px] min-w-[44px] !px-2 text-lg"
+                    onClick={() => setMusicScale((v) => Math.max(0.6, +(v - 0.1).toFixed(2)))}>−</button>
+                  <input type="range" min={0.6} max={1.8} step={0.05} value={musicScale}
+                    aria-label="Music sticker size" className="min-w-0 flex-1 accent-pink-500"
+                    onChange={(e) => setMusicScale(Number(e.target.value))} />
+                  <button type="button" aria-label="Bigger sticker" className="btn-ghost min-h-[44px] min-w-[44px] !px-2 text-lg"
+                    onClick={() => setMusicScale((v) => Math.min(1.8, +(v + 0.1).toFixed(2)))}>+</button>
+                </div>
+                <p className="text-center text-xs text-zinc-500">Sticker size {Math.round(musicScale * 100)}%</p>
               </div>
             )}
             <div className="flex flex-wrap items-center gap-1 border-t border-zinc-200/70 pt-3 dark:border-zinc-800">

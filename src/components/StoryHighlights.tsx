@@ -39,7 +39,8 @@ function storyToItem(s: Story): HighlightItem {
     text_content: s.text_content || null, background: s.background,
     music_url: s.music_url, music_title: s.music_title, music_artist: s.music_artist,
     music_start_sec: s.music_start_sec, music_volume: s.music_volume,
-    music_cover_url: s.music_cover_url, created_at: s.created_at,
+    music_cover_url: s.music_cover_url, music_scale: s.music_scale ?? null,
+    music_pos_x: s.music_pos_x ?? null, music_pos_y: s.music_pos_y ?? null, created_at: s.created_at,
   }
 }
 
@@ -186,7 +187,7 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black sm:p-3" role="dialog" aria-modal="true" aria-label={`Highlight: ${highlight.title}`}>
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
       <div
-        className="relative flex h-dvh w-full min-w-0 select-none flex-col overflow-hidden sm:aspect-[9/16] sm:h-auto sm:max-h-[92dvh] sm:max-w-[min(24rem,100vw)] sm:rounded-3xl"
+        className="relative flex h-dvh w-full min-w-0 select-none flex-col overflow-hidden rounded-[1.4rem] sm:aspect-[9/16] sm:h-auto sm:max-h-[94dvh] sm:max-w-[min(26rem,100vw)]"
         style={{ background: item.background ?? GRADIENT }}
         onPointerDown={() => setPaused(true)}
         onPointerUp={() => setPaused(false)}
@@ -196,7 +197,7 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
         <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
 
         {/* Progress bars */}
-        <div className="relative flex gap-1 px-3 pt-3" aria-hidden>
+        <div className="relative flex gap-1 px-2.5 pt-[max(0.6rem,env(safe-area-inset-top))]" aria-hidden>
           {items.map((_, i) => (
             <span key={i} className="h-[3px] flex-1 overflow-hidden rounded-full bg-white/35">
               {i < index && <span className="block h-full w-full bg-white" />}
@@ -235,7 +236,8 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
         </div>
 
         {item.music_title && (
-          <p className="relative mx-3 flex w-fit max-w-[calc(100%-1.5rem)] items-center gap-1.5 truncate rounded-full bg-black/35 px-2.5 py-1 text-[11px] font-medium text-white">
+          <p className="absolute z-10 flex w-fit max-w-[85%] items-center gap-1.5 truncate rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white"
+            style={{ left: `${item.music_pos_x ?? 50}%`, top: `${item.music_pos_y ?? 72}%`, transform: `translate(-50%,-50%) scale(${item.music_scale ?? 1})` }}>
             <Music2 className="h-3 w-3 shrink-0" />
             <span className="truncate">{item.music_title}{item.music_artist ? ` · ${item.music_artist}` : ''}</span>
           </p>
@@ -250,6 +252,24 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
           onClick={(e) => { e.stopPropagation(); prev() }} />
         <button type="button" aria-label="Next story" className="absolute inset-y-0 right-0 w-1/3 cursor-default"
           onClick={(e) => { e.stopPropagation(); next() }} />
+
+        <nav aria-label="Highlight actions" className="absolute inset-x-0 bottom-0 z-20 flex items-start gap-1 bg-black/85 px-2 pb-[max(0.7rem,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur"
+          onPointerDown={(e) => e.stopPropagation()}>
+          <span className="flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white">
+            <Music2 className="h-6 w-6" /><span className="w-full truncate text-center text-[11px] font-medium leading-none">{highlight.title}</span>
+          </span>
+          {isOwn && (<>
+            <button type="button" className="flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white active:scale-95" onClick={onEdit}>
+              <Pencil className="h-6 w-6" /><span className="text-[11px] font-medium leading-none">Edit</span>
+            </button>
+            <button type="button" className="flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white active:scale-95" onClick={() => setConfirmDelete(true)}>
+              <Trash2 className="h-6 w-6" /><span className="text-[11px] font-medium leading-none">Delete</span>
+            </button>
+          </>)}
+          <button type="button" className="flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white active:scale-95" onClick={onClose}>
+            <X className="h-6 w-6" /><span className="text-[11px] font-medium leading-none">Close</span>
+          </button>
+        </nav>
 
         {confirmDelete && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 p-5" onPointerDown={(e) => e.stopPropagation()}>
@@ -512,7 +532,7 @@ function HighlightCoverCircle({ highlight, size = 'h-12 w-12' }: { highlight: St
  * The story is snapshotted (incl. music) into the highlight's items, so it
  * stays after the 24h story expires. Duplicates are refused.
  */
-export function StoryHighlightAction({ story, className = '' }: { story: Story; className?: string }) {
+export function StoryHighlightAction({ story, className = '', variant = 'pill' }: { story: Story; className?: string; variant?: 'pill' | 'menu' }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [showNew, setShowNew] = useState(false)
@@ -640,7 +660,9 @@ export function StoryHighlightAction({ story, className = '' }: { story: Story; 
         type="button"
         aria-label="Add this story to a highlight"
         aria-haspopup="dialog"
-        className={`flex min-h-11 items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-white/25 active:scale-95 ${className}`}
+        className={variant === 'menu'
+          ? `flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-[15px] font-medium text-white transition hover:bg-white/10 active:bg-white/15 ${className}`
+          : `flex min-h-11 items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-white/25 active:scale-95 ${className}`}
         onClick={(e) => { e.stopPropagation(); setError(null); setOpen(true) }}
         onPointerDown={(e) => e.stopPropagation()}
       >
@@ -649,7 +671,7 @@ export function StoryHighlightAction({ story, className = '' }: { story: Story; 
       </button>
 
       {open && createPortal(
-        <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
           role="dialog" aria-modal="true" aria-label="Add to highlight">
           <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default"
             onClick={() => setOpen(false)} />
