@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Play, Plus, Repeat2, Settings as SettingsIcon, Share2, Sparkles, Trash2, X } from 'lucide-react'
+import { Ban, Bell, Briefcase, CalendarDays, Check, Clapperboard, Download, GraduationCap, Heart, Images, Link2, MapPin, Newspaper, Pencil, Phone, Play, Plus, Repeat2, Settings as SettingsIcon, Share2, Sparkles, Trash2, Video, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { downloadProfileCard } from '../lib/profileCard'
 import { useAuth } from '../context/AuthContext'
@@ -15,6 +15,8 @@ import { ProfileHeaderSkeleton, RowSkeleton } from '../components/Skeletons'
 import { Camera, Flag, Lock } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
 import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
+import { useCall } from '../context/CallContext'
+import { peerFromProfile } from '../lib/calls'
 
 /** One row of the Photos / Videos tabs: a media item plus its post id
  *  (tapping opens that post, pinned on top of the feed — the app's
@@ -45,6 +47,7 @@ export default function ProfilePage() {
   const [showReport, setShowReport] = useState(false)
   const [blockError, setBlockError] = useState<string | null>(null)
   const blockedIds = useBlockedIds()
+  const { startCall, phase: callPhase } = useCall()
 
   const { data: profile, isLoading } = useQuery({
     queryKey: ['profile', username],
@@ -284,7 +287,7 @@ export default function ProfilePage() {
             ) : (
               <Avatar profile={profile} size="xl" ring />
             )}
-            <div className="flex gap-2 pb-1">
+            <div className="flex flex-wrap justify-end gap-2 pb-1">
               {isOwn && (
                 <>
                   <Link
@@ -332,6 +335,26 @@ export default function ProfilePage() {
                     onClick={() => { if (!requireAuth()) return; followMutation.mutate() }}
                   >
                     {relation?.following ? 'Following' : relation?.requested ? 'Requested' : profile.is_private ? 'Request to follow' : 'Follow'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost border border-zinc-300 !px-3 text-sm dark:border-zinc-700"
+                    aria-label={`Voice call ${profile.display_name}`}
+                    title="Voice call"
+                    disabled={callPhase !== 'idle' || blockedIds.has(profile.id)}
+                    onClick={() => { if (!requireAuth()) return; void startCall(peerFromProfile(profile), 'voice') }}
+                  >
+                    <Phone className="h-4 w-4" /> Call
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost border border-zinc-300 !px-3 text-sm dark:border-zinc-700"
+                    aria-label={`Video call ${profile.display_name}`}
+                    title="Video call"
+                    disabled={callPhase !== 'idle' || blockedIds.has(profile.id)}
+                    onClick={() => { if (!requireAuth()) return; void startCall(peerFromProfile(profile), 'video') }}
+                  >
+                    <Video className="h-4 w-4" />
                   </button>
                   <button
                     type="button"

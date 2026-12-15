@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Ban, Camera, Check, CheckCheck, ChevronDown, Copy, ImagePlus, Info, Mic, MoreHorizontal, PenSquare, Reply, Search, Send, Smile, ThumbsUp, Trash2, UserPlus, Users, X } from 'lucide-react'
+import { ArrowLeft, Ban, Camera, Check, CheckCheck, ChevronDown, Copy, ImagePlus, Info, Mic, MoreHorizontal, PenSquare, Phone, Reply, Search, Send, Smile, ThumbsUp, Trash2, UserPlus, Users, Video, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { CHAT_THEMES, localNickname, localTheme, setLocalNickname, setLocalTheme, themeById } from '../lib/chatPrefs'
 import { onPresenceChange } from '../lib/presence'
@@ -18,6 +18,9 @@ import { ChatListSkeleton } from '../components/Skeletons'
 import { Flag, MessageCircle } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
 import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
+import { useCall } from '../context/CallContext'
+import { useGroupCall } from '../context/GroupCallContext'
+import { peerFromProfile } from '../lib/calls'
 
 function peerOf(conv: ConversationWithPeers, myId: string): Profile | undefined {
   return conv.members.find((m) => m.id !== myId) ?? conv.members[0]
@@ -249,6 +252,8 @@ export default function Messages() {
   const [showInfo, setShowInfo] = useState(false)
   const [showReportPeer, setShowReportPeer] = useState(false)
   const blockedIds = useBlockedIds()
+  const { startCall, phase: callPhase } = useCall()
+  const { startGroupCall, phase: groupCallPhase } = useGroupCall()
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set())
   useEffect(() => onPresenceChange(setOnlineIds), [])
   const [peopleQuery, setPeopleQuery] = useState('')
@@ -720,9 +725,14 @@ export default function Messages() {
       <section className={`card w-full shrink-0 p-3 sm:w-80 ${conversationId ? 'hidden sm:block' : ''}`} aria-label="Conversations">
         <div className="mb-2 flex items-center justify-between px-1">
           <h1 className="text-lg font-bold">Messages</h1>
-          <button type="button" className="btn-ghost !p-2" aria-label="New message" onClick={() => setShowNew(!showNew)}>
-            <PenSquare className="h-5 w-5" />
-          </button>
+          <span className="flex items-center gap-1">
+            <Link to="/calls" className="btn-ghost !p-2" aria-label="Call history" title="Calls">
+              <Phone className="h-5 w-5" />
+            </Link>
+            <button type="button" className="btn-ghost !p-2" aria-label="New message" onClick={() => setShowNew(!showNew)}>
+              <PenSquare className="h-5 w-5" />
+            </button>
+          </span>
         </div>
         <div className="relative mb-2 px-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden />
@@ -869,6 +879,20 @@ export default function Messages() {
               </div>
               {activeConv.kind === 'direct' && peerOf(activeConv, user.id) && (
                 <>
+                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
+                    aria-label={`Voice call ${peerOf(activeConv, user.id)!.display_name}`}
+                    title="Voice call"
+                    disabled={callPhase !== 'idle' || blockedIds.has(peerOf(activeConv, user.id)!.id)}
+                    onClick={() => void startCall(peerFromProfile(peerOf(activeConv, user.id)!), 'voice')}>
+                    <Phone className="h-5 w-5" />
+                  </button>
+                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
+                    aria-label={`Video call ${peerOf(activeConv, user.id)!.display_name}`}
+                    title="Video call"
+                    disabled={callPhase !== 'idle' || blockedIds.has(peerOf(activeConv, user.id)!.id)}
+                    onClick={() => void startCall(peerFromProfile(peerOf(activeConv, user.id)!), 'video')}>
+                    <Video className="h-5 w-5" />
+                  </button>
                   <button type="button" className="btn-ghost shrink-0 !p-2 text-red-500"
                     aria-label={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock this user' : 'Block this user'}
                     title={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock' : 'Block'}
@@ -887,6 +911,32 @@ export default function Messages() {
                     aria-label="Report this user" title="Report"
                     onClick={() => setShowReportPeer(true)}>
                     <Flag className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+              {activeConv.kind === 'group' && (
+                <>
+                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
+                    aria-label="Group voice call" title="Group voice call (up to 5 people)"
+                    disabled={callPhase !== 'idle' || groupCallPhase !== 'idle'}
+                    onClick={() => void startGroupCall({
+                      conversationId: activeConv.id,
+                      title: titleOf(activeConv, user.id),
+                      members: activeConv.members.map(peerFromProfile),
+                      kind: 'voice',
+                    })}>
+                    <Phone className="h-5 w-5" />
+                  </button>
+                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
+                    aria-label="Group video call" title="Group video call (up to 5 people)"
+                    disabled={callPhase !== 'idle' || groupCallPhase !== 'idle'}
+                    onClick={() => void startGroupCall({
+                      conversationId: activeConv.id,
+                      title: titleOf(activeConv, user.id),
+                      members: activeConv.members.map(peerFromProfile),
+                      kind: 'video',
+                    })}>
+                    <Video className="h-5 w-5" />
                   </button>
                 </>
               )}
