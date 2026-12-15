@@ -155,11 +155,26 @@ export function mediaErrorMessage(err: unknown, kind: CallKind): string {
   return 'Could not start the call. Check your connection and try again.'
 }
 
+export const VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 },
+}
+
 export async function getCallMedia(kind: CallKind): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    video: kind === 'video'
-      ? { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
-      : false,
+    video: kind === 'video' ? VIDEO_CONSTRAINTS : false,
   })
+}
+
+/**
+ * Acquire a FRESH camera track for turning the camera (back) on mid-call.
+ * Re-enabling a track that was disabled/stopped leaves a black frame on
+ * many phones (the sensor never restarts), so camera on/off always stops
+ * the old track and acquires a new one, swapped in with replaceTrack.
+ */
+export async function getCameraTrack(): Promise<MediaStreamTrack> {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: VIDEO_CONSTRAINTS })
+  const track = stream.getVideoTracks()[0]
+  if (!track) throw new DOMException('No camera track', 'NotFoundError')
+  return track
 }
