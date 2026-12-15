@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Bookmark, Heart, Music2, Pause, Play, X } from 'lucide-react'
@@ -70,9 +71,11 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
 
   const saved = isSaved(track.url)
 
-  return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label={`Audio: ${track.title}`}>
-      <div className="modal-pop max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
+  // Portal to <body> for true viewport positioning (see MusicPicker).
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label={`Audio: ${track.title}`}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="modal-pop max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
         <div className="flex items-center gap-3">
           <button type="button" onClick={preview} aria-label={`${playing ? 'Pause' : 'Play'} ${track.title}`} aria-pressed={playing}
             className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white ${playing ? 'animate-spin [animation-duration:4s]' : ''}`}>
@@ -127,5 +130,5 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
         </div>
       </div>
     </div>
-  )
+    , document.body)
 }

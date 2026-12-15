@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Bookmark, Check, Music2, Pause, Play, Search, Upload, X } from 'lucide-react'
 import { useSavedMusic } from '../lib/savedMusic'
 import { MOODS, MUSIC_LIBRARY, type SelectedMusic } from '../lib/music'
@@ -16,6 +17,15 @@ export default function MusicPicker({ value, onChange, onClose }: {
   const { saved, isSaved, toggle: toggleSaved } = useSavedMusic()
 
   useEffect(() => () => { audioRef.current?.pause() }, [])
+
+  // Lock page scroll + Escape to close while the sheet is open.
+  useEffect(() => {
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => { document.body.style.overflow = prev; window.removeEventListener('keydown', onKey) }
+  }, [onClose])
 
   function preview(url: string, id: string) {
     if (playing === id) { audioRef.current?.pause(); setPlaying(null); return }
@@ -36,9 +46,14 @@ export default function MusicPicker({ value, onChange, onClose }: {
     (mood === 'All' || mood === 'Saved' || t.mood === mood) &&
     (t.title + t.artist + t.mood).toLowerCase().includes(query.toLowerCase()))
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label="Add music">
-      <div className="modal-pop max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
+  // Portal to <body>: inside the page tree, an ancestor transform/animation
+  // becomes the containing block for position:fixed and the sheet lands at
+  // the bottom of the full page height — invisible on phones (dimmed screen,
+  // no sheet). The portal guarantees true viewport positioning.
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label="Add music"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="modal-pop max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl">
         <div className="mb-3 flex items-center gap-2">
           <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-gradient text-white"><Music2 className="h-5 w-5" /></span>
           <div className="flex-1">
@@ -117,5 +132,5 @@ export default function MusicPicker({ value, onChange, onClose }: {
         )}
       </div>
     </div>
-  )
+    , document.body)
 }

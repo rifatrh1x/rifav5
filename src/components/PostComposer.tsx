@@ -421,7 +421,7 @@ export default function PostComposer({
             <button type="button" className="btn-ghost !px-2.5" onClick={() => setShowPoll(!showPoll)} aria-label="Add a poll" aria-pressed={showPoll}>
               <BarChart3 className="h-5 w-5 text-brand-pink" />
             </button>
-            <button type="button" className={`btn-ghost !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music" aria-pressed={!!music}>
+            <button type="button" className={`btn-ghost min-h-[44px] min-w-[44px] !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music" aria-pressed={!!music}>
               <Music2 className="h-5 w-5 text-brand-violet" />
             </button>
             <label className="btn-ghost !px-2.5" aria-label="Schedule this post (Time Capsule)">
@@ -497,7 +497,7 @@ export default function PostComposer({
               <button type="button" className="btn-ghost !px-2.5" onClick={() => storyFileRef.current?.click()} aria-label="Add a photo Story">
                 <ImagePlus className="h-5 w-5 text-brand-violet" />
               </button>
-              <button type="button" className={`btn-ghost !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
+              <button type="button" className={`btn-ghost min-h-[44px] min-w-[44px] !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
                 <Music2 className="h-5 w-5 text-brand-violet" />
               </button>
               {music && <MusicSticker url={music.url} title={music.title} artist={music.artist} startSec={music.startSec} volume={music.volume} showActions={false} />}
