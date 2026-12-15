@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Search, Settings, ShieldCheck, Sparkles, Sun, TrendingUp, UserPlus, Users,
+  Bell, Bookmark, Clapperboard, Compass, Home, LogIn, LogOut, MessageCircle, Moon, Phone, Search, Settings, ShieldCheck, Sparkles, Sun, TrendingUp, UserPlus, Users,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { installSoundUnlock, playPopSound } from '../lib/sound'
@@ -33,6 +33,7 @@ const NAV = [
   { to: '/milr', label: 'Milr AI', icon: Sparkles },
   { to: '/search', label: 'Search', icon: Search },
   { to: '/messages', label: 'Messages', icon: MessageCircle },
+  { to: '/calls', label: 'Calls', icon: Phone },
   { to: '/groups', label: 'Groups', icon: Users },
   { to: '/notifications', label: 'Notifications', icon: Bell },
   { to: '/bookmarks', label: 'Bookmarks', icon: Bookmark },
