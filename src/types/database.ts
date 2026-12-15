@@ -50,6 +50,11 @@ export interface Post {
   is_anonymous: boolean
   audio_url: string | null
   audio_duration_sec: number | null
+  music_url: string | null
+  music_title: string | null
+  music_artist: string | null
+  music_start_sec: number | null
+  music_volume: number | null
   scheduled_for: string | null
   published_at: string
   edited_at: string | null
@@ -120,6 +125,11 @@ export interface Story {
   text_content: string
   background: string
   view_count: number
+  music_url: string | null
+  music_title: string | null
+  music_artist: string | null
+  music_start_sec: number | null
+  music_volume: number | null
   expires_at: string
   created_at: string
 }
