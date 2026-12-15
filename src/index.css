@@ -34,8 +34,10 @@
       placeholder:text-zinc-400 focus:border-brand-pink focus:outline-none
       dark:border-zinc-700 dark:bg-zinc-900;
   }
+  /* Glass: solid on phones (backdrop-blur over a scrolling feed repaints
+     every frame on low-end Android = jitter/glitch blocks), blur on sm+. */
   .glass {
-    @apply bg-white/70 backdrop-blur-xl dark:bg-zinc-900/70;
+    @apply bg-white/95 dark:bg-zinc-900/95 sm:bg-white/70 sm:backdrop-blur-xl sm:dark:bg-zinc-900/70;
   }
   .skeleton {
     @apply animate-shimmer rounded-2xl bg-[linear-gradient(90deg,rgba(0,0,0,.06)_25%,rgba(0,0,0,.12)_37%,rgba(0,0,0,.06)_63%)]
@@ -94,6 +96,14 @@
   to { opacity: 1; transform: none; }
 }
 .post-enter { animation: post-enter .25s ease-out backwards; }
+/* Feed cards: skip off-screen rendering; lighter shadow + fade-only
+   entrance on phones so scrolling stays smooth on low-end Android. */
+.card { content-visibility: auto; contain-intrinsic-size: auto 420px; }
+@media (max-width: 767px) {
+  .card { box-shadow: 0 2px 10px rgba(0,0,0,.05); }
+  .post-enter { animation: img-fade .2s ease-out backwards; }
+  .page-enter { animation: img-fade .2s ease backwards; }
+}
 /* Dialogs, sheets and menus pop instead of appearing abruptly. */
 .modal-pop {
   animation: modal-pop .18s ease-out both;
