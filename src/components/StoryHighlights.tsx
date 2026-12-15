@@ -1,0 +1,475 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, Music2, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
+import type { HighlightItem, Story, StoryHighlight } from '../types/database'
+
+/**
+ * Facebook/Instagram-style profile Highlights.
+ * A highlight is a named collection of the owner's EXISTING stories
+ * (active or expired — own stories stay visible to the owner), picked
+ * multi-select with a chosen cover; nothing is re-uploaded. Items are
+ * snapshots so they survive the 24h story expiry.
+ */
+
+const GRADIENT = 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)'
+
+export function highlightItems(h: StoryHighlight): HighlightItem[] {
+  if (h.items && h.items.length > 0) return h.items
+  // Legacy one-story highlight (pre highlights-multi.sql).
+  return [{
+    story_id: null, media_url: h.media_url, media_type: h.media_type,
+    text_content: h.text_content, background: h.background,
+    music_url: null, music_title: null, music_artist: null,
+    music_start_sec: null, music_volume: null, music_cover_url: null,
+    created_at: h.created_at,
+  }]
+}
+
+function coverOf(h: StoryHighlight): HighlightItem {
+  const items = highlightItems(h)
+  return items.find((i) => i.media_url && i.media_url === h.cover_url) ?? items[0]
+}
+
+function storyToItem(s: Story): HighlightItem {
+  return {
+    story_id: s.id, media_url: s.media_url, media_type: s.media_type,
+    text_content: s.text_content || null, background: s.background,
+    music_url: s.music_url, music_title: s.music_title, music_artist: s.music_artist,
+    music_start_sec: s.music_start_sec, music_volume: s.music_volume,
+    music_cover_url: s.music_cover_url, created_at: s.created_at,
+  }
+}
+
+export default function StoryHighlights({ profileId, isOwn }: { profileId: string; isOwn: boolean }) {
+  const queryClient = useQueryClient()
+  const [viewing, setViewing] = useState<StoryHighlight | null>(null)
+  const [editing, setEditing] = useState<StoryHighlight | 'new' | null>(null)
+
+  const { data: highlights } = useQuery({
+    queryKey: ['story-highlights', profileId],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('story_highlights').select('*')
+        .eq('owner_id', profileId).order('created_at', { ascending: true }).limit(30)
+      if (error) return [] as StoryHighlight[]
+      return (data ?? []) as unknown as StoryHighlight[]
+    },
+  })
+
+  if (!isOwn && (!highlights || highlights.length === 0)) return null
+
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['story-highlights', profileId] })
+
+  return (
+    <>
+      <div className="mt-4 flex gap-4 overflow-x-auto pb-1" aria-label="Story highlights">
+        {isOwn && (
+          <button type="button" className="flex w-[4.5rem] shrink-0 flex-col items-center gap-1.5"
+            onClick={() => setEditing('new')} aria-label="New highlight">
+            <span className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-dashed border-zinc-300 text-zinc-500 transition hover:border-brand-pink hover:text-brand-pink dark:border-zinc-700">
+              <Plus className="h-6 w-6" />
+            </span>
+            <span className="w-full truncate text-center text-[11px] text-zinc-500">New</span>
+          </button>
+        )}
+        {highlights?.map((h) => {
+          const cover = coverOf(h)
+          const count = highlightItems(h).length
+          return (
+            <button key={h.id} type="button" className="group flex w-[4.5rem] shrink-0 flex-col items-center gap-1.5"
+              aria-label={`Highlight: ${h.title}, ${count} ${count === 1 ? 'story' : 'stories'}`}
+              onClick={() => setViewing(h)}>
+              <span className="rounded-full p-[2.5px] transition group-hover:scale-105" style={{ background: GRADIENT }}>
+                <span className="block rounded-full bg-white p-[2px] dark:bg-zinc-950">
+                  {cover.media_url ? (
+                    <img src={cover.media_url} alt="" loading="lazy" className="img-fade h-[3.65rem] w-[3.65rem] rounded-full object-cover" />
+                  ) : (
+                    <span className="flex h-[3.65rem] w-[3.65rem] items-center justify-center rounded-full px-1 text-center text-[10px] font-bold leading-tight text-white"
+                      style={{ background: cover.background ?? GRADIENT }}>
+                      {cover.text_content?.slice(0, 24) ?? '✨'}
+                    </span>
+                  )}
+                </span>
+              </span>
+              <span className="w-full truncate text-center text-[11px] font-medium">{h.title}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      {viewing && (
+        <HighlightViewer
+          highlight={viewing}
+          isOwn={isOwn}
+          onClose={() => setViewing(null)}
+          onEdit={() => { setEditing(viewing); setViewing(null) }}
+          onDeleted={() => { setViewing(null); refresh() }}
+        />
+      )}
+      {editing && isOwn && (
+        <HighlightEditor
+          ownerId={profileId}
+          highlight={editing === 'new' ? null : editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); refresh() }}
+          onDeleted={() => { setEditing(null); refresh() }}
+        />
+      )}
+    </>
+  )
+}
+
+/** Full-screen highlight player: progress bars, auto-advance, tap sides. */
+function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
+  highlight: StoryHighlight
+  isOwn: boolean
+  onClose: () => void
+  onEdit: () => void
+  onDeleted: () => void
+}) {
+  const items = useMemo(() => highlightItems(highlight), [highlight])
+  const [index, setIndex] = useState(0)
+  const [paused, setPaused] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const item = items[Math.min(index, items.length - 1)]
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+      if (e.key === 'ArrowRight') setIndex((i) => Math.min(i + 1, items.length - 1))
+      if (e.key === 'ArrowLeft') setIndex((i) => Math.max(i - 1, 0))
+    }
+    document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
+  }, [items.length, onClose])
+
+  // Auto-advance every 5s (paused while holding / confirming delete).
+  useEffect(() => {
+    if (paused || confirmDelete) return
+    const t = window.setTimeout(() => {
+      if (index >= items.length - 1) onClose()
+      else setIndex(index + 1)
+    }, 5000)
+    return () => window.clearTimeout(t)
+  }, [index, items.length, paused, confirmDelete, onClose])
+
+  // Story music, single-playback registry like every other surface.
+  useEffect(() => {
+    const audio = audioRef.current
+    if (!audio) return
+    if (item.music_url) {
+      audio.src = item.music_url
+      audio.currentTime = item.music_start_sec ?? 0
+      audio.volume = Math.min(1, Math.max(0, item.music_volume ?? 1))
+      claimMusicPlayback(audio, () => undefined)
+      void audio.play().catch(() => undefined)
+    } else {
+      audio.pause()
+      audio.removeAttribute('src')
+    }
+    return () => { audio.pause(); releaseMusicPlayback(audio) }
+  }, [item])
+
+  const next = () => (index >= items.length - 1 ? onClose() : setIndex(index + 1))
+  const prev = () => setIndex(Math.max(index - 1, 0))
+
+  return createPortal(
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 p-3" role="dialog" aria-modal="true" aria-label={`Highlight: ${highlight.title}`}>
+      <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
+      <div
+        className="modal-pop relative flex aspect-[9/16] max-h-[92dvh] w-full min-w-0 max-w-[min(24rem,100vw)] select-none flex-col overflow-hidden rounded-3xl shadow-soft"
+        style={{ background: item.background ?? GRADIENT }}
+        onPointerDown={() => setPaused(true)}
+        onPointerUp={() => setPaused(false)}
+        onPointerLeave={() => setPaused(false)}
+      >
+        {item.media_url && <img src={item.media_url} alt="" className="absolute inset-0 h-full w-full object-cover" draggable={false} />}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
+
+        {/* Progress bars */}
+        <div className="relative flex gap-1 px-3 pt-3" aria-hidden>
+          {items.map((_, i) => (
+            <span key={i} className="h-[3px] flex-1 overflow-hidden rounded-full bg-white/35">
+              {i < index && <span className="block h-full w-full bg-white" />}
+              {i === index && (
+                <span key={`${index}-${paused}`} className="block h-full bg-white"
+                  style={{ animation: `hl-progress 5s linear forwards`, animationPlayState: paused || confirmDelete ? 'paused' : 'running' }} />
+              )}
+            </span>
+          ))}
+        </div>
+        <style>{`@keyframes hl-progress{from{width:0%}to{width:100%}}`}</style>
+
+        <div className="relative flex items-center justify-between gap-2 p-3 text-white">
+          <p className="min-w-0 truncate font-semibold drop-shadow">
+            {highlight.title}
+            <span className="ml-2 text-xs font-medium text-white/80">{index + 1}/{items.length}</span>
+          </p>
+          <span className="flex shrink-0 gap-1">
+            {isOwn && (
+              <>
+                <button type="button" aria-label="Edit highlight" className="rounded-full bg-black/30 p-2"
+                  onClick={(e) => { e.stopPropagation(); onEdit() }} onPointerDown={(e) => e.stopPropagation()}>
+                  <Pencil className="h-4 w-4" />
+                </button>
+                <button type="button" aria-label="Delete highlight" className="rounded-full bg-black/30 p-2"
+                  onClick={(e) => { e.stopPropagation(); setConfirmDelete(true) }} onPointerDown={(e) => e.stopPropagation()}>
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </>
+            )}
+            <button type="button" aria-label="Close" className="rounded-full bg-black/30 p-2"
+              onClick={(e) => { e.stopPropagation(); onClose() }} onPointerDown={(e) => e.stopPropagation()}>
+              <X className="h-4 w-4" />
+            </button>
+          </span>
+        </div>
+
+        {item.music_title && (
+          <p className="relative mx-3 flex w-fit max-w-[calc(100%-1.5rem)] items-center gap-1.5 truncate rounded-full bg-black/35 px-2.5 py-1 text-[11px] font-medium text-white">
+            <Music2 className="h-3 w-3 shrink-0" />
+            <span className="truncate">{item.music_title}{item.music_artist ? ` · ${item.music_artist}` : ''}</span>
+          </p>
+        )}
+
+        {item.text_content && (
+          <p className="relative mt-auto p-5 text-center text-xl font-bold text-white drop-shadow">{item.text_content}</p>
+        )}
+
+        {/* Tap zones */}
+        <button type="button" aria-label="Previous story" className="absolute inset-y-0 left-0 w-1/3 cursor-default"
+          onClick={(e) => { e.stopPropagation(); prev() }} />
+        <button type="button" aria-label="Next story" className="absolute inset-y-0 right-0 w-1/3 cursor-default"
+          onClick={(e) => { e.stopPropagation(); next() }} />
+
+        {confirmDelete && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 p-5" onPointerDown={(e) => e.stopPropagation()}>
+            <div className="w-full max-w-xs rounded-3xl bg-white p-4 text-center shadow-soft dark:bg-zinc-900">
+              <p className="font-bold">Delete this highlight?</p>
+              <p className="mt-1 text-sm text-zinc-500">The stories themselves stay in your archive.</p>
+              <div className="mt-4 flex gap-2">
+                <button type="button" className="btn-ghost flex-1" onClick={() => setConfirmDelete(false)}>Cancel</button>
+                <button type="button" className="flex-1 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white"
+                  onClick={async () => {
+                    await supabase.from('story_highlights').delete().eq('id', highlight.id)
+                    onDeleted()
+                  }}>
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        <audio ref={audioRef} preload="auto" />
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+/** Create / edit a highlight from existing stories — multi-pick + cover. */
+function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
+  ownerId: string
+  highlight: StoryHighlight | null
+  onClose: () => void
+  onSaved: () => void
+  onDeleted: () => void
+}) {
+  const existingItems = useMemo(() => (highlight ? highlightItems(highlight) : []), [highlight])
+  const [title, setTitle] = useState(highlight?.title ?? '')
+  // Ordered selection of story ids (play order = pick order).
+  const [selected, setSelected] = useState<string[]>(() =>
+    existingItems.map((i) => i.story_id).filter((id): id is string => !!id))
+  const [coverId, setCoverId] = useState<string | null>(() => {
+    const cover = highlight ? coverOf(highlight) : null
+    return cover?.story_id ?? null
+  })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+
+  const { data: stories, isLoading } = useQuery({
+    queryKey: ['my-all-stories', ownerId],
+    queryFn: async () => {
+      // Own stories stay visible to me after expiry (RLS), so highlights
+      // are made from stories I already posted — never a re-upload.
+      const { data, error: err } = await supabase.from('stories').select('*')
+        .eq('author_id', ownerId).order('created_at', { ascending: false }).limit(60)
+      if (err) throw err
+      return (data ?? []) as unknown as Story[]
+    },
+  })
+
+  // Legacy items without a story_id can't be re-picked; keep them as-is.
+  const legacyItems = existingItems.filter((i) => !i.story_id)
+  const byId = useMemo(() => new Map((stories ?? []).map((s) => [s.id, s])), [stories])
+  const selectedStories = selected.map((id) => byId.get(id)).filter((s): s is Story => !!s)
+  const totalCount = selectedStories.length + legacyItems.length
+
+  function toggle(story: Story) {
+    setSelected((prev) => {
+      if (prev.includes(story.id)) {
+        if (coverId === story.id) setCoverId(prev.find((id) => id !== story.id) ?? null)
+        return prev.filter((id) => id !== story.id)
+      }
+      if (!coverId) setCoverId(story.id)
+      return [...prev, story.id]
+    })
+  }
+
+  async function save() {
+    if (!title.trim() || totalCount === 0 || busy) return
+    setBusy(true)
+    setError(null)
+    const items: HighlightItem[] = [...legacyItems, ...selectedStories.map(storyToItem)]
+    const coverStory = selectedStories.find((s) => s.id === coverId) ?? selectedStories[0]
+    const coverItem = coverStory ? storyToItem(coverStory) : items[0]
+    const payload: Record<string, unknown> = {
+      owner_id: ownerId,
+      title: title.trim().slice(0, 30),
+      items,
+      cover_url: coverItem.media_url,
+      // Legacy columns mirror the cover so old clients still render it.
+      media_url: coverItem.media_url,
+      media_type: coverItem.media_type,
+      text_content: coverItem.text_content,
+      background: coverItem.background,
+    }
+    const run = (p: Record<string, unknown>) => highlight
+      ? supabase.from('story_highlights').update(p).eq('id', highlight.id)
+      : supabase.from('story_highlights').insert(p)
+    let { error: err } = await run(payload)
+    if (err && /items|cover_url|column|schema/i.test(err.message)) {
+      // highlights-multi.sql not run yet: save the cover as a legacy
+      // one-story highlight instead of failing outright.
+      const { items: _i, cover_url: _c, ...legacy } = payload
+      ;({ error: err } = await run(legacy))
+      if (!err) setError('Saved the cover story — run highlights-multi.sql to keep every picked story.')
+    }
+    setBusy(false)
+    if (err) {
+      setError('Could not save this highlight. Please try again.')
+      return
+    }
+    onSaved()
+  }
+
+  async function remove() {
+    if (!highlight || busy) return
+    setBusy(true)
+    const { error: err } = await supabase.from('story_highlights').delete().eq('id', highlight.id)
+    setBusy(false)
+    if (err) { setError('Could not delete this highlight.'); setConfirmDelete(false); return }
+    onDeleted()
+  }
+
+  return createPortal(
+    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true"
+      aria-label={highlight ? 'Edit highlight' : 'New highlight'}>
+      <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
+      <div className="glass modal-pop relative max-h-[90dvh] w-full min-w-0 max-w-[min(30rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-base font-bold">{highlight ? 'Edit highlight' : 'New highlight'}</h2>
+          <button type="button" className="btn-ghost !p-2" aria-label="Close" onClick={onClose}>
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <label className="mb-1 block text-sm font-medium" htmlFor="hl-title">Highlight name</label>
+        <input id="hl-title" className="input mb-3" maxLength={30} placeholder="e.g. Travel, Family, Work"
+          value={title} onChange={(e) => setTitle(e.target.value)} />
+
+        <p className="mb-2 text-sm font-medium">
+          Pick your stories {totalCount > 0 && <span className="text-brand-pink">· {totalCount} selected</span>}
+        </p>
+        <p className="mb-2 text-xs text-zinc-500">From stories you already posted — no need to upload again.</p>
+        {isLoading && <div className="skeleton h-24 w-full" aria-hidden />}
+        {stories?.length === 0 && legacyItems.length === 0 && (
+          <p className="text-sm text-zinc-500">You have no stories yet — add a Vibe first, then highlight it here.</p>
+        )}
+        <div className="grid grid-cols-3 gap-2">
+          {stories?.map((story) => {
+            const order = selected.indexOf(story.id)
+            const isSelected = order >= 0
+            return (
+              <button key={story.id} type="button"
+                aria-label={`Story from ${new Date(story.created_at).toLocaleDateString()}`}
+                aria-pressed={isSelected}
+                className={`relative aspect-[9/16] overflow-hidden rounded-2xl transition ${isSelected ? 'ring-[3px] ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950' : 'opacity-90 hover:opacity-100'}`}
+                style={{ background: story.background }}
+                onClick={() => toggle(story)}>
+                {story.media_url && <img src={story.media_url} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
+                {story.text_content && (
+                  <span className="absolute inset-x-1 bottom-1 truncate text-[11px] font-semibold text-white drop-shadow">{story.text_content}</span>
+                )}
+                {isSelected && (
+                  <span className="absolute right-1.5 top-1.5 flex h-6 min-w-6 items-center justify-center gap-0.5 rounded-full bg-brand-pink px-1 text-[11px] font-bold text-white shadow">
+                    <Check className="h-3.5 w-3.5" />{order + 1}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+
+        {selectedStories.length > 0 && (
+          <>
+            <p className="mb-2 mt-4 text-sm font-medium">Cover</p>
+            <div className="flex gap-3 overflow-x-auto pb-1">
+              {selectedStories.map((story) => (
+                <button key={story.id} type="button" className="flex shrink-0 flex-col items-center gap-1"
+                  aria-label="Use as highlight cover" aria-pressed={coverId === story.id}
+                  onClick={() => setCoverId(story.id)}>
+                  <span className={`rounded-full p-[2px] ${coverId === story.id ? '' : 'bg-zinc-300 dark:bg-zinc-700'}`}
+                    style={coverId === story.id ? { background: GRADIENT } : undefined}>
+                    {story.media_url ? (
+                      <img src={story.media_url} alt="" className="h-14 w-14 rounded-full object-cover" />
+                    ) : (
+                      <span className="flex h-14 w-14 items-center justify-center rounded-full text-sm" style={{ background: story.background }}>✨</span>
+                    )}
+                  </span>
+                  <span className={`text-[10px] font-semibold ${coverId === story.id ? 'text-brand-pink' : 'text-zinc-400'}`}>
+                    {coverId === story.id ? 'Cover' : 'Use'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        {error && <p role="alert" className="mt-3 text-sm text-red-500">{error}</p>}
+        <button type="button" className="btn-brand mt-4 w-full" disabled={!title.trim() || totalCount === 0 || busy}
+          onClick={() => void save()}>
+          {busy ? 'Saving…' : highlight ? 'Save changes' : 'Add highlight'}
+        </button>
+        {highlight && !confirmDelete && (
+          <button type="button" className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-sm font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+            onClick={() => setConfirmDelete(true)}>
+            <Trash2 className="h-4 w-4" /> Delete highlight
+          </button>
+        )}
+        {highlight && confirmDelete && (
+          <div className="mt-3 rounded-2xl bg-red-50 p-3 text-center dark:bg-red-950/40">
+            <p className="text-sm font-semibold">Delete this highlight?</p>
+            <div className="mt-2 flex gap-2">
+              <button type="button" className="btn-ghost flex-1" onClick={() => setConfirmDelete(false)}>Cancel</button>
+              <button type="button" className="flex-1 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white"
+                disabled={busy} onClick={() => void remove()}>
+                Delete
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body,
+  )
+}
