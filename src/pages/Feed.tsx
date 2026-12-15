@@ -14,6 +14,7 @@ import { bySuggestionRank, followPerson } from '../lib/follow'
 import Avatar from '../components/Avatar'
 import VerifiedBadge from '../components/VerifiedBadge'
 import PostComposer, { type ComposerMode } from '../components/PostComposer'
+import MusicSticker from '../components/MusicSticker'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 
@@ -208,6 +209,11 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
             {viewing.media_type === 'image' && viewing.media_url
               ? <img src={viewing.media_url} alt="" decoding="async" className="img-fade max-h-[55vh] w-full bg-black/20 object-cover" />
               : <p className="flex min-h-64 items-center justify-center p-8 text-center text-2xl font-bold text-white">{viewing.text_content}</p>}
+            {viewing.music_url && (
+              <div className="flex justify-center bg-black/30 px-3 pt-3">
+                <MusicSticker key={viewing.id} url={viewing.music_url} title={viewing.music_title ?? 'Music'} artist={viewing.music_artist ?? 'Rifav Beats'} startSec={viewing.music_start_sec ?? 0} volume={viewing.music_volume ?? 0.8} dark autoPlay />
+              </div>
+            )}
             <div className="space-y-2 bg-black/30 p-3 text-white">
               <div className="flex items-center gap-2">
                 <button

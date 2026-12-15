@@ -9,6 +9,7 @@ import { POST_SELECT, type CommentWithAuthor, type PostWithAuthor } from '../typ
 import { followPerson } from '../lib/follow'
 import { formatCount, RichText } from '../components/PostCard'
 import Avatar from '../components/Avatar'
+import MusicSticker from '../components/MusicSticker'
 import VerifiedBadge from '../components/VerifiedBadge'
 
 /** Posts whose view was already counted this session (module-level, same
@@ -119,6 +120,9 @@ function ReelItem({
   const [likeDelta, setLikeDelta] = useState(0)
   const [captionOpen, setCaptionOpen] = useState(false)
   const [shareNote, setShareNote] = useState<string | null>(null)
+  const [replyingTo, setReplyingTo] = useState<CommentWithAuthor | null>(null)
+  const [commentError, setCommentError] = useState<string | null>(null)
+  const [sendingComment, setSendingComment] = useState(false)
   const tapTimer = useRef<number | null>(null)
 
   const video = (post.media ?? []).filter((m) => m.media_type === 'video')
@@ -149,6 +153,28 @@ function ReelItem({
       return (data ?? []) as unknown as CommentWithAuthor[]
     },
   })
+
+  const { data: myCommentLikes } = useQuery({
+    queryKey: ['reel-comment-likes', post.id, user?.id, (comments ?? []).map((c) => c.id).join(',')],
+    enabled: !!user && showComments && (comments?.length ?? 0) > 0,
+    queryFn: async () => {
+      const { data } = await supabase.from('likes').select('comment_id')
+        .eq('user_id', user!.id).in('comment_id', (comments ?? []).map((c) => c.id))
+      return new Set(((data ?? []) as { comment_id: string }[]).map((r) => r.comment_id))
+    },
+  })
+
+  async function toggleCommentLike(commentId: string) {
+    if (!requireAuth() || !user) return
+    const mine = myCommentLikes?.has(commentId)
+    const { error } = mine
+      ? await supabase.from('likes').delete().eq('comment_id', commentId).eq('user_id', user.id)
+      : await supabase.from('likes').insert({ comment_id: commentId, user_id: user.id })
+    if (error) { setCommentError(error.message); return }
+    setCommentError(null)
+    void queryClient.invalidateQueries({ queryKey: ['reel-comment-likes', post.id] })
+    void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
+  }
 
   // Autoplay the reel that is (mostly) on screen; pause all others.
   // The first in-view play also counts the view, once per session.
@@ -204,13 +230,17 @@ function ReelItem({
   async function addComment(e: FormEvent) {
     e.preventDefault()
     if (!requireAuth()) return
-    if (!user || !commentText.trim()) return
+    if (!user || !commentText.trim() || sendingComment) return
+    setSendingComment(true)
+    const parentId = replyingTo ? (replyingTo.parent_id ?? replyingTo.id) : null
     const { error } = await supabase.from('comments').insert({
-      post_id: post.id, author_id: user.id, parent_id: null, content: commentText.trim(),
+      post_id: post.id, author_id: user.id, parent_id: parentId, content: commentText.trim(),
     })
-    if (error) { setActionError(error.message); return }
-    setActionError(null)
+    setSendingComment(false)
+    if (error) { setCommentError(error.message); return }
+    setCommentError(null)
     setCommentText('')
+    setReplyingTo(null)
     void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
     void queryClient.invalidateQueries({ queryKey: ['reels'] })
   }
@@ -345,6 +375,11 @@ function ReelItem({
         </p>
       )}
 
+      {post.music_url && (
+        <div className="absolute bottom-24 left-3 z-10">
+          <MusicSticker url={post.music_url} title={post.music_title ?? 'Music'} artist={post.music_artist ?? 'Rifav Beats'} startSec={post.music_start_sec ?? 0} volume={post.music_volume ?? 0.8} dark />
+        </div>
+      )}
       {/* Author + caption */}
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-4 pb-5 pr-20 text-white">
         <div className="flex items-center gap-2">
@@ -410,28 +445,51 @@ function ReelItem({
             <div className="min-h-0 flex-1 overflow-y-auto">
               {comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
               {comments?.length === 0 && <p className="py-4 text-center text-sm text-zinc-500">No comments yet — start the conversation.</p>}
-              {comments?.map((c) => (
+              {[...(comments ?? [])].sort((a, b) => {
+                const pa = a.parent_id ?? a.id, pb = b.parent_id ?? b.id
+                if (pa !== pb) return pa < pb ? -1 : 1
+                return (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0)
+              }).map((c) => (
                 <div key={c.id} className={`flex gap-2 py-2 ${c.parent_id ? 'ml-8' : ''}`}>
                   <Avatar profile={c.author} size="sm" />
-                  <p className="min-w-0 flex-1 text-sm">
-                    <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>{' '}
-                    <span className="whitespace-pre-wrap break-words">{c.content}</span>
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm">
+                      <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>{' '}
+                      <span className="whitespace-pre-wrap break-words">{c.content}</span>
+                    </p>
+                    <div className="mt-0.5 flex items-center gap-3 text-xs font-semibold text-zinc-500">
+                      <button type="button" onClick={() => void toggleCommentLike(c.id)}
+                        aria-label={myCommentLikes?.has(c.id) ? 'Unlike comment' : 'Like comment'} aria-pressed={!!myCommentLikes?.has(c.id)}
+                        className={myCommentLikes?.has(c.id) ? 'text-brand-pink' : ''}>
+                        {myCommentLikes?.has(c.id) ? '♥ Liked' : '♡ Like'}{(c.like_count ?? 0) > 0 ? ` · ${c.like_count}` : ''}
+                      </button>
+                      <button type="button" onClick={() => { if (requireAuth()) { setReplyingTo(c); setCommentText(`@${c.author.username} `) } }}>
+                        Reply
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
+            {replyingTo && (
+              <p className="mt-2 flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-1.5 text-xs dark:bg-zinc-800">
+                Replying to <strong>{replyingTo.author.display_name}</strong>
+                <button type="button" className="ml-auto font-semibold text-brand-pink" onClick={() => { setReplyingTo(null); setCommentText('') }}>Cancel</button>
+              </p>
+            )}
+            {commentError && <p role="alert" className="mt-2 text-sm text-red-500">{commentError}</p>}
             <form className="mt-2 flex items-center gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800" onSubmit={addComment}>
               <Avatar profile={profile} size="sm" />
               <label className="sr-only" htmlFor={`reel-comment-${post.id}`}>Add a comment</label>
               <input
                 id={`reel-comment-${post.id}`}
                 className="input flex-1"
-                placeholder="Add a comment…"
+                placeholder={replyingTo ? `Reply to ${replyingTo.author.display_name}…` : 'Add a comment…'}
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
                 maxLength={1000}
               />
-              <button type="submit" className="btn-brand !p-2.5" aria-label="Post comment" disabled={!commentText.trim()}>
+              <button type="submit" className="btn-brand !p-2.5" aria-label="Post comment" disabled={!commentText.trim() || sendingComment}>
                 <Send className="h-4 w-4" />
               </button>
             </form>

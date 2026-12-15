@@ -12,6 +12,7 @@ import { POST_SELECT, REACTION_EMOJIS, type CommentWithAuthor, type PostWithAuth
 import Avatar from './Avatar'
 import VerifiedBadge from './VerifiedBadge'
 import VoicePlayer from './VoicePlayer'
+import MusicSticker from './MusicSticker'
 import MediaLightbox from './MediaLightbox'
 import VideoFeed, { type VideoFeedItem } from './VideoFeed'
 import ReportDialog, { type ReportTarget } from './ReportDialog'
@@ -1001,6 +1002,9 @@ export default function PostCard({ post }: { post: PostWithAuthor }) {
         </div>
       )}
       {post.audio_url && <VoicePlayer src={post.audio_url} durationHint={post.audio_duration_sec} />}
+      {post.music_url && (
+        <div className="mt-2"><MusicSticker url={post.music_url} title={post.music_title ?? 'Music'} artist={post.music_artist ?? 'Rifav Beats'} startSec={post.music_start_sec ?? 0} volume={post.music_volume ?? 0.8} /></div>
+      )}
 
       {media.length > 0 && (
         // Facebook-style: media runs edge-to-edge across the card
