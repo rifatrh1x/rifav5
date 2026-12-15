@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bookmark, Music2, Pause, Play } from 'lucide-react'
 import AudioSheet from './AudioSheet'
+import MusicCover from './MusicCover'
 import { useSavedMusic } from '../lib/savedMusic'
 
 /**
@@ -8,8 +9,8 @@ import { useSavedMusic } from '../lib/savedMusic'
  * name opens the audio page (uses, Save, "Use this audio"), and the
  * bookmark saves the song. `showActions={false}` in the composer preview.
  */
-export default function MusicSticker({ url, title, artist, startSec = 0, volume = 0.8, dark = false, autoPlay = false, showActions = true }: {
-  url: string; title: string; artist: string; startSec?: number; volume?: number; dark?: boolean; autoPlay?: boolean; showActions?: boolean
+export default function MusicSticker({ url, title, artist, coverUrl, startSec = 0, volume = 0.8, dark = false, autoPlay = false, showActions = true }: {
+  url: string; title: string; artist: string; coverUrl?: string | null; startSec?: number; volume?: number; dark?: boolean; autoPlay?: boolean; showActions?: boolean
 }) {
   const [playing, setPlaying] = useState(false)
   const [showAudio, setShowAudio] = useState(false)
@@ -47,8 +48,13 @@ export default function MusicSticker({ url, title, artist, startSec = 0, volume 
       <span className={`inline-flex max-w-full items-center gap-2 rounded-full py-1.5 pl-1.5 pr-2 text-left shadow-soft backdrop-blur ${
         dark ? 'bg-black/55 text-white' : 'bg-zinc-900/85 text-white'}`}>
         <button type="button" onClick={togglePlay} aria-label={`${playing ? 'Pause' : 'Play'} music ${title} by ${artist}`} aria-pressed={playing}
-          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-gradient transition active:scale-95 ${playing ? 'animate-spin [animation-duration:3s]' : ''}`}>
-          {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          className="relative shrink-0 transition active:scale-95">
+          <span className={`block ${playing ? 'animate-spin [animation-duration:3s]' : ''}`}>
+            <MusicCover coverUrl={coverUrl} title={title} size={28} rounded="rounded-full" />
+          </span>
+          <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/35 text-white">
+            {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          </span>
         </button>
         <button type="button" disabled={!showActions} onClick={() => setShowAudio(true)}
           aria-label={`Open audio page for ${title}`} className="min-w-0 text-left disabled:cursor-default">
@@ -61,14 +67,14 @@ export default function MusicSticker({ url, title, artist, startSec = 0, volume 
           </span>
         )}
         {showActions && (
-          <button type="button" onClick={() => toggle({ url, title, artist })}
+          <button type="button" onClick={() => toggle({ url, title, artist, coverUrl: coverUrl ?? undefined })}
             aria-label={saved ? `Remove ${title} from saved music` : `Save ${title}`} aria-pressed={saved}
             className="shrink-0 rounded-full p-1 transition active:scale-90">
             <Bookmark className={`h-4 w-4 ${saved ? 'fill-current text-brand-pink' : 'text-white/85'}`} />
           </button>
         )}
       </span>
-      {showAudio && <AudioSheet track={{ url, title, artist }} onClose={() => setShowAudio(false)} />}
+      {showAudio && <AudioSheet track={{ url, title, artist, coverUrl: coverUrl ?? undefined }} onClose={() => setShowAudio(false)} />}
     </>
   )
 }

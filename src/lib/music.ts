@@ -1,5 +1,5 @@
-export interface MusicTrack { id: string; title: string; artist: string; url: string; mood: string; durationSec: number }
-export interface SelectedMusic { url: string; title: string; artist: string; startSec: number; volume: number; file?: File }
+export interface MusicTrack { id: string; title: string; artist: string; url: string; mood: string; durationSec: number; coverUrl?: string }
+export interface SelectedMusic { url: string; title: string; artist: string; startSec: number; volume: number; file?: File; coverUrl?: string }
 
 /** Original beats generated for Rifav — royalty-free, no copyrighted songs. */
 export const MUSIC_LIBRARY: MusicTrack[] = [

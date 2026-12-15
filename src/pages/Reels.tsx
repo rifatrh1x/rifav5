@@ -377,7 +377,7 @@ function ReelItem({
 
       {post.music_url && (
         <div className="absolute bottom-24 left-3 z-10">
-          <MusicSticker url={post.music_url} title={post.music_title ?? 'Music'} artist={post.music_artist ?? 'Rifav Beats'} startSec={post.music_start_sec ?? 0} volume={post.music_volume ?? 0.8} dark />
+          <MusicSticker url={post.music_url} title={post.music_title ?? 'Music'} artist={post.music_artist ?? 'Rifav Beats'} coverUrl={post.music_cover_url} startSec={post.music_start_sec ?? 0} volume={post.music_volume ?? 0.8} dark />
         </div>
       )}
       {/* Author + caption */}

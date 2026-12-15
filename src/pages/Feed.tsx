@@ -211,7 +211,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
               : <p className="flex min-h-64 items-center justify-center p-8 text-center text-2xl font-bold text-white">{viewing.text_content}</p>}
             {viewing.music_url && (
               <div className="flex justify-center bg-black/30 px-3 pt-3">
-                <MusicSticker key={viewing.id} url={viewing.music_url} title={viewing.music_title ?? 'Music'} artist={viewing.music_artist ?? 'Rifav Beats'} startSec={viewing.music_start_sec ?? 0} volume={viewing.music_volume ?? 0.8} dark autoPlay />
+                <MusicSticker key={viewing.id} url={viewing.music_url} title={viewing.music_title ?? 'Music'} artist={viewing.music_artist ?? 'Rifav Beats'} coverUrl={viewing.music_cover_url} startSec={viewing.music_start_sec ?? 0} volume={viewing.music_volume ?? 0.8} dark autoPlay />
               </div>
             )}
             <div className="space-y-2 bg-black/30 p-3 text-white">
