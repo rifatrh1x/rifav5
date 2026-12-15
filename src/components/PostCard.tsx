@@ -17,6 +17,7 @@ import MusicSticker from './MusicSticker'
 import MediaLightbox from './MediaLightbox'
 import VideoFeed, { type VideoFeedItem } from './VideoFeed'
 import ReportDialog, { type ReportTarget } from './ReportDialog'
+import AnchoredMenu from './AnchoredMenu'
 import { blockUser, useBlockedIds } from '../lib/moderation'
 import { loadMyBookmark, loadMyLike, loadMyReaction, loadMyRepost } from '../lib/postState'
 
@@ -176,6 +177,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   const [videoFeedAt, setVideoFeedAt] = useState<number | null>(null)
   const [likeBurst, setLikeBurst] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
+  const menuBtnRef = useRef<HTMLButtonElement>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [editingPost, setEditingPost] = useState(false)
   const [editText, setEditText] = useState(post.content)
@@ -823,6 +825,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
         </div>
         <div className="relative">
           <button
+            ref={menuBtnRef}
             type="button"
             className="btn-ghost !px-2"
             aria-label="More options for this post"
@@ -832,11 +835,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           >
             <MoreHorizontal className="h-5 w-5" />
           </button>
-          {showMenu && (
-            <>
-              <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-10 cursor-default"
-                onClick={() => setShowMenu(false)} />
-              <div role="menu" className="glass modal-pop absolute right-0 z-20 w-52 rounded-2xl border border-zinc-200 p-1.5 shadow-soft dark:border-zinc-700">
+          <AnchoredMenu anchorRef={menuBtnRef} open={showMenu} onClose={() => setShowMenu(false)} label="Post options">
                 {confirmingDelete ? (
                   <div className="p-2">
                     <p className="text-sm font-medium">Delete this post?</p>
@@ -925,9 +924,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
                     )}
                   </>
                 )}
-              </div>
-            </>
-          )}
+          </AnchoredMenu>
         </div>
       </header>
 
