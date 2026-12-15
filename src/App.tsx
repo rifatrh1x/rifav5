@@ -2,6 +2,10 @@ import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { GuestGateProvider } from './context/GuestGate'
+import { CallProvider } from './context/CallContext'
+import CallOverlay from './components/CallOverlay'
+import { GroupCallProvider } from './context/GroupCallContext'
+import GroupCallOverlay from './components/GroupCallOverlay'
 import Layout from './components/Layout'
 import AutoScrollPill from './components/AutoScrollPill'
 import { PageSkeleton } from './components/Skeletons'
@@ -12,6 +16,7 @@ const Feed = lazy(() => import('./pages/Feed'))
 const Discover = lazy(() => import('./pages/Discover'))
 const ProfilePage = lazy(() => import('./pages/Profile'))
 const Messages = lazy(() => import('./pages/Messages'))
+const Calls = lazy(() => import('./pages/Calls'))
 const Groups = lazy(() => import('./pages/Groups'))
 const Notifications = lazy(() => import('./pages/Notifications'))
 const Search = lazy(() => import('./pages/Search'))
@@ -200,6 +205,8 @@ function GuestOnly({ children }: { children: ReactNode }) {
 export default function App() {
   return (
     <GuestGateProvider>
+      <CallProvider>
+      <GroupCallProvider>
       <PageErrorBoundary>
       <Suspense fallback={<div className="mx-auto w-full max-w-2xl px-3 pt-4"><PageSkeleton /></div>}>
         <Routes>
@@ -216,6 +223,7 @@ export default function App() {
           <Route path="/profile/:username" element={<PublicShell><ProfilePage /></PublicShell>} />
           <Route path="/messages" element={<AccountOnly><Messages /></AccountOnly>} />
           <Route path="/messages/:conversationId" element={<AccountOnly><Messages /></AccountOnly>} />
+          <Route path="/calls" element={<AccountOnly><Calls /></AccountOnly>} />
           <Route path="/groups" element={<PublicShell><Groups /></PublicShell>} />
           <Route path="/notifications" element={<AccountOnly><Notifications /></AccountOnly>} />
           <Route path="/search" element={<PublicShell><Search /></PublicShell>} />
@@ -231,6 +239,10 @@ export default function App() {
       </Suspense>
       </PageErrorBoundary>
       <AutoScrollPill />
+      <CallOverlay />
+      <GroupCallOverlay />
+      </GroupCallProvider>
+      </CallProvider>
     </GuestGateProvider>
   )
 }
