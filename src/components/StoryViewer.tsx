@@ -313,9 +313,10 @@ export default function StoryViewer({ story, author, onClose }: {
 
           {/* Hidden player keeps music playing; line above is the IG label */}
           {story.music_url && (
-            <div className="absolute z-10" style={{
-              left: `${story.music_pos_x ?? 50}%`, top: `${story.music_pos_y ?? 72}%`,
-              transform: `translate(-50%,-50%) scale(${story.music_scale ?? 1})`,
+            // Sticker may sit partly/fully off-screen or be hidden
+            // (music_pos_x <= -50) — the song still plays either way.
+            <div className={`absolute z-10 ${(story.music_pos_x ?? 50) <= -50 ? 'pointer-events-none opacity-0' : ''}`} style={{
+              left: `${story.music_pos_x ?? 50}%`, top: `${story.music_pos_y ?? 72}%`, width: `min(88%, ${Math.round(230 * Math.min(1.8, Math.max(0.6, story.music_scale ?? 1)))}px)`, transform: 'translate(-50%,-50%)',
             }} onPointerDown={(e) => e.stopPropagation()}>
               <MusicSticker key={story.id} url={story.music_url} title={story.music_title ?? 'Music'}
                 artist={story.music_artist ?? 'Rifav Beats'} coverUrl={story.music_cover_url}

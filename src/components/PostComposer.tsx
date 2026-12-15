@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, CalendarClock, Camera, Clock, Globe2, ImagePlus, Lock, Mic, Music2, PenLine, StickyNote, Users, X } from 'lucide-react'
-import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
+import { BarChart3, CalendarClock, Camera, Eye, EyeOff, Globe2, ImagePlus, Lock, Mic, Music2, PenLine, StickyNote, Trash2, Users, X } from 'lucide-react'
+import { compressImage, isImageFile, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import type { PostVisibility } from '../types/database'
@@ -109,7 +110,11 @@ export default function PostComposer({
   const [error, setError] = useState<string | null>(null)
   // Story (Vibe) mode state
   const [storyText, setStoryText] = useState('')
-  const [storyFile, setStoryFile] = useState<File | null>(null)
+  // Prepared (decoded + compressed JPEG) story photo and its preview URL.
+  // Preparing at pick time means a decode problem is reported immediately
+  // with a friendly message, and the preview is exactly what uploads.
+  const [storyPhoto, setStoryPhoto] = useState<{ blob: Blob; url: string } | null>(null)
+  const [storyPreparing, setStoryPreparing] = useState(false)
   const [storyError, setStoryError] = useState<string | null>(null)
   const [storyDone, setStoryDone] = useState(false)
   // Note (mood) mode state
@@ -128,7 +133,9 @@ export default function PostComposer({
   const [musicScale, setMusicScale] = useState(1)
   const [musicPos, setMusicPos] = useState({ x: 50, y: 72 })
   const stickerStageRef = useRef<HTMLDivElement>(null)
-  const storyPreviewUrl = useMemo(() => (storyFile ? URL.createObjectURL(storyFile) : null), [storyFile])
+  const stickerRef = useRef<HTMLDivElement>(null)
+  const stickerPointers = useRef(new Map<number, { x: number; y: number }>())
+  const pinchRef = useRef<{ dist: number; scale: number } | null>(null)
   const [showMusic, setShowMusic] = useState(false)
   // Music-video original audio: register the video's own sound so others
   // can reuse it (FB/IG "Original audio"), credited to the artist name.
@@ -331,9 +338,8 @@ export default function PostComposer({
         }
         if (err) throw err
       }
-      if (storyFile) {
-        const prepared = await compressImage(storyFile)
-        const { url } = await uploadToBucket('stories', user.id, prepared, 'jpg')
+      if (storyPhoto) {
+        const { url } = await uploadToBucket('stories', user.id, storyPhoto.blob, 'jpg')
         await insertStory({
           author_id: user.id, media_type: 'image', media_url: url,
           text_content: storyText.trim(), ...musicFields,
@@ -346,16 +352,86 @@ export default function PostComposer({
     },
     onSuccess: () => {
       setStoryText('')
-      setStoryFile(null)
+      setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
       setMusic(null)
       setStoryError(null)
       setStoryDone(true)
+      setMode('post')
       void queryClient.invalidateQueries({ queryKey: ['stories'] })
     },
     onError: (err: Error) => { setStoryDone(false); setStoryError(err.message) },
     onSettled: () => { submittingRef.current = false },
   })
-  const canStory = (!!storyFile || storyText.trim().length > 0) && !storyMutation.isPending
+  const canStory = (!!storyPhoto || storyText.trim().length > 0) && !storyMutation.isPending && !storyPreparing
+
+
+  // ---- Full-screen Story editor (Instagram-direct) ----
+  async function pickStoryPhoto(f: File) {
+    if (!isImageFile(f)) { setStoryError('Stories support photos — please pick an image.'); return }
+    setStoryPreparing(true)
+    setStoryError(null)
+    setStoryDone(false)
+    try {
+      // Decode + compress now (1600px JPEG): large/odd phone photos are
+      // normalised here, so Share never fails on decode.
+      const blob = await compressImage(f, 1600, 0.85)
+      const url = URL.createObjectURL(blob)
+      setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return { blob, url } })
+    } catch (err) {
+      setStoryError(err instanceof Error ? err.message : 'Could not open that photo. Please pick another one.')
+    } finally {
+      setStoryPreparing(false)
+    }
+  }
+  function removeStoryPhoto() {
+    setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
+    setStoryDone(false)
+  }
+  function closeStoryEditor() { setMode('post') }
+  // The sticker may be dragged partly or fully off the story if Rifat
+  // wants (Instagram behaviour — the song still plays); only keep it
+  // from being lost far beyond the stage.
+  function clampStickerPos(x: number, y: number) {
+    return {
+      x: Math.min(135, Math.max(-35, x)),
+      y: Math.min(115, Math.max(-15, y)),
+    }
+  }
+  function onStickerPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    e.currentTarget.setPointerCapture(e.pointerId)
+    stickerPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (stickerPointers.current.size === 2) {
+      const [a, b] = [...stickerPointers.current.values()]
+      pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: musicScale }
+    }
+  }
+  function onStickerPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!stickerPointers.current.has(e.pointerId) || !stickerStageRef.current) return
+    stickerPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const pts = [...stickerPointers.current.values()]
+    if (pts.length === 2 && pinchRef.current && pinchRef.current.dist > 0) {
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
+      setMusicScale(Math.min(1.8, Math.max(0.6, pinchRef.current.scale * (dist / pinchRef.current.dist))))
+    }
+    const cx = pts.reduce((sum, pt) => sum + pt.x, 0) / pts.length
+    const cy = pts.reduce((sum, pt) => sum + pt.y, 0) / pts.length
+    const r = stickerStageRef.current.getBoundingClientRect()
+    setMusicPos(clampStickerPos(((cx - r.left) / r.width) * 100, ((cy - r.top) / r.height) * 100))
+  }
+  function onStickerPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    stickerPointers.current.delete(e.pointerId)
+    if (stickerPointers.current.size < 2) pinchRef.current = null
+  }
+  // Lock page scroll + Escape closes while the editor is open.
+  useEffect(() => {
+    if (mode !== 'story') return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMode('post') }
+    window.addEventListener('keydown', onKey)
+    return () => { document.body.style.overflow = prev; window.removeEventListener('keydown', onKey) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode])
 
   // ---- Note mode: note + mood, stored exactly like the old MoodSetter
   // (mood_statuses: delete the current row, insert the new one; 24h expiry).
@@ -449,6 +525,11 @@ export default function PostComposer({
 
   return (
     <section className="card p-4" aria-label="Share your vibe">
+      {storyDone && mode !== 'story' && (
+        <p className="mb-3 rounded-2xl bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400">
+          Your Story is live for 24 hours 🎉
+        </p>
+      )}
       {!groupId && (
         <div className="mb-3 flex gap-1 rounded-full bg-zinc-100 p-1 dark:bg-zinc-800" role="tablist" aria-label="What do you want to share?">
           {TABS.map(({ value, label, icon: Icon }) => (
@@ -662,117 +743,160 @@ export default function PostComposer({
       </div>
       )}
 
-      {mode === 'story' && (
-        <div className="flex gap-3">
-          <Avatar profile={profile} />
-          <div className="min-w-0 flex-1">
-            <p className="flex items-center gap-1.5 text-sm font-semibold">
-              <Clock className="h-4 w-4 text-brand-pink" /> Vibe for 24 hours
-            </p>
-            <p className="mt-0.5 text-xs text-zinc-500">Your Story shows in the Vibes strip and disappears after 24 hours.</p>
-            <label className="sr-only" htmlFor="composer-story-text">
-              {storyFile ? 'Add a caption to your photo Story' : 'Write a text Story'}
-            </label>
-            <textarea
-              id="composer-story-text"
-              value={storyText}
-              onChange={(e) => { setStoryText(e.target.value); setStoryDone(false) }}
-              rows={2}
-              maxLength={STORY_TEXT_MAX}
-              placeholder={storyFile ? 'Add a caption to your photo…' : 'Write a text Vibe…'}
-              className="mt-2 w-full resize-none bg-transparent text-[15px] outline-none placeholder:text-zinc-400"
-            />
-            {storyFile && (
-              <div className="mb-2 max-w-[220px]">
-                <FilePreview file={storyFile} removeLabel="Remove photo"
-                  onRemove={() => { setStoryFile(null); setStoryDone(false) }} />
-                <p className="mt-1 text-xs text-zinc-500">
-                  {storyText.trim()
-                    ? 'Your caption will show on the photo.'
-                    : 'Add a caption above if you like — it shows on the photo.'}
-                </p>
-              </div>
+      {mode === 'story' && createPortal(
+        <div className="fixed inset-0 z-[90] flex items-center justify-center overflow-hidden bg-black"
+          role="dialog" aria-modal="true" aria-label="Create your Story">
+          {storyPhoto && (
+            <img src={storyPhoto.url} alt="" aria-hidden
+              className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-50 blur-3xl saturate-150" />
+          )}
+          {/* 9:16 stage — the photo fills it, exactly like Instagram */}
+          <div ref={stickerStageRef}
+            className="relative flex h-[min(100dvh,177.78vw)] w-[min(100vw,56.25dvh)] min-w-0 flex-col overflow-hidden bg-gradient-to-br from-violet-600 via-pink-500 to-orange-400 sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)] sm:rounded-[1.75rem]">
+            {storyPhoto && (
+              <img src={storyPhoto.url} alt="Your Story photo" draggable={false}
+                className="absolute inset-0 h-full w-full object-cover" />
             )}
-            {music && (
-              <div className="mb-3">
-                <div ref={stickerStageRef}
-                  className="relative mx-auto aspect-[9/16] max-h-[420px] w-full max-w-[240px] touch-none select-none overflow-hidden rounded-3xl bg-gradient-to-br from-violet-600 via-pink-500 to-orange-400"
-                  onPointerMove={(e) => {
-                    if (e.buttons !== 1 || !stickerStageRef.current) return
-                    const r = stickerStageRef.current.getBoundingClientRect()
-                    setMusicPos({
-                      x: Math.min(92, Math.max(8, ((e.clientX - r.left) / r.width) * 100)),
-                      y: Math.min(94, Math.max(6, ((e.clientY - r.top) / r.height) * 100)),
-                    })
-                  }}>
-                  {storyPreviewUrl && <img src={storyPreviewUrl} alt="" className="absolute inset-0 h-full w-full object-cover" draggable={false} />}
-                  <div className="absolute z-10 cursor-grab active:cursor-grabbing"
-                    style={{ left: `${musicPos.x}%`, top: `${musicPos.y}%`, transform: `translate(-50%,-50%) scale(${musicScale})` }}
-                    onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId) }}>
-                    <MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} />
-                  </div>
-                  <p className="absolute inset-x-0 bottom-2 text-center text-[11px] font-medium text-white/90 drop-shadow">Drag the song sticker</p>
-                </div>
-                <div className="mx-auto mt-2 flex max-w-[280px] items-center gap-2">
-                  <button type="button" aria-label="Smaller sticker" className="btn-ghost min-h-[44px] min-w-[44px] !px-2 text-lg"
-                    onClick={() => setMusicScale((v) => Math.max(0.6, +(v - 0.1).toFixed(2)))}>−</button>
-                  <input type="range" min={0.6} max={1.8} step={0.05} value={musicScale}
-                    aria-label="Music sticker size" className="min-w-0 flex-1 accent-pink-500"
-                    onChange={(e) => setMusicScale(Number(e.target.value))} />
-                  <button type="button" aria-label="Bigger sticker" className="btn-ghost min-h-[44px] min-w-[44px] !px-2 text-lg"
-                    onClick={() => setMusicScale((v) => Math.min(1.8, +(v + 0.1).toFixed(2)))}>+</button>
-                </div>
-                <p className="text-center text-xs text-zinc-500">Sticker size {Math.round(musicScale * 100)}%</p>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-1 border-t border-zinc-200/70 pt-3 dark:border-zinc-800">
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/60 to-transparent" />
+
+            {/* Top bar: close + tools */}
+            <div className="relative z-20 flex items-center gap-1 p-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+              <button type="button" aria-label="Close Story editor" onClick={closeStoryEditor}
+                className="flex h-11 w-11 items-center justify-center rounded-full text-white transition active:scale-90">
+                <X className="h-7 w-7 drop-shadow" />
+              </button>
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-white drop-shadow">Your Story · 24 hours</span>
               <input
                 ref={storyFileRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.heic,.heif"
                 hidden
                 onChange={(e) => {
                   const f = e.target.files?.[0]
                   e.target.value = ''
-                  if (!f) return
-                  if (!f.type.startsWith('image/')) { setStoryError('Stories support photos — please pick an image.'); return }
-                  // Adding/changing the photo keeps any caption already typed.
-                  setStoryFile(f); setStoryDone(false); setStoryError(null)
+                  if (f) void pickStoryPhoto(f)
                 }}
               />
-              <button type="button" className="btn-ghost min-h-[44px] !px-2.5" onClick={() => storyFileRef.current?.click()}
-                aria-label={storyFile ? 'Change Story photo' : 'Add a photo Story'}>
-                <ImagePlus className="h-5 w-5 text-brand-violet" />
-                {storyFile && <span className="text-sm font-medium">Change photo</span>}
+              <button type="button" onClick={() => storyFileRef.current?.click()}
+                aria-label={storyPhoto ? 'Change Story photo' : 'Add a photo'}
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur transition active:scale-90">
+                <ImagePlus className="h-5 w-5" />
               </button>
-              <button type="button" className={`btn-ghost min-h-[44px] min-w-[44px] !px-2.5 ${music ? 'bg-brand-gradient-soft' : ''}`} onClick={() => setShowMusic(true)} aria-label="Add music to Story" aria-pressed={!!music}>
-                <Music2 className="h-5 w-5 text-brand-violet" />
+              <button type="button" onClick={() => setShowMusic(true)}
+                aria-label={music ? 'Change music' : 'Add music'} aria-pressed={!!music}
+                className={`flex h-11 w-11 items-center justify-center rounded-full text-white backdrop-blur transition active:scale-90 ${music ? 'bg-brand-gradient' : 'bg-black/35'}`}>
+                <Music2 className="h-5 w-5" />
               </button>
-              {music && (
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="min-w-0"><MusicSticker url={music.url} title={music.title} artist={music.artist} coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume} showActions={false} /></span>
-                  <button type="button" aria-label="Remove music from Story" onClick={() => setMusic(null)}
-                    className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-sm font-semibold text-zinc-600 transition active:scale-95 dark:bg-zinc-800 dark:text-zinc-300">
-                    <X className="h-4 w-4" /> Remove
-                  </button>
-                </span>
+              {storyPhoto && (
+                <button type="button" onClick={removeStoryPhoto} aria-label="Remove photo"
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur transition active:scale-90">
+                  <Trash2 className="h-5 w-5" />
+                </button>
               )}
-              <span className="text-xs text-zinc-400">{storyText.length}/{STORY_TEXT_MAX}</span>
-              <button
-                type="button"
-                className="btn-brand ml-auto shrink-0 !px-5 !py-2 text-sm"
-                disabled={!canStory}
-                onClick={() => submitOnce(() => storyMutation.mutate())}
-              >
-                {storyMutation.isPending ? 'Sharing…' : 'Share Story'}
-              </button>
             </div>
-            {storyDone && <p className="mt-2 text-sm font-medium text-emerald-500">Your Vibe is live for 24 hours 🎉</p>}
-            {storyError && <p role="alert" className="mt-2 text-sm text-red-500">{storyError}</p>}
-          </div>
-        </div>
-      )}
 
+            {/* Empty state: pick a photo, or just write */}
+            {!storyPhoto && !storyPreparing && (
+              <button type="button" onClick={() => storyFileRef.current?.click()}
+                className="absolute left-1/2 top-[34%] z-10 flex -translate-x-1/2 flex-col items-center gap-2 rounded-3xl bg-black/30 px-6 py-5 text-white backdrop-blur transition active:scale-95">
+                <ImagePlus className="h-9 w-9" />
+                <span className="text-sm font-semibold">Add photo</span>
+              </button>
+            )}
+            {storyPreparing && (
+              <p className="absolute left-1/2 top-[38%] z-10 -translate-x-1/2 rounded-full bg-black/60 px-4 py-2 text-sm font-medium text-white">
+                Preparing photo…
+              </p>
+            )}
+
+            {/* Music sticker — drag anywhere, even partly/fully off the
+                story (the song keeps playing, like Instagram); pinch or
+                use the slider to resize. Title always truncates inside. */}
+            {music && musicPos.x > -50 && (
+              <div ref={stickerRef}
+                className="absolute z-10 cursor-grab touch-none select-none active:cursor-grabbing"
+                style={{
+                  left: `${musicPos.x}%`, top: `${musicPos.y}%`,
+                  width: `min(88%, ${Math.round(230 * musicScale)}px)`,
+                  transform: 'translate(-50%,-50%)',
+                }}
+                onPointerDown={onStickerPointerDown}
+                onPointerMove={onStickerPointerMove}
+                onPointerUp={onStickerPointerUp}
+                onPointerCancel={onStickerPointerUp}>
+                <MusicSticker url={music.url} title={music.title} artist={music.artist}
+                  coverUrl={music.coverUrl} startSec={music.startSec} volume={music.volume}
+                  dark showActions={false} />
+              </div>
+            )}
+
+            {/* Caption written on the photo */}
+            <div className="absolute inset-x-4 bottom-36 z-10 sm:bottom-40">
+              <label className="sr-only" htmlFor="composer-story-text">
+                {storyPhoto ? 'Add a caption to your photo Story' : 'Write a text Story'}
+              </label>
+              <textarea
+                id="composer-story-text"
+                value={storyText}
+                onChange={(e) => { setStoryText(e.target.value); setStoryDone(false) }}
+                rows={2}
+                maxLength={STORY_TEXT_MAX}
+                placeholder={storyPhoto ? 'Add text…' : 'Write your Vibe…'}
+                className="w-full resize-none bg-transparent text-center text-xl font-bold text-white outline-none [text-shadow:0_1px_8px_rgba(0,0,0,0.65)] placeholder:text-white/75"
+              />
+            </div>
+
+            {/* Bottom bar: sticker controls + Share Story */}
+            <div className="relative z-20 mt-auto space-y-2 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              {storyError && (
+                <p role="alert" className="rounded-2xl bg-red-500/90 px-3 py-2 text-center text-sm font-medium text-white">
+                  {storyError}
+                </p>
+              )}
+              {music && (
+                <div className="flex items-center gap-1 rounded-full bg-black/45 py-1 pl-2 pr-1 text-white backdrop-blur">
+                  <button type="button" aria-label="Smaller sticker"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg transition active:scale-90"
+                    onClick={() => setMusicScale((v) => Math.max(0.6, +(v - 0.1).toFixed(2)))}>−</button>
+                  <input type="range" min={0.6} max={1.8} step={0.05} value={musicScale}
+                    aria-label="Music sticker size" className="min-w-0 flex-1 accent-pink-500"
+                    onChange={(e) => setMusicScale(Number(e.target.value))} />
+                  <button type="button" aria-label="Bigger sticker"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg transition active:scale-90"
+                    onClick={() => setMusicScale((v) => Math.min(1.8, +(v + 0.1).toFixed(2)))}>+</button>
+                  <button type="button"
+                    aria-label={musicPos.x <= -50 ? 'Show music sticker' : 'Hide music sticker (song still plays)'}
+                    className="flex h-10 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-semibold transition active:scale-95"
+                    onClick={() => setMusicPos(musicPos.x <= -50 ? { x: 50, y: 72 } : { x: -100, y: 72 })}>
+                    {musicPos.x <= -50 ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                    {musicPos.x <= -50 ? 'Show' : 'Hide'}
+                  </button>
+                  <button type="button" aria-label="Remove music from Story"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-90"
+                    onClick={() => { setMusic(null); setMusicPos({ x: 50, y: 72 }) }}>
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 text-xs font-medium text-white/80 drop-shadow">
+                  {storyText.length}/{STORY_TEXT_MAX}
+                </span>
+                <button
+                  type="button"
+                  className="btn-brand min-h-[48px] flex-1 !py-3 text-[15px]"
+                  disabled={!canStory}
+                  onClick={() => submitOnce(() => storyMutation.mutate())}
+                >
+                  {storyMutation.isPending ? 'Sharing…' : storyPreparing ? 'Preparing photo…' : 'Share Story'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
       {mode === 'note' && (
         <div className="flex gap-3">
           <Avatar profile={profile} />

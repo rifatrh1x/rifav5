@@ -235,9 +235,9 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
           </span>
         </div>
 
-        {item.music_title && (
+        {item.music_title && (item.music_pos_x ?? 50) > -50 && (
           <p className="absolute z-10 flex w-fit max-w-[85%] items-center gap-1.5 truncate rounded-full bg-black/55 px-3 py-1.5 text-xs font-semibold text-white"
-            style={{ left: `${item.music_pos_x ?? 50}%`, top: `${item.music_pos_y ?? 72}%`, transform: `translate(-50%,-50%) scale(${item.music_scale ?? 1})` }}>
+            style={{ left: `${item.music_pos_x ?? 50}%`, top: `${item.music_pos_y ?? 72}%`, width: `min(88%, ${Math.round(230 * Math.min(1.8, Math.max(0.6, item.music_scale ?? 1)))}px)`, transform: 'translate(-50%,-50%)' }}>
             <Music2 className="h-3 w-3 shrink-0" />
             <span className="truncate">{item.music_title}{item.music_artist ? ` · ${item.music_artist}` : ''}</span>
           </p>

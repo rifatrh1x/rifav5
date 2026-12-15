@@ -51,7 +51,7 @@ export default function MusicSticker({ url, title, artist, coverUrl, startSec = 
 
   return (
     <>
-      <span className={`inline-flex max-w-full items-center gap-2 rounded-full py-1.5 pl-1.5 pr-2 text-left shadow-soft ${
+      <span className={`flex w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-full py-1.5 pl-1.5 pr-2 text-left shadow-soft ${
         dark ? 'bg-black/55 text-white' : 'bg-zinc-900/85 text-white'}`}>
         <button type="button" onClick={togglePlay} aria-label={`${playing ? 'Pause' : 'Play'} music ${title} by ${artist}`} aria-pressed={playing}
           className="relative shrink-0 transition active:scale-95">
@@ -63,8 +63,8 @@ export default function MusicSticker({ url, title, artist, coverUrl, startSec = 
           </span>
         </button>
         <button type="button" disabled={!showActions} onClick={() => setShowAudio(true)}
-          aria-label={`Open audio page for ${title}`} className="min-w-0 text-left disabled:cursor-default">
-          <span className="flex items-center gap-1 truncate text-xs font-bold leading-tight"><Music2 className="h-3 w-3 shrink-0" />{title}</span>
+          aria-label={`Open audio page for ${title}`} className="min-w-0 flex-1 text-left disabled:cursor-default">
+          <span className="flex min-w-0 items-center gap-1 text-xs font-bold leading-tight"><Music2 className="h-3 w-3 shrink-0" /><span className="min-w-0 truncate">{title}</span></span>
           <span className="block truncate text-[10px] leading-tight text-white/75">{playError ? 'Could not play — tap to retry' : artist}</span>
         </button>
         {playing && (
