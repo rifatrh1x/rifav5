@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Music2, Pause, Play, Search, Upload, X } from 'lucide-react'
+import { Bookmark, Check, Music2, Pause, Play, Search, Upload, X } from 'lucide-react'
+import { useSavedMusic } from '../lib/savedMusic'
 import { MOODS, MUSIC_LIBRARY, type SelectedMusic } from '../lib/music'
 
 export default function MusicPicker({ value, onChange, onClose }: {
@@ -12,6 +13,7 @@ export default function MusicPicker({ value, onChange, onClose }: {
   const [playing, setPlaying] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const { saved, isSaved, toggle: toggleSaved } = useSavedMusic()
 
   useEffect(() => () => { audioRef.current?.pause() }, [])
 
@@ -26,8 +28,12 @@ export default function MusicPicker({ value, onChange, onClose }: {
     setPlaying(id)
   }
 
-  const tracks = MUSIC_LIBRARY.filter((t) =>
-    (mood === 'All' || t.mood === mood) &&
+  const savedTracks = saved.map((s) => ({
+    id: `saved-${s.id}`, title: s.title, artist: s.artist, url: s.music_url, mood: 'Saved', durationSec: 30,
+  }))
+  const library = mood === 'Saved' ? savedTracks : MUSIC_LIBRARY
+  const tracks = library.filter((t) =>
+    (mood === 'All' || mood === 'Saved' || t.mood === mood) &&
     (t.title + t.artist + t.mood).toLowerCase().includes(query.toLowerCase()))
 
   return (
@@ -48,7 +54,7 @@ export default function MusicPicker({ value, onChange, onClose }: {
         </label>
 
         <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
-          {MOODS.map((m) => (
+          {['All', 'Saved', ...MOODS.slice(1)].map((m) => (
             <button key={m} type="button" onClick={() => setMood(m)}
               className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${mood === m ? 'bg-brand-gradient text-white' : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800'}`}>{m}</button>
           ))}
@@ -68,11 +74,16 @@ export default function MusicPicker({ value, onChange, onClose }: {
                   <span className="block truncate text-sm font-semibold">{t.title}</span>
                   <span className="block text-xs text-zinc-500">{t.artist} · {t.mood} · 0:30</span>
                 </button>
-                {selected && <Check className="h-5 w-5 text-emerald-500" />}
+                {selected && <Check className="h-5 w-5 shrink-0 text-emerald-500" />}
+                <button type="button" onClick={() => toggleSaved({ url: t.url, title: t.title, artist: t.artist })}
+                  aria-label={isSaved(t.url) ? `Remove ${t.title} from saved music` : `Save ${t.title}`}
+                  aria-pressed={isSaved(t.url)} className="shrink-0 rounded-full p-1.5 transition active:scale-90">
+                  <Bookmark className={`h-5 w-5 ${isSaved(t.url) ? 'fill-current text-brand-pink' : 'text-zinc-400'}`} />
+                </button>
               </div>
             )
           })}
-          {tracks.length === 0 && <p className="py-6 text-center text-sm text-zinc-500">No music found.</p>}
+          {tracks.length === 0 && <p className="py-6 text-center text-sm text-zinc-500">{mood === 'Saved' ? 'No saved music yet — tap the bookmark on any song to save it here.' : 'No music found.'}</p>}
         </div>
 
         <input ref={fileRef} type="file" accept="audio/mpeg,audio/mp4,audio/x-m4a,.mp3,.m4a" hidden
