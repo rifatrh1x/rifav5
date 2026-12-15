@@ -87,7 +87,7 @@
 }
 /* Gentle fade/slide-up when route content mounts (wrapper in Layout). */
 .page-enter {
-  animation: page-enter .3s ease both;
+  animation: page-enter .3s ease backwards; /* backwards, not both: a retained transform makes this wrapper the containing block for position:fixed children, pushing bottom-sheet modals (music picker) to the bottom of the whole page, off-screen on phones */
 }
 /* Dialogs, sheets and menus pop instead of appearing abruptly. */
 .modal-pop {
