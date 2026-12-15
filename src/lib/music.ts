@@ -3,6 +3,12 @@ export interface SelectedMusic { url: string; title: string; artist: string; sta
 
 /** Original beats generated for Rifav — royalty-free, no copyrighted songs. */
 export const MUSIC_LIBRARY: MusicTrack[] = [
+  { id: 'baul-mon', title: 'Baul Mon', artist: 'Rifav Bangla Beats', url: '/music/baul-mon.mp3', mood: 'Bangla', durationSec: 30 },
+  { id: 'nodir-gaan', title: "Nodir Gaan", artist: 'Rifav Bangla Beats', url: '/music/nodir-gaan.mp3', mood: 'Bangla', durationSec: 30 },
+  { id: 'bhatiali-breeze', title: 'Bhatiali Breeze', artist: 'Rifav Bangla Beats', url: '/music/bhatiali-breeze.mp3', mood: 'Bangla', durationSec: 30 },
+  { id: 'gramer-poth', title: 'Gramer Poth', artist: 'Rifav Bangla Beats', url: '/music/gramer-poth.mp3', mood: 'Bangla', durationSec: 30 },
+  { id: 'brishti-bheja-mon', title: 'Brishti Bheja Mon', artist: 'Rifav Bangla Beats', url: '/music/brishti-bheja-mon.mp3', mood: 'Bangla', durationSec: 30 },
+  { id: 'mela-rong', title: 'Mela Rong', artist: 'Rifav Bangla Beats', url: '/music/mela-rong.mp3', mood: 'Bangla', durationSec: 30 },
   { id: 'dhaka-nights', title: 'Dhaka Nights', artist: 'Rifav Beats', url: '/music/dhaka-nights.mp3', mood: 'Lo-fi', durationSec: 30 },
   { id: 'tangail-sunrise', title: 'Tangail Sunrise', artist: 'Rifav Beats', url: '/music/tangail-sunrise.mp3', mood: 'Pop', durationSec: 30 },
   { id: 'monsoon-vibes', title: 'Monsoon Vibes', artist: 'Rifav Beats', url: '/music/monsoon-vibes.mp3', mood: 'Chill', durationSec: 30 },
@@ -16,4 +22,4 @@ export const MUSIC_LIBRARY: MusicTrack[] = [
   { id: 'street-beat', title: 'Street Beat', artist: 'Rifav Beats', url: '/music/street-beat.mp3', mood: 'EDM', durationSec: 30 },
   { id: 'dream-away', title: 'Dream Away', artist: 'Rifav Beats', url: '/music/dream-away.mp3', mood: 'Lo-fi', durationSec: 30 },
 ]
-export const MOODS = ['All', 'Pop', 'Lo-fi', 'Chill', 'EDM', 'Funk']
+export const MOODS = ['All', 'Bangla', 'Pop', 'Lo-fi', 'Chill', 'EDM', 'Funk']
