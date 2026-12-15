@@ -21,6 +21,7 @@ const TEXT: Record<string, (name: string) => string> = {
   group_invite: (n) => `${n} invited you to a group`,
   message: (n) => `${n} sent you a message`,
   badge: () => 'You earned a new badge! 🎉',
+  call: (n) => `${n} called you`,
 }
 
 function timeAgo(iso: string): string {
@@ -110,6 +111,7 @@ export default function Notifications() {
     if ((n.type === 'message' || n.type === 'mention') && n.conversation_id) return `/messages/${n.conversation_id}`
     if (n.post_id) return `/?post=${n.post_id}`
     if ((n.type === 'follow' || n.type === 'follow_request' || n.type === 'mention') && n.actor) return `/profile/${n.actor.username}`
+    if (n.type === 'call') return '/calls'
     if (n.group_id) return '/groups'
     return '/discover'
   }

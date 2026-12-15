@@ -50,6 +50,7 @@ const TEXT: Record<string, (name: string) => string> = {
   group_invite: (n) => `${n} invited you to a group`,
   message: (n) => `${n} sent you a message`,
   badge: () => 'You earned a new badge! 🎉',
+  call: (n) => `${n} is calling you on Rifav`,
 }
 
 Deno.serve(async (req: Request) => {
@@ -117,7 +118,9 @@ Deno.serve(async (req: Request) => {
   }
 
   const url =
-    (record.type === 'message' || record.type === 'mention') && record.conversation_id
+    record.type === 'call'
+      ? '/calls'
+      : (record.type === 'message' || record.type === 'mention') && record.conversation_id
       ? `/messages/${record.conversation_id}`
       : (record.type === 'follow' || record.type === 'follow_request') && actorUsername
         ? `/profile/${actorUsername}`
@@ -175,7 +178,7 @@ Deno.serve(async (req: Request) => {
             },
           },
           payload,
-          { TTL: 60 * 60 * 12 },
+          { TTL: record.type === 'call' ? 60 : 60 * 60 * 12, urgency: record.type === 'call' ? 'high' : 'normal' },
         )
         sent++
       } catch (err) {
