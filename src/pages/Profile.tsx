@@ -422,9 +422,9 @@ export default function ProfilePage() {
   const viewerBlocked = !isOwn && blockedIds.has(profile.id)
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-3">
+    <div className="mx-auto w-full max-w-2xl space-y-2.5">
       <section className="card overflow-hidden" aria-label="Profile header">
-        <div className="h-28 w-full bg-brand-gradient sm:h-36">
+        <div className="h-[5.5rem] w-full bg-brand-gradient sm:h-28">
           {profile.cover_url && failedCoverUrl !== profile.cover_url && (
             <img
               src={profile.cover_url}
@@ -435,8 +435,8 @@ export default function ProfilePage() {
             />
           )}
         </div>
-        <div className="p-3.5 sm:p-5">
-          <div className="-mt-14 mb-2.5 flex flex-wrap items-end gap-2 sm:-mt-16">
+        <div className="p-3 sm:p-4">
+          <div className="-mt-10 mb-1.5 flex flex-wrap items-end gap-2 sm:-mt-12">
             {isOwn ? (
               <span className="relative shrink-0">
                 <button
@@ -446,7 +446,7 @@ export default function ProfilePage() {
                     ? setViewing(ownStory)
                     : navigate('/?story=1')}
                 >
-                  <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" ring={!!ownStory} />
+                  <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="profile" ring={!!ownStory} />
                 </button>
                 <button
                   type="button"
@@ -461,24 +461,24 @@ export default function ProfilePage() {
             ) : firstStory ? (
               <button type="button" aria-label={`View ${profile.display_name}'s story`}
                 onClick={() => setViewing(firstStory)}>
-                <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" ring />
+                <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="profile" ring />
               </button>
             ) : (
-              <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" />
+              <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="profile" />
             )}
-            <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2 pb-1">
+            <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-1.5 pb-0.5">
               {isOwn && (
                 <>
                   <Link
                     to="/notifications"
-                    className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700 md:hidden"
+                    className="btn-ghost border border-zinc-300 !min-h-9 !px-2.5 dark:border-zinc-700 md:hidden"
                     aria-label="Notifications"
                   >
                     <Bell className="h-4 w-4" />
                   </Link>
                   <Link
                     to="/settings"
-                    className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700 md:hidden"
+                    className="btn-ghost border border-zinc-300 !min-h-9 !px-2.5 dark:border-zinc-700 md:hidden"
                     aria-label="Settings"
                   >
                     <SettingsIcon className="h-4 w-4" />
@@ -487,7 +487,7 @@ export default function ProfilePage() {
               )}
               <button
                 type="button"
-                className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700"
+                className="btn-ghost border border-zinc-300 !min-h-9 !px-2.5 dark:border-zinc-700"
                 onClick={() => void shareCard()}
                 aria-label={copied ? 'Profile link copied' : 'Share profile'}
                 title={copied ? 'Copied!' : 'Share profile'}
@@ -496,7 +496,7 @@ export default function ProfilePage() {
               </button>
               <button
                 type="button"
-                className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700"
+                className="btn-ghost border border-zinc-300 !min-h-9 !px-2.5 dark:border-zinc-700"
                 onClick={() => void downloadCard()}
                 aria-label="Download profile card as a PNG image"
               >
@@ -505,7 +505,7 @@ export default function ProfilePage() {
               {isOwn ? (
                 <button
                   type="button"
-                  className="btn-brand !px-3 !py-1.5 text-xs"
+                  className="btn-brand !min-h-9 !px-3 !py-1.5 text-xs"
                   disabled={editing}
                   onClick={() => setEditing(true)}
                 >
@@ -580,7 +580,7 @@ export default function ProfilePage() {
               )}
             </div>
           </div>
-          <h1 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[1.35rem] font-extrabold leading-tight sm:text-2xl">
+          <h1 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xl font-extrabold leading-tight sm:text-2xl">
             <span className="min-w-0 break-words">{profile.display_name}</span>
             <VerifiedBadge profile={profile} className="h-6 w-6 shrink-0" />
             {profile.is_private && (
@@ -601,7 +601,7 @@ export default function ProfilePage() {
           {!isOwn && blockedIds.has(profile.id) && (
             <p className="mt-2 rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">You blocked this user. Their posts are hidden from you. Tap Unblock to undo.</p>
           )}
-          <p className="break-all text-zinc-500">@{profile.username}</p>
+          <p className="break-all text-sm text-zinc-500">@{profile.username}</p>
           {isOwn && profile.is_private && (
             <p className="mt-2 flex flex-wrap items-center gap-2 rounded-2xl bg-zinc-100 px-3.5 py-2.5 text-sm dark:bg-zinc-800">
               <Lock className="h-4 w-4 shrink-0" aria-hidden />
@@ -611,7 +611,7 @@ export default function ProfilePage() {
           )}
           {!viewerBlocked && !contentLocked && <MoodNote profileId={profile.id} isOwn={isOwn} />}
           {profile.bio && <p className="mt-2 whitespace-pre-wrap break-words">{profile.bio}</p>}
-          <div className="mt-2 flex flex-wrap gap-4 text-sm text-zinc-500">
+          <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-zinc-500">
             {profile.location && <span className="flex min-w-0 items-center gap-1"><MapPin className="h-4 w-4 shrink-0" /><span className="break-words">{profile.location}</span></span>}
             {profile.website && (
               <a className="flex min-w-0 items-center gap-1 text-brand-violet hover:underline" href={websiteHref(profile.website)} target="_blank" rel="noreferrer">
@@ -624,7 +624,7 @@ export default function ProfilePage() {
             </span>
           </div>
           {!contentLocked && (profile.relationship_status || profile.work_experience || profile.education || profile.hobbies) && (
-            <div className="mt-2 space-y-1 text-sm text-zinc-600 dark:text-zinc-300">
+            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-zinc-600 dark:text-zinc-300">
               {profile.relationship_status && (
                 <p className="flex items-center gap-2"><Heart className="h-4 w-4 shrink-0 text-brand-pink" />{profile.relationship_status}</p>
               )}
@@ -639,7 +639,7 @@ export default function ProfilePage() {
               )}
             </div>
           )}
-          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm">
+          <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-sm">
             <button
               type="button"
               className="hover:underline"
@@ -673,7 +673,7 @@ export default function ProfilePage() {
             )}
           </div>
           {!contentLocked && !viewerBlocked && badges && badges.length > 0 && (
-            <div className="mt-3 flex flex-wrap gap-2" aria-label="Badges">
+            <div className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Badges">
               {badges.map((b) => (
                 <span key={b.id} title={b.description} className="rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium dark:bg-zinc-800">
                   {b.icon} {b.name}
