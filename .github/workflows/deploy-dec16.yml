@@ -1,0 +1,41 @@
+name: Deploy Dec16 Rifav source
+on:
+  push:
+    paths:
+      - 'rifav-src-dec16.zip'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract zip and replace source files
+        run: |
+          set -euo pipefail
+          test -f rifav-src-dec16.zip
+          unzip -l rifav-src-dec16.zip
+          rm -rf /tmp/rifav-src && mkdir -p /tmp/rifav-src
+          unzip -q rifav-src-dec16.zip -d /tmp/rifav-src
+          find /tmp/rifav-src -type f | sort
+          if [ -d /tmp/rifav-src/src ]; then ROOT=/tmp/rifav-src; else ROOT=$(find /tmp/rifav-src -type d -name src -printf '%h\n' | head -n 1); fi
+          echo "ROOT=$ROOT"
+          test -n "$ROOT"
+          test -d "$ROOT/src"
+          echo "Files in zip src: $(find "$ROOT/src" -type f | wc -l)"
+          rm -rf src
+          cp -a "$ROOT/src" src
+          for f in index.html vite.config.ts vercel.json; do
+            if [ -f "$ROOT/$f" ]; then cp "$ROOT/$f" "$f";
+            elif [ -f "/tmp/rifav-src/$f" ]; then cp "/tmp/rifav-src/$f" "$f";
+            else echo "Missing $f in zip"; exit 1; fi
+          done
+          rm -f rifav-src-dec16.zip .github/workflows/deploy-dec16.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A src index.html vite.config.ts vercel.json rifav-src-dec16.zip .github/workflows/deploy-dec16.yml
+          git status --short
+          if git diff --cached --quiet; then echo 'No changes to commit'; exit 0; fi
+          git commit -m "Deploy Dec 16 Rifav: deep-audit fixes, Messenger chat, groups chat-only, story video/text"
+          git push origin HEAD:main
