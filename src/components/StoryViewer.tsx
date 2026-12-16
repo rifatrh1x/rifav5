@@ -15,7 +15,7 @@ import ReportDialog from './ReportDialog'
 import { blockUser, useBlockedIds } from '../lib/moderation'
 import { useConfirm } from './ConfirmDialog'
 import { StoryHighlightAction } from './StoryHighlights'
-import { storyTextStyle } from '../lib/storyText'
+import { storyTextStyle, storyMediaStyle, storyStageBackground } from '../lib/storyText'
 
 interface ViewerRow { viewer_id: string; viewed_at: string; viewer: Profile | null }
 type Panel = 'none' | 'activity' | 'comments' | 'more'
@@ -398,7 +398,7 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
       <div className="relative flex h-dvh w-full min-w-0 flex-col bg-black sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)]">
         {/* Story media — rounded like Instagram, black bar below */}
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-[1.4rem]"
-          style={{ background: story.background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)' }}
+          style={{ background: storyStageBackground(story.background) }}
           onPointerDown={(e) => { setHeld(true); tapRef.current = { x: e.clientX, t: Date.now() } }}
           onPointerUp={(e) => {
             setHeld(false)
@@ -417,7 +417,7 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
                 const d = e.currentTarget.duration
                 if (Number.isFinite(d) && d > 0) setDuration(Math.min(30, Math.max(3, d)))
               }}
-              className="absolute inset-0 h-full w-full object-cover" aria-label="Story video" />
+              style={storyMediaStyle(story.background)} className="absolute inset-0 h-full w-full object-cover" aria-label="Story video" />
           )}
           {hasImage && (
             // Photo fills the full 9:16 stage, exactly like the editor
@@ -429,6 +429,7 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
             ) : (
               <img src={story.media_url!} alt="" decoding="async" draggable={false}
                 onError={() => setBrokenMediaId(story.id)}
+                style={storyMediaStyle(story.background)}
                 className="absolute inset-0 h-full w-full object-cover" />
             )
           )}

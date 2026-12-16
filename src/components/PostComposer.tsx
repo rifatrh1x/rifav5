@@ -12,7 +12,7 @@ import MusicPicker from './MusicPicker'
 import MusicSticker from './MusicSticker'
 import type { SelectedMusic } from '../lib/music'
 import { extractAudioFromVideo, registerTrack } from '../lib/musicTracks'
-import { STORY_TEXT_COLORS, STORY_TEXT_FONTS, storyTextStyle } from '../lib/storyText'
+import { STORY_TEXT_COLORS, STORY_TEXT_FONTS, encodeStoryMediaTransform, storyTextStyle } from '../lib/storyText'
 
 const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[] = [
   { value: 'public', label: 'Everyone', icon: Globe2 },
@@ -114,12 +114,19 @@ export default function PostComposer({
   const [textColor, setTextColor] = useState<string>('#ffffff')
   const [textFont, setTextFont] = useState<string>('classic')
   const [textFocused, setTextFocused] = useState(false)
-  const textDragRef = useRef<{ id: number; sx: number; sy: number; moved: boolean } | null>(null)
+  const textDragRef = useRef<{ id: number; sx: number; sy: number; moved: boolean; pos: { x: number; y: number } } | null>(null)
+  const [textDragging, setTextDragging] = useState(false)
   // Prepared (decoded + compressed JPEG) story photo and its preview URL.
   // Preparing at pick time means a decode problem is reported immediately
   // with a friendly message, and the preview is exactly what uploads.
   const [storyPhoto, setStoryPhoto] = useState<{ blob: Blob; url: string } | null>(null)
   const [storyVideo, setStoryVideo] = useState<{ file: File; url: string } | null>(null)
+  // Pinch-zoom + pan for the story photo/video (saved with the story)
+  const [mediaScale, setMediaScale] = useState(1)
+  const [mediaPos, setMediaPos] = useState({ x: 0, y: 0 })
+  const mediaPointers = useRef(new Map<number, { x: number; y: number }>())
+  const mediaPinchRef = useRef<{ dist: number; scale: number; cx: number; cy: number; pos: { x: number; y: number } } | null>(null)
+  const mediaDragRef = useRef<{ id: number; sx: number; sy: number; pos: { x: number; y: number } } | null>(null)
   const storyTextRef = useRef<HTMLTextAreaElement>(null)
   const STORY_BG = [
     'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)',
@@ -397,7 +404,7 @@ export default function PostComposer({
         try {
           await insertStory({
             author_id: user.id, media_type: 'video', media_url: url,
-            text_content: storyText.trim(), background: STORY_BG[storyBg], ...musicFields,
+            text_content: storyText.trim(), background: (mediaScale > 1.01 || mediaPos.x || mediaPos.y) ? encodeStoryMediaTransform({ scale: mediaScale, x: mediaPos.x, y: mediaPos.y }) : STORY_BG[storyBg], ...musicFields,
           })
         } catch (e) {
           // story-video.sql not run yet (old check constraint): store as
@@ -405,14 +412,14 @@ export default function PostComposer({
           if (!/media_type|check|constraint/i.test(e instanceof Error ? e.message : '')) throw e
           await insertStory({
             author_id: user.id, media_type: 'image', media_url: url,
-            text_content: storyText.trim(), background: STORY_BG[storyBg], ...musicFields,
+            text_content: storyText.trim(), background: (mediaScale > 1.01 || mediaPos.x || mediaPos.y) ? encodeStoryMediaTransform({ scale: mediaScale, x: mediaPos.x, y: mediaPos.y }) : STORY_BG[storyBg], ...musicFields,
           })
         }
       } else if (storyPhoto) {
         const { url } = await uploadToBucket('stories', user.id, storyPhoto.blob, 'jpg')
         await insertStory({
           author_id: user.id, media_type: 'image', media_url: url,
-          text_content: storyText.trim(), background: STORY_BG[storyBg], ...musicFields,
+          text_content: storyText.trim(), background: (mediaScale > 1.01 || mediaPos.x || mediaPos.y) ? encodeStoryMediaTransform({ scale: mediaScale, x: mediaPos.x, y: mediaPos.y }) : STORY_BG[storyBg], ...musicFields,
         })
       } else {
         await insertStory({
@@ -453,6 +460,7 @@ export default function PostComposer({
       if (f.size > 20 * 1024 * 1024) { setStoryError('Video is too large — please pick one under 20 MB.'); return }
       setStoryError(null); setStoryDone(false)
       const url = URL.createObjectURL(f)
+      setMediaScale(1); setMediaPos({ x: 0, y: 0 })
       setStoryVideo((prev) => { if (prev) URL.revokeObjectURL(prev.url); return { file: f, url } })
       setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
       return
@@ -466,6 +474,7 @@ export default function PostComposer({
       // normalised here, so Share never fails on decode.
       const blob = await compressImage(f, 1600, 0.85)
       const url = URL.createObjectURL(blob)
+      setMediaScale(1); setMediaPos({ x: 0, y: 0 })
       setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return { blob, url } })
       setStoryVideo((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
     } catch (err) {
@@ -475,6 +484,7 @@ export default function PostComposer({
     }
   }
   function removeStoryPhoto() {
+    setMediaScale(1); setMediaPos({ x: 0, y: 0 })
     setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
     setStoryVideo((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
     setStoryDone(false)
@@ -513,6 +523,53 @@ export default function PostComposer({
   function onStickerPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     stickerPointers.current.delete(e.pointerId)
     if (stickerPointers.current.size < 2) pinchRef.current = null
+  }
+
+  function clampMediaPos(scale: number, x: number, y: number) {
+    const lim = Math.max(0, (scale - 1) * 50)
+    return { x: Math.min(lim, Math.max(-lim, x)), y: Math.min(lim, Math.max(-lim, y)) }
+  }
+  function zoomMedia(next: number) {
+    const scale = Math.min(3, Math.max(1, next))
+    setMediaScale(scale)
+    setMediaPos((pos) => clampMediaPos(scale, pos.x, pos.y))
+  }
+  function onMediaPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!(storyPhoto || storyVideo)) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    mediaPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (mediaPointers.current.size === 2) {
+      const [a, b] = [...mediaPointers.current.values()]
+      mediaPinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: mediaScale, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, pos: mediaPos }
+      mediaDragRef.current = null
+    } else {
+      mediaDragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, pos: mediaPos }
+    }
+  }
+  function onMediaPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!mediaPointers.current.has(e.pointerId) || !stickerStageRef.current) return
+    mediaPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const r = stickerStageRef.current.getBoundingClientRect()
+    const pts = [...mediaPointers.current.values()]
+    if (pts.length === 2 && mediaPinchRef.current && mediaPinchRef.current.dist > 0) {
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
+      const scale = Math.min(3, Math.max(1, mediaPinchRef.current.scale * (dist / mediaPinchRef.current.dist)))
+      const cx = (pts[0].x + pts[1].x) / 2, cy = (pts[0].y + pts[1].y) / 2
+      setMediaScale(scale)
+      setMediaPos(clampMediaPos(scale,
+        mediaPinchRef.current.pos.x + ((cx - mediaPinchRef.current.cx) / r.width) * 100,
+        mediaPinchRef.current.pos.y + ((cy - mediaPinchRef.current.cy) / r.height) * 100))
+    } else if (mediaDragRef.current?.id === e.pointerId && mediaScale > 1.01) {
+      const d = mediaDragRef.current
+      setMediaPos(clampMediaPos(mediaScale,
+        d.pos.x + ((e.clientX - d.sx) / r.width) * 100,
+        d.pos.y + ((e.clientY - d.sy) / r.height) * 100))
+    }
+  }
+  function onMediaPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    mediaPointers.current.delete(e.pointerId)
+    if (mediaPointers.current.size < 2) mediaPinchRef.current = null
+    if (mediaDragRef.current?.id === e.pointerId) mediaDragRef.current = null
   }
   // Lock page scroll + Escape closes while the editor is open.
   useEffect(() => {
@@ -774,13 +831,23 @@ export default function PostComposer({
           {/* 9:16 stage — the photo fills it, exactly like Instagram */}
           <div ref={stickerStageRef}
             className="relative flex h-[min(100dvh,177.78vw)] w-[min(100vw,56.25dvh)] min-w-0 flex-col overflow-hidden sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)] sm:rounded-[1.75rem]" style={{ background: STORY_BG[storyBg] }}>
-            {storyPhoto && (
-              <img src={storyPhoto.url} alt="Your Story photo" draggable={false}
-                className="absolute inset-0 h-full w-full object-cover" />
-            )}
-            {storyVideo && (
-              <video src={storyVideo.url} autoPlay loop muted playsInline
-                className="absolute inset-0 h-full w-full object-cover" aria-label="Your Story video" />
+            {(storyPhoto || storyVideo) && (
+              <div className="absolute inset-0 touch-none overflow-hidden"
+                onPointerDown={onMediaPointerDown} onPointerMove={onMediaPointerMove}
+                onPointerUp={onMediaPointerUp} onPointerCancel={onMediaPointerUp}
+                onWheel={(e) => zoomMedia(mediaScale * (e.deltaY < 0 ? 1.1 : 0.9))}
+                onDoubleClick={() => zoomMedia(mediaScale > 1.01 ? 1 : 2)}>
+                {storyPhoto && (
+                  <img src={storyPhoto.url} alt="Your Story photo" draggable={false}
+                    style={{ transform: `translate(${mediaPos.x}%, ${mediaPos.y}%) scale(${mediaScale})` }}
+                    className="absolute inset-0 h-full w-full object-cover" />
+                )}
+                {storyVideo && (
+                  <video src={storyVideo.url} autoPlay loop muted playsInline
+                    style={{ transform: `translate(${mediaPos.x}%, ${mediaPos.y}%) scale(${mediaScale})` }}
+                    className="absolute inset-0 h-full w-full object-cover" aria-label="Your Story video" />
+                )}
+              </div>
             )}
             <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/60 to-transparent" />
@@ -827,6 +894,12 @@ export default function PostComposer({
               )}
             </div>
 
+            {(storyPhoto || storyVideo) && (
+              <div className="absolute right-3 top-20 z-20 flex flex-col overflow-hidden rounded-full bg-black/35 text-white backdrop-blur">
+                <button type="button" aria-label="Zoom in" onClick={() => zoomMedia(mediaScale * 1.25)} className="flex h-10 w-10 items-center justify-center text-xl font-bold active:scale-90">+</button>
+                <button type="button" aria-label="Zoom out" onClick={() => zoomMedia(mediaScale / 1.25)} className="flex h-10 w-10 items-center justify-center text-xl font-bold active:scale-90">−</button>
+              </div>
+            )}
             {/* Empty state: pick a photo, or just write */}
             {!storyPhoto && !storyVideo && !storyPreparing && (
               <div className="absolute left-1/2 top-[30%] z-10 flex -translate-x-1/2 gap-3">
@@ -871,29 +944,25 @@ export default function PostComposer({
 
             {/* Caption written on the photo — drag it anywhere
                 (tap to type, drag to move, like Instagram) */}
-            <div className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 touch-none"
+            <div className={`absolute z-10 w-[min(88%,22rem)] -translate-x-1/2 -translate-y-1/2 touch-none rounded-3xl px-3 py-2 ${textDragging ? 'cursor-grabbing bg-black/25 ring-2 ring-white/70' : 'cursor-grab'}`}
               style={{ left: `${textPos.x}%`, top: `${textPos.y}%` }}
               onPointerDown={(e) => {
-                textDragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false }
+                textDragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false, pos: textPos }
                 e.currentTarget.setPointerCapture(e.pointerId)
               }}
               onPointerMove={(e) => {
                 const d = textDragRef.current
                 if (!d || d.id !== e.pointerId || !stickerStageRef.current) return
-                if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 7) return
-                d.moved = true
+                if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return
+                if (!d.moved) { d.moved = true; setTextDragging(true); (document.activeElement as HTMLElement | null)?.blur() }
                 const r = stickerStageRef.current.getBoundingClientRect()
                 setTextPos({
-                  x: Math.min(92, Math.max(8, ((e.clientX - r.left) / r.width) * 100)),
-                  y: Math.min(92, Math.max(8, ((e.clientY - r.top) / r.height) * 100)),
+                  x: Math.min(94, Math.max(6, d.pos.x + ((e.clientX - d.sx) / r.width) * 100)),
+                  y: Math.min(94, Math.max(6, d.pos.y + ((e.clientY - d.sy) / r.height) * 100)),
                 })
               }}
-              onPointerUp={(e) => {
-                if (textDragRef.current?.moved) (document.activeElement as HTMLElement | null)?.blur()
-                textDragRef.current = null
-                void e
-              }}
-              onPointerCancel={() => { textDragRef.current = null }}>
+              onPointerUp={() => { textDragRef.current = null; setTextDragging(false) }}
+              onPointerCancel={() => { textDragRef.current = null; setTextDragging(false) }}>
               <label className="sr-only" htmlFor="composer-story-text">
                 {storyPhoto || storyVideo ? 'Add a caption to your Story' : 'Write a text Story'}
               </label>

@@ -5,7 +5,7 @@ import { Check, Flag, Loader2, Music2, Pencil, Plus, Sparkles, Trash2, X } from 
 import { supabase } from '../lib/supabase'
 import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
 import type { HighlightItem, Story, StoryHighlight } from '../types/database'
-import { storyTextStyle } from '../lib/storyText'
+import { storyMediaStyle, storyStageBackground, storyTextStyle } from '../lib/storyText'
 import ReportDialog from './ReportDialog'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
@@ -54,15 +54,15 @@ function HighlightCoverMedia({ item }: { item: HighlightItem }) {
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
   if (!item.media_url || brokenUrl === item.media_url) {
     return (
-      <span className="flex h-[3.65rem] w-[3.65rem] items-center justify-center rounded-full px-1 text-center text-[10px] font-bold leading-tight text-white"
-        style={{ background: item.background ?? GRADIENT }}>
+      <span className="flex h-[3.25rem] w-[3.25rem] items-center justify-center rounded-full px-1 text-center text-[10px] font-bold leading-tight text-white"
+        style={{ background: storyStageBackground(item.background) }}>
         {item.text_content?.slice(0, 24) ?? '✨'}
       </span>
     )
   }
   return (item.media_type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(item.media_url)
-    ? <video src={item.media_url} muted playsInline preload="metadata" onError={() => setBrokenUrl(item.media_url)} className="h-[3.65rem] w-[3.65rem] rounded-full object-cover" />
-    : <img src={item.media_url} alt="" loading="lazy" onError={() => setBrokenUrl(item.media_url)} className="img-fade h-[3.65rem] w-[3.65rem] rounded-full object-cover" />)
+    ? <video src={item.media_url} muted playsInline preload="metadata" onError={() => setBrokenUrl(item.media_url)} className="h-[3.25rem] w-[3.25rem] rounded-full object-cover" />
+    : <img src={item.media_url} alt="" loading="lazy" onError={() => setBrokenUrl(item.media_url)} className="img-fade h-[3.25rem] w-[3.25rem] rounded-full object-cover" />)
 }
 
 export default function StoryHighlights({ profileId, isOwn }: { profileId: string; isOwn: boolean }) {
@@ -94,11 +94,11 @@ export default function StoryHighlights({ profileId, isOwn }: { profileId: strin
           <button type="button" className="font-semibold text-brand-pink underline" onClick={() => void refetchHighlights()}>Retry</button>
         </p>
       )}
-      <div className="mt-4 flex gap-4 overflow-x-auto pb-1" aria-label="Story highlights">
+      <div className="mt-3 flex gap-3 overflow-x-auto pb-1" aria-label="Story highlights">
         {isOwn && (
-          <button type="button" className="flex w-[4.5rem] shrink-0 flex-col items-center gap-1.5"
+          <button type="button" className="flex w-16 shrink-0 flex-col items-center gap-1"
             onClick={() => setEditing('new')} aria-label="New highlight">
-            <span className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-dashed border-zinc-300 text-zinc-500 transition hover:border-brand-pink hover:text-brand-pink dark:border-zinc-700">
+            <span className="flex h-[3.25rem] w-[3.25rem] items-center justify-center rounded-full border-2 border-dashed border-zinc-300 text-zinc-500 transition hover:border-brand-pink hover:text-brand-pink dark:border-zinc-700">
               <Plus className="h-6 w-6" />
             </span>
             <span className="w-full truncate text-center text-[11px] text-zinc-500">New</span>
@@ -108,7 +108,7 @@ export default function StoryHighlights({ profileId, isOwn }: { profileId: strin
           const cover = coverOf(h)
           const count = highlightItems(h).length
           return (
-            <button key={h.id} type="button" className="group flex w-[4.5rem] shrink-0 flex-col items-center gap-1.5"
+            <button key={h.id} type="button" className="group flex w-16 shrink-0 flex-col items-center gap-1"
               aria-label={`Highlight: ${h.title}, ${count} ${count === 1 ? 'story' : 'stories'}`}
               onClick={() => setViewing(h)}>
               <span className="rounded-full p-[2.5px] transition group-hover:scale-105" style={{ background: GRADIENT }}>
@@ -264,7 +264,7 @@ function HighlightViewer({ highlight, ownerId, isOwn, onClose, onEdit, onDeleted
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
       <div
         className="relative flex h-dvh w-full min-w-0 select-none flex-col overflow-hidden rounded-[1.4rem] sm:aspect-[9/16] sm:h-auto sm:max-h-[94dvh] sm:max-w-[min(26rem,100vw)]"
-        style={{ background: item.background ?? GRADIENT }}
+        style={{ background: storyStageBackground(item.background) }}
         onPointerDown={() => setPaused(true)}
         onPointerUp={() => setPaused(false)}
         onPointerLeave={() => setPaused(false)}
@@ -277,8 +277,8 @@ function HighlightViewer({ highlight, ownerId, isOwn, onClose, onEdit, onDeleted
                 const d = e.currentTarget.duration
                 if (Number.isFinite(d) && d > 0) setDuration(Math.min(30, Math.max(5, d)))
               }}
-              className="absolute inset-0 h-full w-full object-cover" aria-label="Highlight video" />
-          : <img key={index} src={item.media_url} alt="" onError={() => setBrokenIndex(index)} className="absolute inset-0 h-full w-full object-cover" draggable={false} />)}
+              style={storyMediaStyle(item.background)} className="absolute inset-0 h-full w-full object-cover" aria-label="Highlight video" />
+          : <img key={index} src={item.media_url} alt="" onError={() => setBrokenIndex(index)} style={storyMediaStyle(item.background)} className="absolute inset-0 h-full w-full object-cover" draggable={false} />)}
         {item.media_url && brokenIndex === index && (
           <span className="absolute inset-0 flex items-center justify-center px-8 text-center text-sm font-medium text-white/85">
             This story couldn't load
