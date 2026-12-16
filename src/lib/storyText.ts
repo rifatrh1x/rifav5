@@ -36,3 +36,26 @@ export function storyTextStyle(color?: string | null, font?: string | null): CSS
       : '0 1px 8px rgba(0,0,0,0.65)',
   }
 }
+
+/** Story media zoom/pan (pinch in editor). Encoded in the existing
+ *  `background` column for media stories — no DB migration needed;
+ *  text stories keep their gradient. Old stories parse as no transform. */
+export interface StoryMediaTransform { scale: number; x: number; y: number }
+export function encodeStoryMediaTransform(t: StoryMediaTransform): string {
+  return `media-transform:${t.scale.toFixed(3)},${t.x.toFixed(2)},${t.y.toFixed(2)}`
+}
+export function parseStoryMediaTransform(background?: string | null): StoryMediaTransform | null {
+  const m = /^media-transform:([\d.]+),(-?[\d.]+),(-?[\d.]+)$/.exec(background ?? '')
+  if (!m) return null
+  const scale = Math.min(3, Math.max(1, parseFloat(m[1])))
+  const lim = (scale - 1) * 50
+  const clamp = (v: number) => Math.min(lim, Math.max(-lim, v))
+  return { scale, x: clamp(parseFloat(m[2])), y: clamp(parseFloat(m[3])) }
+}
+export function storyMediaStyle(background?: string | null): CSSProperties {
+  const t = parseStoryMediaTransform(background)
+  return t ? { transform: `translate(${t.x}%, ${t.y}%) scale(${t.scale})` } : {}
+}
+export function storyStageBackground(background?: string | null): string {
+  return parseStoryMediaTransform(background) ? '#000' : (background ?? 'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)')
+}
