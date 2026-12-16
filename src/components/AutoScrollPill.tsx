@@ -51,7 +51,7 @@ export default function AutoScrollPill() {
   return (
     <div
       data-autoscroll-pill
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 items-center gap-1 rounded-full bg-zinc-900/90 py-1 pl-3 pr-1 text-white shadow-soft dark:bg-white/90 dark:text-zinc-900 sm:gap-1.5 sm:py-1.5 sm:pl-4 sm:pr-1.5 md:bottom-6"
+      className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 items-center gap-1 rounded-full bg-zinc-900/90 py-1 pl-3 pr-1 text-white shadow-soft dark:bg-white/90 dark:text-zinc-900 sm:gap-1.5 sm:py-1.5 sm:pl-4 sm:pr-1.5 md:bottom-6"
       role="status"
       aria-label={s.running || s.pending ? 'Auto-scrolling the feed' : 'Reached the end of the feed'}
     >
@@ -60,7 +60,7 @@ export default function AutoScrollPill() {
           <span className="whitespace-nowrap text-[13px] font-semibold">Paused</span>
           <button
             type="button"
-            className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3.5 py-2 text-[13px] font-bold text-white transition active:scale-95"
+            className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3 py-1.5 text-[13px] font-bold text-white transition active:scale-95"
             onClick={() => resumeAutoScroll()}
           >
             ▶ Resume
@@ -101,7 +101,7 @@ export default function AutoScrollPill() {
           </button>
           <button
             type="button"
-            className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3.5 py-2 text-[13px] font-bold text-white transition active:scale-95"
+            className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3 py-1.5 text-[13px] font-bold text-white transition active:scale-95"
             onClick={() => stopAutoScroll('manual')}
           >
             <Square className="h-3.5 w-3.5" /> Stop
@@ -112,7 +112,7 @@ export default function AutoScrollPill() {
           <span className="whitespace-nowrap text-[13px] font-semibold">Reached the end</span>
           <button
             type="button"
-            className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3.5 py-2 text-[13px] font-bold text-white transition active:scale-95"
+            className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff6402] to-[#ff8a3d] px-3 py-1.5 text-[13px] font-bold text-white transition active:scale-95"
             onClick={() => {
               window.scrollTo({ top: 0, behavior: 'smooth' })
               window.setTimeout(() => startAutoScroll({ force: true }), 600)
