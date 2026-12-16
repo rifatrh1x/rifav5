@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { POST_SELECT, type PostWithAuthor } from '../types/database'
 import { extractHashtags, hasHashtag } from '../lib/hashtags'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
+import { useBlockedIds } from '../lib/moderation'
 
 interface TagStat {
   tag: string
@@ -17,7 +18,7 @@ interface TagStat {
  * recent public posts — count of posts using each tag, most-used first.
  */
 export function TrendingPage() {
-  const { data: tags, isLoading, isError, refetch } = useQuery({
+  const { data: tags, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ['trending-tags'],
     queryFn: async () => {
       const { data, error } = await supabase.from('posts')
@@ -25,6 +26,7 @@ export function TrendingPage() {
         .eq('visibility', 'public')
         .neq('kind', 'repost')
         .is('group_id', null)
+        .lte('published_at', new Date().toISOString())
         .order('published_at', { ascending: false })
         .limit(300)
       if (error) throw error
@@ -57,11 +59,11 @@ export function TrendingPage() {
       {isError && (
         <div className="card p-6 text-center">
           <p className="font-medium">We couldn't load trending hashtags.</p>
-          <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
+          <button type="button" className="btn-brand mt-3" disabled={isFetching} onClick={() => void refetch()}>{isFetching ? 'Trying again…' : 'Try again'}</button>
         </div>
       )}
       {!isError && tags?.length === 0 && (
-        <div className="card p-8 text-center">
+        <div className="card p-6 text-center">
           <p className="font-semibold">No hashtags yet #️⃣</p>
           <p className="mt-1 text-sm text-zinc-500">Add a #hashtag to a public post and it will show up here.</p>
         </div>
@@ -90,6 +92,7 @@ export function TrendingPage() {
 
 /** All recent posts carrying one hashtag (round 8). */
 export function TagPage() {
+  const blockedIds = useBlockedIds()
   const { tag: rawTag } = useParams<{ tag: string }>()
   const tag = (rawTag ?? '').toLowerCase()
 
@@ -101,15 +104,24 @@ export function TagPage() {
       // #rifav never pulls in posts that only use #rifavapp.
       const safeTag = tag.replace(/[\\%_]/g, '\\$&')
       const { data, error } = await supabase.from('posts').select(POST_SELECT)
+        .eq('visibility', 'public')
         .neq('kind', 'repost')
         .is('group_id', null)
+        .lte('published_at', new Date().toISOString())
         .ilike('content', `%#${safeTag}%`)
         .order('published_at', { ascending: false })
-        .limit(50)
+        .limit(200)
       if (error) throw error
-      return ((data ?? []) as unknown as PostWithAuthor[]).filter((p) => hasHashtag(p.content ?? '', tag))
+      const rows = (data ?? []) as unknown as PostWithAuthor[]
+      return {
+        posts: rows.filter((p) => hasHashtag(p.content ?? '', tag)),
+        // Server pre-filter hit its cap: the real total may be higher.
+        capped: rows.length >= 200,
+      }
     },
   })
+  // Filter at render: the block list may arrive after the posts query.
+  const visiblePosts = posts?.posts.filter((post) => !blockedIds.has(post.author_id))
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
@@ -120,8 +132,8 @@ export function TagPage() {
         </h1>
         <p className="mt-1 text-sm text-zinc-500">
           <Link to="/trending" className="font-medium text-brand-violet hover:underline">← All trending hashtags</Link>
-          {posts && posts.length > 0 && (
-            <span> · {posts.length.toLocaleString()}{posts.length >= 50 ? '+' : ''} {posts.length === 1 ? 'post' : 'posts'}</span>
+          {visiblePosts && visiblePosts.length > 0 && (
+            <span> · {visiblePosts.length.toLocaleString()}{posts?.capped ? '+' : ''} {visiblePosts.length === 1 && !posts?.capped ? 'post' : 'posts'}</span>
           )}
         </p>
       </div>
@@ -138,18 +150,18 @@ export function TagPage() {
         </div>
       )}
       {!tag && (
-        <div className="card p-8 text-center">
+        <div className="card p-6 text-center">
           <p className="font-semibold">No hashtag given</p>
           <p className="mt-1 text-sm text-zinc-500">Pick a hashtag from Trending to see its posts.</p>
         </div>
       )}
-      {!isError && tag && posts?.length === 0 && (
-        <div className="card p-8 text-center">
+      {!isError && tag && visiblePosts?.length === 0 && (
+        <div className="card p-6 text-center">
           <p className="font-semibold break-all">No posts with #{tag} yet</p>
           <p className="mt-1 text-sm text-zinc-500">Be the first to use this hashtag in a post.</p>
         </div>
       )}
-      {posts?.map((post) => <PostCard key={post.id} post={post} />)}
+      {visiblePosts?.map((post) => <PostCard key={post.id} post={post} />)}
     </div>
   )
 }

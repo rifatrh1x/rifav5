@@ -12,7 +12,10 @@ export function useBlockedIds(): Set<string> {
     queryKey: ['blocked-ids', user?.id],
     enabled: !!user,
     queryFn: async () => {
-      const { data } = await supabase.from('blocks').select('blocked_id').eq('blocker_id', user!.id)
+      const { data, error } = await supabase.from('blocks').select('blocked_id').eq('blocker_id', user!.id)
+      // Throw so React Query retries: silently returning [] would show
+      // blocked users' content as if nobody was blocked.
+      if (error) throw error
       return ((data ?? []) as { blocked_id: string }[]).map((r) => r.blocked_id)
     },
   })

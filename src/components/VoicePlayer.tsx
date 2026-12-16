@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pause, Play } from 'lucide-react'
+import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
 
 const BAR_COUNT = 56
 
@@ -68,6 +69,13 @@ export default function VoicePlayer({ src, durationHint, variant = 'default' }: 
   const [duration, setDuration] = useState(durationHint ?? 0)
   const [peaks, setPeaks] = useState<number[]>(() => fallbackPeaks(src))
 
+  // Voice notes share the single-playback registry with music: starting
+  // one pauses any song/other voice note, and vice versa.
+  useEffect(() => () => {
+    audioRef.current?.pause()
+    releaseMusicPlayback(audioRef.current)
+  }, [])
+
   useEffect(() => {
     let cancelled = false
     void decodePeaks(src).then((real) => {
@@ -81,8 +89,11 @@ export default function VoicePlayer({ src, durationHint, variant = 'default' }: 
   function toggle() {
     const audio = audioRef.current
     if (!audio) return
-    if (playing) audio.pause()
-    else void audio.play().catch(() => undefined)
+    if (playing) { audio.pause(); releaseMusicPlayback(audio) }
+    else {
+      claimMusicPlayback(audio, () => setPlaying(false))
+      void audio.play().catch(() => { releaseMusicPlayback(audio); setPlaying(false) })
+    }
   }
 
   function seek(e: React.MouseEvent<HTMLDivElement>) {
@@ -104,7 +115,7 @@ export default function VoicePlayer({ src, durationHint, variant = 'default' }: 
         preload="metadata"
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
-        onEnded={() => { setPlaying(false); setCurrent(0) }}
+        onEnded={(e) => { releaseMusicPlayback(e.currentTarget); setPlaying(false); setCurrent(0) }}
         onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
       />

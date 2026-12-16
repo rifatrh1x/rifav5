@@ -81,6 +81,8 @@ export async function publishSong(opts: {
   coverFile?: File | null
 }): Promise<CommunityTrack> {
   const ext = opts.audioFile.name.split('.').pop()?.toLowerCase() ?? 'mp3'
+  if (!['mp3', 'm4a', 'wav'].includes(ext)) throw new Error('Please choose an MP3, M4A or WAV song file.')
+  if (opts.audioFile.size > 25 * 1024 * 1024) throw new Error('That song file is over 25 MB — please choose a smaller file.')
   const { url: audioUrl } = await uploadToBucket('music', opts.userId, opts.audioFile, ext)
   let coverUrl: string | null = null
   if (opts.coverFile) {

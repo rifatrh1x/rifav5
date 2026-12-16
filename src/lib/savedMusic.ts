@@ -59,6 +59,9 @@ export function useSavedMusic() {
     toggling: toggleMutation.isPending,
     toggle: (track: MusicRef) => {
       if (!requireAuth()) return
+      // Double-tap guard: a second toggle while the first is in flight
+      // used the stale saved list and could re-insert instead of unsaving.
+      if (toggleMutation.isPending) return
       toggleMutation.mutate(track)
     },
   }

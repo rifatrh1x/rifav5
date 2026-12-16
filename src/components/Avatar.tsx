@@ -32,6 +32,7 @@ export default function Avatar({
   }
   return (
     <div
+      role="img"
       aria-label={`${name}'s avatar`}
       className={`${SIZES[size]} ${ringCls} flex shrink-0 items-center justify-center rounded-full bg-brand-gradient font-bold text-white`}
     >

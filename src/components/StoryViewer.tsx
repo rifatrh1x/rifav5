@@ -12,8 +12,10 @@ import type { Profile, Story, StoryCommentWithAuthor } from '../types/database'
 import Avatar from './Avatar'
 import MusicSticker from './MusicSticker'
 import ReportDialog from './ReportDialog'
-import { blockUser } from '../lib/moderation'
+import { blockUser, useBlockedIds } from '../lib/moderation'
+import { useConfirm } from './ConfirmDialog'
 import { StoryHighlightAction } from './StoryHighlights'
+import { storyTextStyle } from '../lib/storyText'
 
 interface ViewerRow { viewer_id: string; viewed_at: string; viewer: Profile | null }
 type Panel = 'none' | 'activity' | 'comments' | 'more'
@@ -39,8 +41,13 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
 }) {
   // One ring per person: all their stories play in order here, with a
   // progress segment each (Instagram). Tap right/left to move.
-  const list = stories && stories.length > 0 ? stories : [firstStory]
-  const [index, setIndex] = useState(() => Math.max(0, list.findIndex((x) => x.id === firstStory.id)))
+  const baseList = stories && stories.length > 0 ? stories : [firstStory]
+  // Deleted in this session: removed locally at once so Back cannot
+  // return to a story that no longer exists (the prop list is stale
+  // until the parent refetches).
+  const [deletedIds, setDeletedIds] = useState<ReadonlySet<string>>(new Set())
+  const list = baseList.filter((x) => !deletedIds.has(x.id))
+  const [index, setIndex] = useState(() => Math.max(0, baseList.findIndex((x) => x.id === firstStory.id)))
   const story = list[Math.min(index, list.length - 1)]
   const goNext = () => { if (index < list.length - 1) setIndex(index + 1); else onClose() }
   const goPrev = () => { if (index > 0) setIndex(index - 1) }
@@ -54,23 +61,32 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [portrait, setPortrait] = useState(true)
+  const [duration, setDuration] = useState(5)
+  const videoRef = useRef<HTMLVideoElement>(null)
   const [held, setHeld] = useState(false)
   const [focused, setFocused] = useState(false)
   const [reporting, setReporting] = useState(false)
+  const [audioSheetOpen, setAudioSheetOpen] = useState(false)
+  const [highlightSheetOpen, setHighlightSheetOpen] = useState(false)
+  const [brokenMediaId, setBrokenMediaId] = useState<string | null>(null)
+  const blockedIds = useBlockedIds()
+  const { ask, confirmDialog } = useConfirm()
   const [confirmDelete, setConfirmDelete] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  const paused = held || focused || panel !== 'none' || reporting || confirmDelete
+  const elapsedRef = useRef(0)
+  const progressRef = useRef<HTMLSpanElement>(null)
+  const paused = held || focused || panel !== 'none' || reporting || confirmDelete || audioSheetOpen || highlightSheetOpen
 
-  const { data: likes } = useQuery({
+  const { data: likes, isError: likesError } = useQuery({
     queryKey: ['story-likes', story.id, user?.id],
     queryFn: async () => {
-      const { data } = await supabase.from('story_likes').select('user_id').eq('story_id', story.id)
+      const { data, error: err } = await supabase.from('story_likes').select('user_id').eq('story_id', story.id)
+      if (err) throw err
       const rows = (data ?? []) as unknown as { user_id: string }[]
       return { count: rows.length, mine: !!user && rows.some((r) => r.user_id === user.id), ids: new Set(rows.map((r) => r.user_id)) }
     },
   })
-  const { data: comments } = useQuery({
+  const { data: comments, isError: commentsError, refetch: refetchComments } = useQuery({
     queryKey: ['story-comments', story.id],
     queryFn: async () => {
       const { data, error: err } = await supabase.from('story_comments')
@@ -80,7 +96,7 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
       return (data ?? []) as unknown as StoryCommentWithAuthor[]
     },
   })
-  const { data: viewers } = useQuery({
+  const { data: viewers, isError: viewersError, refetch: refetchViewers } = useQuery({
     queryKey: ['story-viewers', story.id], enabled: isOwn,
     queryFn: async () => {
       const { data, error: err } = await supabase.from('story_views')
@@ -90,10 +106,13 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
       return (data ?? []) as unknown as ViewerRow[]
     },
   })
-  const viewCount = isOwn && viewers ? viewers.length : story.view_count
+  // Viewers list is capped at 200 rows; never let it shrink the real count.
+  const viewCount = isOwn && viewers ? Math.max(story.view_count, viewers.length) : story.view_count
 
   useEffect(() => {
-    setPanel('none'); setReply(''); setError(null); setConfirmDelete(false); setPortrait(true)
+    setPanel('none'); setReply(''); setError(null); setConfirmDelete(false); setDuration(5)
+    setAudioSheetOpen(false); setHeld(false); setFocused(false)
+    elapsedRef.current = 0
     if (user && story.author_id !== user.id) {
       void supabase.from('story_views').upsert({ story_id: story.id, viewer_id: user.id })
     }
@@ -113,19 +132,72 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
   }, [story.id, queryClient])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') (panel !== 'none' ? setPanel('none') : onClose()) }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        // Close only the top layer, not the whole viewer.
+        if (audioSheetOpen || highlightSheetOpen) return // that sheet's own Escape closes it
+        else if (reporting) setReporting(false)
+        else if (confirmDelete) setConfirmDelete(false)
+        else if (panel !== 'none') setPanel('none')
+        else onClose()
+        return
+      }
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      if (panel !== 'none' || reporting || confirmDelete || highlightSheetOpen) return
+      if (e.key === 'ArrowRight') goNext()
+      if (e.key === 'ArrowLeft') goPrev()
+    }
     window.addEventListener('keydown', onKey)
-    const prev = document.body.style.overflow
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
-    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
-  }, [onClose, panel])
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+    }
+  }, [onClose, panel, reporting, confirmDelete, audioSheetOpen, highlightSheetOpen, index, list.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Instagram auto-advance: 5s, paused while holding/typing/panel open.
+  // Instagram auto-advance: 5s (video length for videos), paused while
+  // holding/typing/panel open. Elapsed time is tracked across pauses so
+  // the progress bar and the advance timer stay in sync — previously
+  // releasing a hold restarted the full 5s timer while the bar resumed
+  // where it left off, leaving a finished bar on a story that stayed.
   useEffect(() => {
+    const paint = () => {
+      if (progressRef.current) {
+        progressRef.current.style.width = `${Math.min(100, (elapsedRef.current / duration) * 100)}%`
+      }
+    }
+    paint()
     if (paused) return
-    const t = window.setTimeout(goNext, 5000)
-    return () => window.clearTimeout(t)
-  }, [paused, story.id, index]) // eslint-disable-line react-hooks/exhaustive-deps
+    const startedAt = performance.now()
+    const remaining = Math.max(0.2, duration - elapsedRef.current)
+    const t = window.setTimeout(goNext, remaining * 1000)
+    let raf = 0
+    const tick = () => {
+      const done = elapsedRef.current + (performance.now() - startedAt) / 1000
+      if (progressRef.current) progressRef.current.style.width = `${Math.min(100, (done / duration) * 100)}%`
+      raf = window.requestAnimationFrame(tick)
+    }
+    raf = window.requestAnimationFrame(tick)
+    return () => {
+      window.clearTimeout(t)
+      window.cancelAnimationFrame(raf)
+      elapsedRef.current += (performance.now() - startedAt) / 1000
+      paint()
+    }
+  }, [paused, story.id, index, duration]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const isVideo = !!story.media_url && (story.media_type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(story.media_url))
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    if (paused) v.pause()
+    else void v.play().catch(() => { v.muted = true; void v.play().catch(() => undefined) })
+  }, [paused, story.id])
 
   async function toggleLike() {
     if (!requireAuth() || !user || busy) return
@@ -151,8 +223,12 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
     void queryClient.invalidateQueries({ queryKey: ['story-comments', story.id] })
   }
 
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null)
   async function deleteComment(id: string) {
+    if (deletingCommentId) return
+    setDeletingCommentId(id)
     const { error: err } = await supabase.from('story_comments').delete().eq('id', id)
+    setDeletingCommentId(null)
     if (err) { setError(err.message); return }
     void queryClient.invalidateQueries({ queryKey: ['story-comments', story.id] })
   }
@@ -162,7 +238,11 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
     try {
       if (navigator.share) await navigator.share({ title: `${author?.display_name ?? 'Rifav'} on Rifav`, url })
       else { await navigator.clipboard.writeText(url); setNotice('Link copied') }
-    } catch { /* user cancelled share sheet */ }
+    } catch (err) {
+      // AbortError = user cancelled the share sheet; anything else
+      // (clipboard denied) should not fail silently.
+      if (!(err instanceof DOMException && err.name === 'AbortError')) setNotice('Could not copy the link')
+    }
     window.setTimeout(() => setNotice(null), 2500)
   }
 
@@ -170,14 +250,20 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
     if (!story.media_url) { setNotice('Nothing to download'); return }
     try {
       const res = await fetch(story.media_url)
+      if (!res.ok) throw new Error(`download-${res.status}`)
       const blob = await res.blob()
       const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob); a.download = 'rifav-story.jpg'; a.click()
+      a.href = URL.createObjectURL(blob); a.download = isVideo ? 'rifav-story.mp4' : 'rifav-story.jpg'; a.click()
       window.setTimeout(() => URL.revokeObjectURL(a.href), 4000)
     } catch { window.open(story.media_url, '_blank') }
   }
   async function blockAuthor() {
     if (!requireAuth() || !user || !author) return
+    if (!(await ask({
+      title: `Block @${author.username}?`,
+      message: 'Their posts and stories will be hidden from you.',
+      confirmLabel: 'Block', danger: true,
+    }))) return
     const err = await blockUser(user.id, author.id)
     if (err) { setError(err); return }
     void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
@@ -188,16 +274,24 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
     inputRef.current?.focus()
   }
 
+  const [deletingStory, setDeletingStory] = useState(false)
   async function deleteStory() {
+    if (deletingStory) return
+    setDeletingStory(true)
     const { error: err } = await supabase.from('stories').delete().eq('id', story.id).eq('author_id', user!.id)
+    setDeletingStory(false)
     if (err) { setError(err.message); setConfirmDelete(false); return }
     void queryClient.invalidateQueries({ queryKey: ['stories'] })
     void queryClient.invalidateQueries({ queryKey: ['my-stories'] })
     void queryClient.invalidateQueries({ queryKey: ['own-story'] })
-    if (list.length > 1) { setConfirmDelete(false); goNext() } else onClose()
+    if (list.length <= 1) { onClose(); return }
+    setConfirmDelete(false)
+    setDeletedIds((prev) => new Set(prev).add(story.id))
+    // Next story slides into this index; deleting the last one steps back.
+    if (index >= list.length - 1) setIndex(list.length - 2)
   }
 
-  const hasImage = story.media_type === 'image' && !!story.media_url
+  const hasImage = !isVideo && story.media_type === 'image' && !!story.media_url
   const barBtn = 'flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white transition active:scale-95'
   const barLabel = 'w-full truncate text-center text-[11px] font-medium leading-none'
 
@@ -209,13 +303,18 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
         <div className="px-4 pt-3">
           <div className="flex items-center gap-5 text-sm font-semibold">
             <span className="flex items-center gap-1.5"><Eye className="h-5 w-5" /> {viewCount} views</span>
-            <span className="flex items-center gap-1.5"><Heart className="h-5 w-5 fill-red-500 text-red-500" /> {likes?.count ?? 0}</span>
+            <span className="flex items-center gap-1.5"><Heart className="h-5 w-5 fill-red-500 text-red-500" /> {likesError ? '—' : likes?.count ?? 0}</span>
             <button type="button" className="flex items-center gap-1.5" onClick={() => setPanel('comments')}>
               <MessageCircle className="h-5 w-5" /> {comments?.length ?? 0} comments
             </button>
           </div>
           <div className="mt-3 divide-y divide-white/10">
-            {viewers?.length === 0 && <p className="py-4 text-sm text-white/60">No views yet.</p>}
+            {viewersError && (
+              <p className="py-4 text-sm text-white/70">Views couldn't load.{' '}
+                <button type="button" className="font-semibold underline" onClick={() => void refetchViewers()}>Retry</button>
+              </p>
+            )}
+            {!viewersError && viewers?.length === 0 && <p className="py-4 text-sm text-white/60">No views yet.</p>}
             {viewers?.map((v) => (
               <div key={v.viewer_id} className="flex items-center gap-3 py-2.5">
                 {v.viewer && <Avatar profile={v.viewer} size="sm" />}
@@ -231,16 +330,24 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
       )}
       {panel === 'comments' && (
         <div className="px-4 pt-3">
-          <p className="text-sm font-bold">Comments · {comments?.length ?? 0}</p>
+          <p className="text-sm font-bold">Comments{commentsError ? '' : ` · ${comments?.length ?? 0}`}</p>
           <div className="mt-2 space-y-3">
-            {comments?.length === 0 && <p className="py-2 text-sm text-white/60">No comments yet — say something kind.</p>}
-            {comments?.map((c) => (
+            {commentsError && (
+              <p className="py-2 text-sm text-white/70">Comments couldn't load.{' '}
+                <button type="button" className="font-semibold underline" onClick={() => void refetchComments()}>Retry</button>
+              </p>
+            )}
+            {!commentsError && (comments ?? []).filter((c) => c.author && (c.user_id === user?.id || !blockedIds.has(c.user_id))).length === 0 && (
+              <p className="py-2 text-sm text-white/60">No comments yet — say something kind.</p>
+            )}
+            {(comments ?? []).filter((c) => c.author && (c.user_id === user?.id || !blockedIds.has(c.user_id))).map((c) => (
               <div key={c.id} className="flex items-start gap-2.5">
                 <Avatar profile={c.author} size="xs" />
                 <p className="min-w-0 flex-1 text-sm leading-snug"><strong>{c.author.display_name}</strong>{' '}
                   <span className="text-white/85">{c.content}</span></p>
                 {(user?.id === c.user_id || isOwn) && (
-                  <button type="button" aria-label="Delete comment" className="shrink-0 rounded-full bg-white/10 p-1.5"
+                  <button type="button" aria-label="Delete comment" disabled={deletingCommentId === c.id}
+                    className="shrink-0 rounded-full bg-white/10 p-1.5 disabled:opacity-50"
                     onClick={() => void deleteComment(c.id)}><Trash2 className="h-3.5 w-3.5" /></button>
                 )}
               </div>
@@ -250,7 +357,7 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
       )}
       {panel === 'more' && (
         <div className="pt-2">
-          {isOwn && <StoryHighlightAction key={story.id} story={story} variant="menu" />}
+          {isOwn && <StoryHighlightAction key={story.id} story={story} variant="menu" onOpenChange={setHighlightSheetOpen} />}
           <button type="button" className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-[15px] font-medium hover:bg-white/10"
             onClick={() => setPanel('comments')}>
             <MessageCircle className="h-5 w-5" /> Comments ({comments?.length ?? 0})
@@ -288,7 +395,6 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-black"
       role="dialog" aria-modal="true" aria-label={isOwn ? 'Your story' : `${author?.display_name ?? 'Story'} story`}>
-      <style>{`@keyframes ig-story-progress{from{width:0%}to{width:100%}}`}</style>
       <div className="relative flex h-dvh w-full min-w-0 flex-col bg-black sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)]">
         {/* Story media — rounded like Instagram, black bar below */}
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-[1.4rem]"
@@ -301,14 +407,36 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
             const r = e.currentTarget.getBoundingClientRect()
             if (e.clientX - r.left < r.width / 3) goPrev(); else goNext()
           }}
-          onPointerLeave={() => { setHeld(false); tapRef.current = null }}>
-          {hasImage && (<>
-            {!portrait && <img src={story.media_url!} alt="" aria-hidden decoding="async"
-              className="absolute inset-0 h-full w-full scale-110 object-cover brightness-75 blur-2xl saturate-150" />}
-            <img src={story.media_url!} alt="" decoding="async" draggable={false}
-              onLoad={(e) => setPortrait(e.currentTarget.naturalHeight >= e.currentTarget.naturalWidth)}
-              className={`absolute inset-0 h-full w-full ${portrait ? 'object-cover' : 'object-contain'}`} />
-          </>)}
+          onPointerLeave={() => { setHeld(false); tapRef.current = null }}
+          onPointerCancel={() => { setHeld(false); tapRef.current = null }}>
+          {isVideo && (
+            <video ref={videoRef} key={story.id} src={story.media_url!} autoPlay loop playsInline
+              muted={!!story.music_url}
+              onError={() => setBrokenMediaId(story.id)}
+              onLoadedMetadata={(e) => {
+                const d = e.currentTarget.duration
+                if (Number.isFinite(d) && d > 0) setDuration(Math.min(30, Math.max(3, d)))
+              }}
+              className="absolute inset-0 h-full w-full object-cover" aria-label="Story video" />
+          )}
+          {hasImage && (
+            // Photo fills the full 9:16 stage, exactly like the editor
+            // preview — no landscape band, no blurred fill (Instagram).
+            brokenMediaId === story.id ? (
+              <span className="absolute inset-0 flex items-center justify-center px-8 text-center text-sm font-medium text-white/85">
+                This photo couldn't load
+              </span>
+            ) : (
+              <img src={story.media_url!} alt="" decoding="async" draggable={false}
+                onError={() => setBrokenMediaId(story.id)}
+                className="absolute inset-0 h-full w-full object-cover" />
+            )
+          )}
+          {isVideo && brokenMediaId === story.id && (
+            <span className="absolute inset-0 flex items-center justify-center px-8 text-center text-sm font-medium text-white/85">
+              This video couldn't load
+            </span>
+          )}
           <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/55 to-transparent" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-black/55 to-transparent" />
 
@@ -316,10 +444,9 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
           <div className="absolute inset-x-2.5 top-[max(0.6rem,env(safe-area-inset-top))] flex gap-1" aria-hidden>
             {list.map((x, i) => (
               <span key={x.id} className="h-[2.5px] flex-1 overflow-hidden rounded-full bg-white/40">
-                {i < index && <span className="block h-full w-full bg-white" />}
-                {i === index && (
-                  <span key={story.id} className="block h-full bg-white"
-                    style={{ animation: 'ig-story-progress 5s linear forwards', animationPlayState: paused ? 'paused' : 'running' }} />
+                {i < Math.min(index, list.length - 1) && <span className="block h-full w-full bg-white" />}
+                {i === Math.min(index, list.length - 1) && (
+                  <span key={story.id} ref={progressRef} className="block h-full bg-white" style={{ width: '0%' }} />
                 )}
               </span>
             ))}
@@ -350,13 +477,14 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
             }} onPointerDown={(e) => e.stopPropagation()}>
               <MusicSticker key={story.id} url={story.music_url} title={story.music_title ?? 'Music'}
                 artist={story.music_artist ?? 'Rifav Beats'} coverUrl={story.music_cover_url}
-                startSec={story.music_start_sec ?? 0} volume={story.music_volume ?? 0.8} dark autoPlay />
+                startSec={story.music_start_sec ?? 0} volume={story.music_volume ?? 0.8} dark autoPlay
+                paused={paused} onSheetChange={setAudioSheetOpen} />
             </div>
           )}
 
           {story.text_content && (
-            <p className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 break-words text-center text-xl font-bold text-white drop-shadow"
-              style={{ left: `${story.text_pos_x ?? 50}%`, top: `${story.text_pos_y ?? 82}%` }}>{story.text_content}</p>
+            <p className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 break-words text-center text-xl"
+              style={{ left: `${story.text_pos_x ?? 50}%`, top: `${story.text_pos_y ?? 82}%`, ...storyTextStyle(story.text_color, story.text_font) }}>{story.text_content}</p>
           )}
           {(error || notice) && (
             <p role="alert" className="absolute inset-x-4 bottom-20 rounded-full bg-black/70 px-3 py-1.5 text-center text-xs font-medium text-white">
@@ -372,8 +500,8 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
               maxLength={500} aria-label={isOwn ? 'Say something' : `Reply to ${author?.display_name ?? 'story'}`}
               placeholder={isOwn ? 'Say something…' : `Reply to ${author?.username ?? 'story'}…`}
               className={isOwn
-                ? 'min-h-11 min-w-0 flex-1 bg-transparent px-1 text-[15px] text-white placeholder:text-white/85 focus:outline-none'
-                : 'min-h-11 min-w-0 flex-1 rounded-full border border-white/60 bg-black/25 px-4 text-[15px] text-white placeholder:text-white/85 backdrop-blur-sm focus:outline-none'} />
+                ? 'min-h-11 min-w-0 flex-1 bg-transparent px-1 text-base text-white placeholder:text-white/85 focus:outline-none'
+                : 'min-h-11 min-w-0 flex-1 rounded-full border border-white/60 bg-black/25 px-4 text-base text-white placeholder:text-white/85 backdrop-blur-sm focus:outline-none'} />
             {reply.trim() && (
               <button type="submit" aria-label="Send" disabled={busy}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition active:scale-90 disabled:opacity-50">
@@ -436,18 +564,20 @@ export default function StoryViewer({ story: firstStory, stories, author, onClos
             <div className="w-full max-w-xs rounded-3xl bg-white p-4 text-center shadow-soft dark:bg-zinc-900">
               <p className="font-bold">Delete this story?</p>
               <div className="mt-4 flex gap-2">
-                <button type="button" className="btn-ghost flex-1" onClick={() => setConfirmDelete(false)}>Cancel</button>
-                <button type="button" className="flex-1 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white"
-                  onClick={() => void deleteStory()}>Delete</button>
+                <button type="button" className="btn-ghost flex-1" disabled={deletingStory} onClick={() => setConfirmDelete(false)}>Cancel</button>
+                <button type="button" disabled={deletingStory}
+                  className="flex-1 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+                  onClick={() => void deleteStory()}>{deletingStory ? 'Deleting…' : 'Delete'}</button>
               </div>
             </div>
           </div>
         )}
       </div>
       {reporting && author && (
-        <ReportDialog target={{ reportedUserId: author.id }} label={`@${author.username}`}
+        <ReportDialog target={{ reportedUserId: author.id, storyId: story.id }} label="story"
           onClose={() => setReporting(false)} />
       )}
+      {confirmDialog}
     </div>,
     document.body,
   )

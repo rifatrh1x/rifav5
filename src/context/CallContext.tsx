@@ -3,6 +3,7 @@ import {
 } from 'react'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
+import { stopMusicPlayback } from '../lib/musicPlayback'
 import { useAuth } from './AuthContext'
 import {
   ICE_SERVERS, RING_TIMEOUT_MS, getCallMedia, getCameraTrack, mediaErrorMessage, ringtone,
@@ -156,6 +157,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const setPhaseBoth = useCallback((p: CallPhase) => {
     phaseRef.current = p
     setPhase(p)
+    // A ringing call must not fight a song/voice note for the speaker.
+    if (p === 'incoming' || p === 'outgoing') stopMusicPlayback()
   }, [])
 
   /** kind = video while either side's camera is on (once connected). */
@@ -430,7 +433,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [finish, flushIce, negotiate, setPhaseBoth, signal, syncKind])
 
   const startCall = useCallback(async (target: CallPeer, callKind: CallKind) => {
-    if (!user || !profile || (phaseRef.current !== 'idle' && phaseRef.current !== 'ended')) return
+    if (!user || (phaseRef.current !== 'idle' && phaseRef.current !== 'ended')) return
+    if (!profile) {
+      peerRef.current = target
+      setPeer(target)
+      finish('Your profile is still loading — try the call again in a moment.')
+      return
+    }
     if (target.id === user.id) return
     peerRef.current = target
     setPeer(target)
@@ -667,7 +676,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (!payload.callId || !payload.from) return
       if (callIdRef.current === payload.callId) return
       if (phaseRef.current !== 'idle' && phaseRef.current !== 'ended') {
-        // Already in a call — auto-decline as busy.
+        // Already in a 1-to-1 call — auto-decline as busy. (Groups are chat only.)
         void updateCallRow(payload.callId, { status: 'busy', ended_at: new Date().toISOString() })
         void sendToUser(payload.from.id, 'busy', { callId: payload.callId })
         return

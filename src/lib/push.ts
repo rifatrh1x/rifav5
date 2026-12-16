@@ -66,7 +66,12 @@ export async function enablePush(userId: string): Promise<EnablePushResult> {
     return { ok: false, message: 'Push notifications are not supported in this browser.' }
   }
 
-  const permission = await Notification.requestPermission()
+  let permission: NotificationPermission
+  try {
+    permission = await Notification.requestPermission()
+  } catch {
+    return { ok: false, message: 'Notification permission could not be requested in this browser.' }
+  }
   if (permission !== 'granted') {
     return { ok: false, message: 'Notification permission was not granted. You can allow it later in your browser settings.' }
   }
@@ -106,16 +111,19 @@ export async function enablePush(userId: string): Promise<EnablePushResult> {
 }
 
 /** Remove this device's push subscription, if any. */
-export async function disablePush(userId: string): Promise<void> {
+export async function disablePush(userId: string): Promise<boolean> {
   try {
     const registration = await navigator.serviceWorker.ready
     const subscription = await registration.pushManager.getSubscription()
     if (subscription) {
-      await supabase.from('push_subscriptions').delete().eq('endpoint', subscription.endpoint).eq('user_id', userId)
+      const { error } = await supabase.from('push_subscriptions')
+        .delete().eq('endpoint', subscription.endpoint).eq('user_id', userId)
+      if (error) return false
       await subscription.unsubscribe()
     }
+    return true
   } catch {
-    // Best effort — a stale row is cleaned up by the sender when it gets a 410.
+    return false
   }
 }
 

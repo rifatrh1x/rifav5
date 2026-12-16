@@ -1,13 +1,11 @@
 import { useEffect, useState, type FormEvent, useRef} from 'react'
-import { createPortal } from 'react-dom'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, CalendarDays, Camera, Check, Globe, Info, Lock, MessageCircle, Pencil, Phone, Plus, Search, Shield, UserMinus, UserPlus, Users, Video, X } from 'lucide-react'
+import { Ban, CalendarDays, Camera, Check, Globe, Info, Lock, MessageCircle, Pencil, Plus, Shield, UserMinus, UserPlus, Users, X } from 'lucide-react'
 import { compressImage, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
-import { MAX_GROUP_CALL, useGroupCall } from '../context/GroupCallContext'
-import { peerFromProfile } from '../lib/calls'
+import { sanitizeSearchQuery } from '../lib/text'
 import { POST_SELECT, type Group, type GroupRole, type PostWithAuthor, type Profile } from '../types/database'
 
 interface MemberRow {
@@ -27,6 +25,8 @@ import PostComposer from '../components/PostComposer'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 import { ListSkeleton } from '../components/Skeletons'
+import ReportDialog from '../components/ReportDialog'
+import { useConfirm } from '../components/ConfirmDialog'
 
 function slugify(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'group'
@@ -38,6 +38,11 @@ export default function Groups() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [selected, setSelected] = useState<Group | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const selectGroup = (group: Group | null) => {
+    setSelected(group)
+    setSearchParams(group ? { group: group.id } : {}, { replace: !group })
+  }
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -54,6 +59,7 @@ export default function Groups() {
   }
   const [inviteQuery, setInviteQuery] = useState('')
   const [inviteFeedback, setInviteFeedback] = useState<string | null>(null)
+  const [inviteFeedbackIsError, setInviteFeedbackIsError] = useState(false)
   const [invitingId, setInvitingId] = useState<string | null>(null)
   // Group cover photo (create form) + admin edit-group form.
   const [coverFile, setCoverFile] = useState<File | null>(null)
@@ -70,16 +76,13 @@ export default function Groups() {
   const [removeCover, setRemoveCover] = useState(false)
   const [savingGroup, setSavingGroup] = useState(false)
   const [showAllMembers, setShowAllMembers] = useState(false)
-  // Group-call invite picker. A group call holds MAX_GROUP_CALL (5)
-  // people TOTAL including the caller, so at most 4 members can be
-  // invited — the picker enforces that instead of ringing everyone.
-  const { startGroupCall, phase: groupCallPhase } = useGroupCall()
-  const [callPicker, setCallPicker] = useState<'voice' | 'video' | null>(null)
-  const [callSelection, setCallSelection] = useState<ReadonlySet<string>>(new Set())
-  const [callSearch, setCallSearch] = useState('')
   const [groupTab, setGroupTab] = useState<'discussion' | 'about' | 'members'>('discussion')
+  const [showReport, setShowReport] = useState(false)
+  const { ask, confirmDialog } = useConfirm()
+  useEffect(() => () => { if (coverPreview) URL.revokeObjectURL(coverPreview) }, [coverPreview])
+  useEffect(() => () => { if (editCoverPreview) URL.revokeObjectURL(editCoverPreview) }, [editCoverPreview])
   // reset per-group UI state when switching groups (stale edit form bug)
-  useEffect(() => { setEditingGroup(false); setInviteQuery(''); setShowAllMembers(false); setGroupTab('discussion'); setCallPicker(null); setCallSelection(new Set()); setCallSearch('') }, [selected?.id])
+  useEffect(() => { setEditingGroup(false); setInviteQuery(''); setShowAllMembers(false); setGroupTab('discussion'); setShowReport(false); setInviteFeedback(null) }, [selected?.id])
 
   const { data: groups, isLoading, isError: groupsError, refetch: refetchGroups } = useQuery({
     queryKey: ['groups'],
@@ -91,14 +94,38 @@ export default function Groups() {
     },
   })
 
+  // A ?group=<id> deep link (e.g. from Search) for a group outside the
+  // top-50 list used to silently land on the list with no explanation.
+  const wantedGroupId = searchParams.get('group')
+  const { data: deepLinkedGroup, isError: deepLinkError } = useQuery({
+    queryKey: ['group-by-id', wantedGroupId],
+    enabled: !!wantedGroupId && !!groups && !groups.some((g) => g.id === wantedGroupId),
+    queryFn: async () => {
+      const { data, error: err } = await supabase.from('groups').select('*')
+        .eq('id', wantedGroupId!).maybeSingle()
+      if (err) throw err
+      return (data as unknown as Group | null) ?? null
+    },
+  })
   useEffect(() => {
-    if (!selected || !groups) return
+    if (!groups) return
+    const wanted = searchParams.get('group')
+    if (!wanted) {
+      // Browser Back to the list URL must also leave the detail view.
+      if (selected) setSelected(null)
+      return
+    }
+    if (!selected || selected.id !== wanted) {
+      const found = groups.find((g) => g.id === wanted) ?? (deepLinkedGroup?.id === wanted ? deepLinkedGroup : undefined)
+      if (found) setSelected(found)
+      return
+    }
     const fresh = groups.find((g) => g.id === selected.id)
     if (fresh && fresh !== selected && !editingGroup) setSelected(fresh)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups])
+  }, [groups, searchParams, deepLinkedGroup])
 
-  const { data: myMemberships, isLoading: membershipsLoading } = useQuery({
+  const { data: myMemberships, isLoading: membershipsLoading, isError: membershipsError, refetch: refetchMemberships } = useQuery({
     queryKey: ['my-groups', user?.id],
     enabled: !!user,
     queryFn: async () => {
@@ -108,19 +135,20 @@ export default function Groups() {
     },
   })
 
-  const { data: groupPosts, isLoading: groupPostsLoading } = useQuery({
+  const { data: groupPosts, isLoading: groupPostsLoading, isError: groupPostsError, refetch: refetchGroupPosts } = useQuery({
     queryKey: ['group-posts', selected?.id],
     enabled: !!selected,
     queryFn: async () => {
       const { data, error: err } = await supabase.from('posts').select(POST_SELECT)
         .eq('group_id', selected!.id).neq('kind', 'repost')
+        .lte('published_at', new Date().toISOString())
         .order('published_at', { ascending: false }).limit(30)
       if (err) throw err
       return (data ?? []) as unknown as PostWithAuthor[]
     },
   })
 
-  const { data: members } = useQuery({
+  const { data: members, isLoading: membersLoading, isError: membersError, refetch: refetchMembers } = useQuery({
     queryKey: ['group-members', selected?.id],
     enabled: !!selected,
     queryFn: async () => {
@@ -128,20 +156,31 @@ export default function Groups() {
         .select('user_id, role, status, profile:profiles!group_members_user_id_fkey(*)')
         .eq('group_id', selected!.id).eq('status', 'member').limit(100)
       if (err) throw err
-      return ((data ?? []) as unknown as MemberRow[])
+      return ((data ?? []) as unknown as MemberRow[]).filter((m) => m.profile)
     },
   })
 
-  const { data: inviteCandidates } = useQuery({
+  const { data: inviteCandidates, isError: inviteSearchError } = useQuery({
     queryKey: ['group-invite-search', selected?.id, inviteQuery],
     enabled: !!user && !!selected && inviteQuery.trim().length >= 2,
     queryFn: async () => {
-      // Strip characters that would break the PostgREST or() filter.
-      const q = inviteQuery.trim().replace(/[,()%\\]/g, ' ')
-      const { data } = await supabase.from('profiles').select('*')
+      const q = sanitizeSearchQuery(inviteQuery)
+      if (q.length < 2) return [] as Profile[]
+      const { data, error: err } = await supabase.from('profiles').select('*')
         .or(`display_name.ilike.%${q}%,username.ilike.%${q}%`)
-        .neq('id', user!.id).limit(8)
-      return (data ?? []) as unknown as Profile[]
+        .neq('id', user!.id).limit(20)
+      if (err) throw err
+      const candidates = (data ?? []) as unknown as Profile[]
+      if (candidates.length === 0) return candidates
+      // Members list is capped at 100, so it can't be the only filter:
+      // ask the DB who already has any membership row (member, pending
+      // or banned) and drop them before the Invite button is shown.
+      const { data: existing, error: existingErr } = await supabase.from('group_members')
+        .select('user_id').eq('group_id', selected!.id)
+        .in('user_id', candidates.map((c) => c.id))
+      if (existingErr) throw existingErr
+      const taken = new Set(((existing ?? []) as { user_id: string }[]).map((r) => r.user_id))
+      return candidates.filter((c) => !taken.has(c.id)).slice(0, 8)
     },
   })
 
@@ -150,13 +189,46 @@ export default function Groups() {
 
   async function inviteToGroup(person: Profile) {
     if (!selected || invitingId) return
+    // Private groups: only moderators may add people directly — a plain
+    // member adding anyone bypassed the approval the privacy promises.
+    if (selected.privacy === 'private' && !canModerate) {
+      setInviteFeedbackIsError(true)
+      setInviteFeedback('This is a private group — only admins and moderators can add people.')
+      return
+    }
     setInvitingId(person.id)
     setInviteFeedback(null)
+    setInviteFeedbackIsError(false)
+    // Pending/banned people are not in the members list, so they looked
+    // invitable and the insert died on a duplicate-key error.
+    const { data: existing, error: existingErr } = await supabase.from('group_members')
+      .select('status').eq('group_id', selected.id).eq('user_id', person.id).maybeSingle()
+    if (existingErr) {
+      setInvitingId(null)
+      setInviteFeedbackIsError(true)
+      setInviteFeedback(`Could not invite ${person.display_name} — please try again.`)
+      return
+    }
+    if (existing) {
+      setInvitingId(null)
+      setInviteFeedbackIsError(true)
+      const st = (existing as { status: string }).status
+      setInviteFeedback(st === 'banned'
+        ? `${person.display_name} was banned from this group and cannot be re-added.`
+        : st === 'pending'
+          ? `${person.display_name} already has a pending join request.`
+          : `${person.display_name} is already a member.`)
+      return
+    }
     const { error: err } = await supabase.from('group_members').insert({
       group_id: selected.id, user_id: person.id, role: 'member', status: 'member',
     })
     setInvitingId(null)
-    if (err) { setInviteFeedback(`Could not invite ${person.display_name}: ${err.message}`); return }
+    if (err) {
+      setInviteFeedbackIsError(true)
+      setInviteFeedback(`Could not invite ${person.display_name}: ${err.message}`)
+      return
+    }
     setInviteFeedback(`${person.display_name} was added to ${selected.name} ✓`)
     invalidateGroup()
   }
@@ -180,17 +252,18 @@ export default function Groups() {
   // post ids — this used to fetch EVERY group_posts row in the group,
   // growing without bound as the group accumulated posts.
   const groupPostIds = (groupPosts ?? []).map((p) => p.id)
-  const { data: postStatuses } = useQuery({
+  const { data: postStatuses, isError: postStatusesError } = useQuery({
     queryKey: ['group-post-statuses', selected?.id, groupPostIds.join(',')],
     enabled: !!selected && groupPostIds.length > 0,
     queryFn: async () => {
-      const { data } = await supabase.from('group_posts').select('post_id, status')
+      const { data, error } = await supabase.from('group_posts').select('post_id, status')
         .eq('group_id', selected!.id).in('post_id', groupPostIds)
+      if (error) throw error
       return new Map(((data ?? []) as { post_id: string; status: string }[]).map((r) => [r.post_id, r.status]))
     },
   })
 
-  const { data: pendingPosts } = useQuery({
+  const { data: pendingPosts, isError: pendingError } = useQuery({
     queryKey: ['group-pending-posts', selected?.id],
     enabled: !!selected && canModerate,
     queryFn: async () => {
@@ -199,86 +272,33 @@ export default function Groups() {
         .eq('group_id', selected!.id).eq('status', 'pending')
         .order('created_at', { ascending: true })
       if (err) throw err
-      return ((data ?? []) as unknown as PendingPostRow[])
+      return ((data ?? []) as unknown as PendingPostRow[]).filter((r) => r.post?.author)
     },
   })
 
-  const { data: joinRequests } = useQuery({
+  const { data: joinRequests, isError: joinRequestsError } = useQuery({
     queryKey: ['group-join-requests', selected?.id],
     enabled: !!selected && canModerate,
     queryFn: async () => {
-      const { data } = await supabase.from('group_members')
+      const { data, error: err } = await supabase.from('group_members')
         .select('user_id, role, status, profile:profiles!group_members_user_id_fkey(*)')
         .eq('group_id', selected!.id).eq('status', 'pending').limit(100)
-      return ((data ?? []) as unknown as MemberRow[])
+      if (err) throw err
+      return ((data ?? []) as unknown as MemberRow[]).filter((m) => m.profile)
     },
   })
 
-  const { data: bannedMembers } = useQuery({
+  const { data: bannedMembers, isError: bannedError } = useQuery({
     queryKey: ['group-banned', selected?.id],
     enabled: !!selected && canAdmin,
     queryFn: async () => {
-      const { data } = await supabase.from('group_members')
+      const { data, error: err } = await supabase.from('group_members')
         .select('user_id, role, status, profile:profiles!group_members_user_id_fkey(*)')
         .eq('group_id', selected!.id).eq('status', 'banned').limit(100)
-      return ((data ?? []) as unknown as MemberRow[])
+      if (err) throw err
+      return ((data ?? []) as unknown as MemberRow[]).filter((m) => m.profile)
     },
   })
-
-  const callCandidates = (members ?? []).filter((m) => m.user_id !== user?.id)
-  const maxInvitees = MAX_GROUP_CALL - 1 // caller takes one of the 5 seats
-  const callSelectionFull = callSelection.size >= maxInvitees
-  const visibleCallCandidates = callCandidates.filter((m) => {
-    const q = callSearch.trim().toLowerCase()
-    return !q || m.profile.display_name.toLowerCase().includes(q) || m.profile.username.toLowerCase().includes(q)
-  })
-
-  function openCallPicker(kind: 'voice' | 'video') {
-    if (!requireAuth()) return
-    setCallSearch('')
-    // Everyone fits -> preselect them all; otherwise start empty so
-    // the caller consciously picks who gets rung (never ring all).
-    setCallSelection(callCandidates.length <= maxInvitees
-      ? new Set(callCandidates.map((m) => m.user_id))
-      : new Set())
-    setCallPicker(kind)
-  }
-
-  function toggleCallInvitee(userId: string) {
-    setCallSelection((prev) => {
-      const next = new Set(prev)
-      if (next.has(userId)) next.delete(userId)
-      else if (next.size < maxInvitees) next.add(userId)
-      return next
-    })
-  }
-
-  function startPickedCall() {
-    if (!selected || !callPicker || callSelection.size === 0) return
-    const invitees = callCandidates
-      .filter((m) => callSelection.has(m.user_id))
-      .slice(0, maxInvitees)
-      .map((m) => peerFromProfile(m.profile))
-    const kind = callPicker
-    setCallPicker(null)
-    void startGroupCall({ conversationId: null, title: selected.name, members: invitees, kind })
-  }
-
-  // Escape closes + body scroll-lock while the call picker is open.
-  useEffect(() => {
-    if (!callPicker) return
-    const prevBody = document.body.style.overflow
-    const prevHtml = document.documentElement.style.overflow
-    document.body.style.overflow = 'hidden'
-    document.documentElement.style.overflow = 'hidden'
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCallPicker(null) }
-    window.addEventListener('keydown', onKey)
-    return () => {
-      document.body.style.overflow = prevBody
-      document.documentElement.style.overflow = prevHtml
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [callPicker])
 
   function invalidateGroup() {
     void queryClient.invalidateQueries({ queryKey: ['group-members', selected?.id] })
@@ -337,7 +357,10 @@ export default function Groups() {
 
   async function removeMember(member: MemberRow) {
     if (!selected) return
-    if (!window.confirm(`Remove ${member.profile.display_name} from ${selected.name}?`)) return
+    if (!(await ask({
+      title: `Remove ${member.profile.display_name} from ${selected.name}?`,
+      confirmLabel: 'Remove', danger: true,
+    }))) return
     await runOnce(`remove-${member.user_id}`, () => removeMemberInner(member))
   }
   async function removeMemberInner(member: MemberRow) {
@@ -351,7 +374,11 @@ export default function Groups() {
 
   async function setBanned(member: MemberRow, banned: boolean) {
     if (!selected) return
-    if (banned && !window.confirm(`Ban ${member.profile.display_name} from ${selected.name}? They will not be able to rejoin.`)) return
+    if (banned && !(await ask({
+      title: `Ban ${member.profile.display_name} from ${selected.name}?`,
+      message: 'They will not be able to rejoin.',
+      confirmLabel: 'Ban', danger: true,
+    }))) return
     await runOnce(`ban-${member.user_id}`, () => setBannedInner(member, banned))
   }
   async function setBannedInner(member: MemberRow, banned: boolean) {
@@ -363,11 +390,18 @@ export default function Groups() {
     invalidateGroup()
   }
 
-  const visibleGroupPosts = (groupPosts ?? []).filter((post) => {
-    const status = postStatuses?.get(post.id)
-    if (!status || status === 'approved') return true
-    if (canModerate) return true
-    return status === 'pending' && post.author_id === user?.id
+  const isPrivateLocked = !!selected && selected.privacy === 'private' && !canPost
+  const visibleGroupPosts = isPrivateLocked ? [] : (groupPosts ?? []).filter((post) => {
+    if (canModerate || post.author_id === user?.id) {
+      const ownStatus = postStatuses?.get(post.id)
+      return ownStatus !== 'rejected' || canModerate
+    }
+    // Fail closed: while approval statuses are loading (or failed),
+    // a pending/rejected post must not flash to regular members.
+    // Once loaded, a post with no status row is a legacy approved post.
+    if (postStatuses === undefined) return false
+    const status = postStatuses.get(post.id)
+    return !status || status === 'approved'
   })
 
   /** Upload a group cover to the public 'covers' bucket (same bucket as
@@ -445,7 +479,14 @@ export default function Groups() {
       }).select('*').single()
       if (err) { setError(err.message); return }
       const { error: memberErr } = await supabase.from('group_members').insert({ group_id: group.id, user_id: user.id, role: 'owner', status: 'member' })
-      if (memberErr) { setError(`The group was created, but adding you as its owner failed: ${memberErr.message}`); return }
+      if (memberErr) {
+        setError(`The group was created, but adding you as its owner failed: ${memberErr.message}`)
+        setShowCreate(false)
+        void queryClient.invalidateQueries({ queryKey: ['groups'] })
+        void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
+        selectGroup(group as unknown as Group)
+        return
+      }
       let created = group as unknown as Group
       if (coverFile) {
         try {
@@ -461,11 +502,11 @@ export default function Groups() {
         }
       }
       setShowCreate(false)
-      setName(''); setDescription(''); setRules('')
+      setName(''); setDescription(''); setRules(''); setPrivacy('public'); setConfessions(false)
       setCoverFile(null); setCoverPreview(null)
       void queryClient.invalidateQueries({ queryKey: ['groups'] })
       void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
-      setSelected(created)
+      selectGroup(created)
     } finally {
       setCreating(false)
     }
@@ -475,14 +516,19 @@ export default function Groups() {
     await runOnce(`join-leave-${group.id}`, () => joinLeaveInner(group))
   }
   async function joinLeaveInner(group: Group) {
-    const m = myMemberships?.get(group.id)
-    if (m?.status === 'member' && !window.confirm(`Leave ${group.name}?`)) return
     if (!requireAuth()) return
     if (!user) return
     if (group.owner_id === user.id) {
       setError('You own this group, so you cannot leave it. You can edit it or hand it over by making another member an admin.')
       return
     }
+    const m = myMemberships?.get(group.id)
+    if (m?.status === 'member' && !(await ask({
+      title: `Leave ${group.name}?`, confirmLabel: 'Leave', danger: true,
+    }))) return
+    if (m?.status === 'pending' && !(await ask({
+      title: `Cancel your request to join ${group.name}?`, confirmLabel: 'Cancel request', danger: true,
+    }))) return
     const membership = myMemberships?.get(group.id)
     if (!membership && selected?.id === group.id && memberRow) {
       // Member per the members list but membership query missed it: refresh
@@ -505,28 +551,60 @@ export default function Groups() {
         })
     if (err) { setError(`Could not update your membership: ${err.message}`); return }
     setError(null)
-    if (membership?.status === 'member' && selected?.id === group.id) setSelected(null)
+    if (membership?.status === 'member' && selected?.id === group.id) selectGroup(null)
     void queryClient.invalidateQueries({ queryKey: ['my-groups'] })
     void queryClient.invalidateQueries({ queryKey: ['groups'] })
     void queryClient.invalidateQueries({ queryKey: ['group-members', group.id] })
   }
 
   async function openGroupChat(group: Group) {
+    await runOnce(`group-chat-${group.id}`, () => openGroupChatInner(group))
+  }
+  async function openGroupChatInner(group: Group) {
     if (!user) return
-    const { data: existing } = await supabase.from('conversations').select('id')
-      .eq('group_id', group.id).eq('kind', 'group').maybeSingle()
-    if (existing) { navigate(`/messages/${existing.id}`); return }
-    const convId = crypto.randomUUID()
-    const { error: convError } = await supabase.from('conversations').insert({
-      id: convId, kind: 'group', title: group.name, group_id: group.id, created_by: user.id,
-    })
-    if (convError) { setError(`Could not open the group chat: ${convError.message}`); return }
-    const { data: memberRows } = await supabase.from('group_members')
+    setError(null)
+    const { data: existingRows, error: existingErr } = await supabase.from('conversations').select('id')
+      .eq('group_id', group.id).eq('kind', 'group')
+      .order('created_at', { ascending: true }).limit(1)
+    if (existingErr) { setError(`Could not open the group chat: ${existingErr.message}`); return }
+    const { data: memberRows, error: memberRowsError } = await supabase.from('group_members')
       .select('user_id').eq('group_id', group.id).eq('status', 'member')
-    const { error: memberErr } = await supabase.from('conversation_members').insert(
-      ((memberRows ?? []) as { user_id: string }[]).map((m) => ({ conversation_id: convId, user_id: m.user_id })),
-    )
-    if (memberErr) { setError(`Could not open the group chat: ${memberErr.message}`); return }
+    if (memberRowsError) { setError(`Could not open the group chat: ${memberRowsError.message}`); return }
+    const memberIds = ((memberRows ?? []) as { user_id: string }[]).map((m) => m.user_id)
+    if (!memberIds.includes(user.id)) memberIds.push(user.id)
+
+    let convId = existingRows?.[0]?.id as string | undefined
+    if (!convId) {
+      convId = crypto.randomUUID()
+      const { error: convError } = await supabase.from('conversations').insert({
+        id: convId, kind: 'group', title: group.name, group_id: group.id, created_by: user.id,
+      })
+      if (convError) { setError(`Could not open the group chat: ${convError.message}`); return }
+    }
+    // Sync membership: people who joined the group after the chat was
+    // created were navigated into a chat they were not a member of
+    // (dead-end "pick a conversation" screen).
+    const { error: memberErr } = await supabase.from('conversation_members')
+      .upsert(
+        memberIds.map((id) => ({ conversation_id: convId!, user_id: id })),
+        { onConflict: 'conversation_id,user_id', ignoreDuplicates: true },
+      )
+    if (memberErr) {
+      // At minimum make sure I am in; other rows may be RLS-restricted.
+      const { error: selfErr } = await supabase.from('conversation_members')
+        .upsert({ conversation_id: convId, user_id: user.id },
+          { onConflict: 'conversation_id,user_id', ignoreDuplicates: true })
+      if (selfErr) { setError(`Could not open the group chat: ${selfErr.message}`); return }
+    }
+    // People who left / were removed from the group should not keep
+    // reading its chat. Best effort: if RLS refuses deleting other
+    // people's membership rows, the chat still opens for members.
+    if (memberIds.length > 0 && memberIds.length <= 200) {
+      await supabase.from('conversation_members').delete()
+        .eq('conversation_id', convId)
+        .not('user_id', 'in', `(${memberIds.join(',')})`)
+    }
+    void queryClient.invalidateQueries({ queryKey: ['conversations'] })
     navigate(`/messages/${convId}`)
   }
 
@@ -559,7 +637,7 @@ export default function Groups() {
           </div>
           <div>
             <label className="mb-1 block text-sm font-medium" htmlFor="g-rules">Rules</label>
-            <textarea id="g-rules" className="input" rows={2} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Be kind, no spam…" />
+            <textarea id="g-rules" className="input" rows={2} maxLength={1000} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Be kind, no spam…" />
           </div>
           <div className="flex flex-wrap items-center gap-4 text-sm">
             <label className="flex min-h-[44px] flex-wrap items-center gap-2">
@@ -591,6 +669,12 @@ export default function Groups() {
         </form>
       )}
 
+      {membershipsError && user && (
+        <p role="alert" className="rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">
+          Your group memberships couldn't load, so Join buttons may be wrong.{' '}
+          <button type="button" className="font-semibold underline" onClick={() => void refetchMemberships()}>Try again</button>
+        </p>
+      )}
       {isLoading && <ListSkeleton rows={3} label="Loading groups" />}
       {groupsError && !isLoading && (
         <div className="card p-6 text-center" role="alert">
@@ -618,20 +702,27 @@ export default function Groups() {
         />
       )}
 
+      {!selected && wantedGroupId && groups && (deepLinkError || deepLinkedGroup === null) && (
+        <div className="card p-6 text-center" role="alert">
+          <p className="font-semibold">That group isn't available.</p>
+          <p className="mt-1 text-sm text-zinc-500">It may have been deleted, or the link is wrong.</p>
+          <button type="button" className="btn-brand mt-3 !px-4 !py-2 text-sm" onClick={() => selectGroup(null)}>See all groups</button>
+        </div>
+      )}
       {!selected && (
         <ul className="space-y-3">
           {groups?.map((group) => {
             const membership = myMemberships?.get(group.id)
             return (
               <li key={group.id} className="card overflow-hidden">
-                <button type="button" className="relative block h-24 w-full bg-brand-gradient text-left" onClick={() => setSelected(group)} aria-label={`Open ${group.name}`}>
+                <button type="button" className="relative block h-24 w-full bg-brand-gradient text-left" onClick={() => selectGroup(group)} aria-label={`Open ${group.name}`}>
                   {group.cover_url && <img src={group.cover_url} alt="" loading="lazy" decoding="async" onError={(e) => { e.currentTarget.style.display = 'none' }} className="img-fade h-full w-full object-cover" />}
                 </button>
                 <div className="flex items-center gap-3 p-4">
                   <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand-gradient text-lg font-bold text-white">
                     {group.name.slice(0, 1).toUpperCase()}
                   </span>
-                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setSelected(group)}>
+                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => selectGroup(group)}>
                     <span className="block truncate font-semibold">{group.name}</span>
                     <span className="flex items-center gap-1 truncate text-sm text-zinc-500">
                       {group.privacy === 'private'
@@ -644,15 +735,15 @@ export default function Groups() {
                   {user?.id === group.owner_id ? (
                     <span className="shrink-0 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-500 dark:bg-zinc-800">Owner</span>
                   ) : membership?.status === 'member' ? (
-                    <button type="button" className="flex min-h-[40px] shrink-0 items-center rounded-full bg-emerald-100 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" onClick={() => setSelected(group)}>
+                    <button type="button" className="flex min-h-[40px] shrink-0 items-center rounded-full bg-emerald-100 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" onClick={() => selectGroup(group)}>
                       <Check className="mr-1 inline h-3.5 w-3.5" />Joined
                     </button>
                   ) : membershipsLoading && user ? (
                     <span className="shrink-0 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-400 dark:bg-zinc-800">…</span>
                   ) : (
-                    <button type="button" className="btn-brand shrink-0 !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${group.id}`)} onClick={() => void joinLeave(group)}
-                      title={membership?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
-                      {membership?.status === 'member' ? 'Leave' : membership?.status === 'pending' ? 'Requested' : 'Join'}
+                    <button type="button" className="btn-brand shrink-0 !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${group.id}`) || membership?.status === 'banned'} onClick={() => void joinLeave(group)}
+                      title={membership?.status === 'pending' ? 'Tap to cancel your join request' : membership?.status === 'banned' ? 'You were removed from this group by its admins' : undefined}>
+                      {membership?.status === 'member' ? 'Leave' : membership?.status === 'pending' ? 'Requested' : membership?.status === 'banned' ? 'Removed' : 'Join'}
                     </button>
                   )}
                 </div>
@@ -678,7 +769,7 @@ export default function Groups() {
               )}
             </div>
             <div className="p-4">
-              <button type="button" className="mb-1 flex min-h-[40px] items-center text-sm font-medium text-brand-violet hover:underline" onClick={() => setSelected(null)}>
+              <button type="button" className="mb-1 flex min-h-[40px] items-center text-sm font-medium text-brand-violet hover:underline" onClick={() => selectGroup(null)}>
                 ← All groups
               </button>
               <h2 className="break-words text-xl font-bold">{selected.name}</h2>
@@ -696,9 +787,9 @@ export default function Groups() {
                 ) : membershipsLoading && user && !myRole ? (
                   <span className="flex items-center rounded-full bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-400 dark:bg-zinc-800">Checking membership…</span>
                 ) : (
-                  <button type="button" className="btn-brand !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${selected.id}`)} onClick={() => void joinLeave(selected)}
-                    title={myRole?.status === 'pending' ? 'Tap to cancel your join request' : undefined}>
-                    {myRole?.status === 'member' ? 'Leave group' : myRole?.status === 'pending' ? 'Requested — tap to cancel' : 'Join group'}
+                  <button type="button" className="btn-brand !px-4 !py-2 text-sm" disabled={busyKeys.has(`join-leave-${selected.id}`) || myRole?.status === 'banned'} onClick={() => void joinLeave(selected)}
+                    title={myRole?.status === 'pending' ? 'Tap to cancel your join request' : myRole?.status === 'banned' ? 'You were removed from this group by its admins' : undefined}>
+                    {myRole?.status === 'member' ? 'Leave group' : myRole?.status === 'pending' ? 'Requested — tap to cancel' : myRole?.status === 'banned' ? 'Removed by admins' : 'Join group'}
                   </button>
                 )}
                 {canAdmin && (
@@ -707,34 +798,22 @@ export default function Groups() {
                   </button>
                 )}
                 {canPost && (
-                  <button type="button" className="btn-ghost border border-zinc-300 !px-4 dark:border-zinc-700" onClick={() => void openGroupChat(selected)}>
+                  <button type="button" className="btn-ghost border border-zinc-300 !px-4 dark:border-zinc-700" disabled={busyKeys.has(`group-chat-${selected.id}`)} onClick={() => void openGroupChat(selected)}>
                     <MessageCircle className="h-4 w-4" /> Group chat
                   </button>
                 )}
-                {canPost && (
-                  <>
-                    <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-brand-pink dark:border-zinc-700"
-                      disabled={groupCallPhase !== 'idle'}
-                      title={`Group voice call (up to ${MAX_GROUP_CALL} people)`}
-                      aria-label={`Start a group voice call in ${selected.name}`}
-                      onClick={() => openCallPicker('voice')}>
-                      <Phone className="h-4 w-4" /> Voice call
-                    </button>
-                    <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-brand-pink dark:border-zinc-700"
-                      disabled={groupCallPhase !== 'idle'}
-                      title={`Group video call (up to ${MAX_GROUP_CALL} people)`}
-                      aria-label={`Start a group video call in ${selected.name}`}
-                      onClick={() => openCallPicker('video')}>
-                      <Video className="h-4 w-4" /> Video call
-                    </button>
-                  </>
+                {!isGroupOwner && (
+                  <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-red-500 dark:border-zinc-700"
+                    onClick={() => { if (requireAuth()) setShowReport(true) }}>
+                    Report group
+                  </button>
                 )}
               </div>
 
               <nav className="mt-4 flex gap-1 border-t border-zinc-200 pt-3 dark:border-zinc-800" aria-label="Group sections">
                 {(['discussion', 'about', 'members'] as const).map((tab) => (
                   <button key={tab} type="button" onClick={() => setGroupTab(tab)} aria-current={groupTab === tab ? 'page' : undefined}
-                    className={`min-h-[44px] flex-1 rounded-full px-2 py-2.5 text-sm font-semibold capitalize transition sm:flex-none sm:px-5 ${groupTab === tab ? 'bg-brand-gradient text-white shadow' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+                    className={`min-h-[44px] min-w-0 flex-1 truncate rounded-full px-2 py-2.5 text-[13px] font-semibold capitalize transition sm:flex-none sm:px-5 sm:text-sm ${groupTab === tab ? 'bg-brand-gradient text-white shadow' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
                     {tab === 'members' ? `Members · ${selected.member_count}` : tab}
                   </button>
                 ))}
@@ -772,7 +851,7 @@ export default function Groups() {
                   </div>
                   <div>
                     <label className="mb-1 block text-sm font-medium" htmlFor="eg-rules">Rules</label>
-                    <textarea id="eg-rules" className="input" rows={2} value={editRules} onChange={(e) => setEditRules(e.target.value)} placeholder="Be kind, no spam…" />
+                    <textarea id="eg-rules" className="input" rows={2} maxLength={1000} value={editRules} onChange={(e) => setEditRules(e.target.value)} placeholder="Be kind, no spam…" />
                   </div>
                   <div className="flex flex-wrap items-center gap-4 text-sm">
                     <label className="flex min-h-[44px] flex-wrap items-center gap-2">
@@ -792,7 +871,7 @@ export default function Groups() {
                     <button type="submit" className="btn-brand !px-4 !py-2 text-sm" disabled={savingGroup}>
                       {savingGroup ? 'Saving…' : 'Save changes'}
                     </button>
-                    <button type="button" className="btn-ghost !px-4 text-sm" onClick={() => setEditingGroup(false)}>Cancel</button>
+                    <button type="button" className="btn-ghost !px-4 text-sm" onClick={() => { setEditingGroup(false); setEditCoverFile(null); setEditCoverPreview(null); setRemoveCover(false) }}>Cancel</button>
                   </div>
                 </form>
               )}
@@ -803,7 +882,7 @@ export default function Groups() {
                   <Info className="h-4 w-4" aria-hidden /> About
                 </h3>
                 {selected.description
-                  ? <p className="whitespace-pre-wrap text-sm">{selected.description}</p>
+                  ? <p className="whitespace-pre-wrap break-words text-sm">{selected.description}</p>
                   : <p className="text-sm text-zinc-500">No description yet{canAdmin ? ' — add one with Edit group.' : '.'}</p>}
                 <ul className="mt-3 space-y-2 text-sm text-zinc-600 dark:text-zinc-300">
                   <li className="flex gap-2">
@@ -821,14 +900,20 @@ export default function Groups() {
                   </li>
                 </ul>
                 {selected.rules && (
-                  <p className="mt-3 flex gap-2 whitespace-pre-wrap rounded-2xl bg-zinc-100 p-3 text-sm dark:bg-zinc-800">
-                    <Shield className="h-4 w-4 shrink-0" aria-hidden /> <span><strong>Group rules.</strong> {selected.rules}</span>
+                  <p className="mt-3 flex gap-2 whitespace-pre-wrap break-words rounded-2xl bg-zinc-100 p-3 text-sm dark:bg-zinc-800">
+                    <Shield className="h-4 w-4 shrink-0" aria-hidden /> <span className="min-w-0 break-words"><strong>Group rules.</strong> {selected.rules}</span>
                   </p>
                 )}
               </div>
 
               )}
-              {groupTab === 'members' && members && members.length > 0 && (
+              {groupTab === 'members' && isPrivateLocked && (
+                <p className="mt-5 flex items-center gap-2 text-sm text-zinc-500">
+                  <Lock className="h-4 w-4 shrink-0" aria-hidden />
+                  Only members can see who's in this private group.
+                </p>
+              )}
+              {groupTab === 'members' && !isPrivateLocked && members && members.length > 0 && (
                 <div className="mt-5">
                   <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-zinc-500">
                     <Users className="h-4 w-4" aria-hidden /> Members · {selected.member_count}
@@ -857,12 +942,21 @@ export default function Groups() {
                   )}
                 </div>
               )}
-              {groupTab === 'members' && (!members || members.length === 0) && (
+              {groupTab === 'members' && !isPrivateLocked && membersLoading && (
+                <p className="mt-5 text-sm text-zinc-500" role="status">Loading members…</p>
+              )}
+              {groupTab === 'members' && !isPrivateLocked && membersError && (
+                <p className="mt-5 text-sm text-red-500" role="alert">
+                  Members couldn't load.{' '}
+                  <button type="button" className="font-semibold underline" onClick={() => void refetchMembers()}>Try again</button>
+                </p>
+              )}
+              {groupTab === 'members' && !isPrivateLocked && !membersLoading && !membersError && (!members || members.length === 0) && (
                 <p className="mt-5 text-sm text-zinc-500">No members to show yet.</p>
               )}
             </div>
           </section>
-          {groupTab === 'members' && canPost && (
+          {groupTab === 'members' && canPost && (selected.privacy === 'public' || canModerate) && (
             <section className="card space-y-3 p-4" aria-label="Invite people to this group">
               <h3 className="flex items-center gap-2 font-semibold">
                 <UserPlus className="h-5 w-5 text-brand-violet" /> Invite people
@@ -874,14 +968,17 @@ export default function Groups() {
                 onChange={(e) => { setInviteQuery(e.target.value); setInviteFeedback(null) }}
                 aria-label="Search people to invite"
               />
-              {inviteQuery.trim().length >= 2 && invitable.length === 0 && (
+              {inviteSearchError && (
+                <p className="text-sm text-red-500" role="alert">People search couldn't load — check your connection.</p>
+              )}
+              {inviteQuery.trim().length >= 2 && !inviteSearchError && invitable.length === 0 && (
                 <p className="text-sm text-zinc-500">No one new found — they may already be members.</p>
               )}
               <div className="space-y-2">
                 {invitable.map((person) => (
-                  <div key={person.id} className="flex items-center gap-3">
+                  <div key={person.id} className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <Avatar profile={person} size="sm" />
-                    <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
+                    <span className="min-w-[6rem] flex-1 truncate text-sm font-medium">
                       {person.display_name} <span className="text-zinc-500">@{person.username}</span>
                     </span>
                     <button
@@ -895,7 +992,12 @@ export default function Groups() {
                   </div>
                 ))}
               </div>
-              {inviteFeedback && <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">{inviteFeedback}</p>}
+              {inviteFeedback && (
+                <p role={inviteFeedbackIsError ? 'alert' : 'status'}
+                  className={`break-words text-sm ${inviteFeedbackIsError ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                  {inviteFeedback}
+                </p>
+              )}
             </section>
           )}
           {groupTab === 'members' && canModerate && (
@@ -909,7 +1011,8 @@ export default function Groups() {
                 <h4 className="mb-2 text-sm font-semibold text-zinc-500">
                   Pending posts {pendingPosts ? `(${pendingPosts.length})` : ''}
                 </h4>
-                {pendingPosts?.length === 0 && <p className="text-sm text-zinc-500">No posts waiting for approval.</p>}
+                {pendingError && <p className="text-sm text-red-500" role="alert">Pending posts couldn't load.</p>}
+                {!pendingError && pendingPosts?.length === 0 && <p className="text-sm text-zinc-500">No posts waiting for approval.</p>}
                 <div className="space-y-3">
                   {pendingPosts?.map((row) => (
                     <div key={row.id} className="rounded-2xl bg-zinc-100 p-3 dark:bg-zinc-800">
@@ -917,7 +1020,7 @@ export default function Groups() {
                         <strong>{row.post.author.display_name}</strong>{' '}
                         <span className="text-xs text-zinc-500">@{row.post.author.username}</span>
                       </p>
-                      {row.post.content && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-sm">{row.post.content}</p>}
+                      {row.post.content && <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-sm">{row.post.content}</p>}
                       {row.post.audio_url && <p className="mt-1 text-xs text-zinc-500">🎙️ Includes a voice clip</p>}
                       {(row.post.media?.length ?? 0) > 0 && <p className="mt-1 text-xs text-zinc-500">🖼️ Includes {row.post.media.length} attachment(s)</p>}
                       <div className="mt-2 flex gap-2">
@@ -937,12 +1040,13 @@ export default function Groups() {
                 <h4 className="mb-2 text-sm font-semibold text-zinc-500">
                   Join requests {joinRequests ? `(${joinRequests.length})` : ''}
                 </h4>
-                {joinRequests?.length === 0 && <p className="text-sm text-zinc-500">No pending join requests.</p>}
+                {joinRequestsError && <p className="text-sm text-red-500" role="alert">Join requests couldn't load.</p>}
+                {!joinRequestsError && joinRequests?.length === 0 && <p className="text-sm text-zinc-500">No pending join requests.</p>}
                 <div className="space-y-2">
                   {joinRequests?.map((m) => (
-                    <div key={m.user_id} className="flex items-center gap-3">
+                    <div key={m.user_id} className="flex flex-wrap items-center gap-x-3 gap-y-2">
                       <Avatar profile={m.profile} size="sm" />
-                      <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
+                      <span className="min-w-[6rem] flex-1 truncate text-sm font-medium">
                         {m.profile.display_name} <span className="text-zinc-500">@{m.profile.username}</span>
                       </span>
                       <button type="button" className="btn-brand min-h-[40px] !px-3.5 !py-2.5 text-xs" disabled={busyKeys.has(`join-request-${m.user_id}`)} onClick={() => void answerJoinRequest(m, true)}>
@@ -965,10 +1069,10 @@ export default function Groups() {
                     return (
                       <div key={m.user_id} className="flex flex-wrap items-center gap-2">
                         <Avatar profile={m.profile} size="sm" />
-                        <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
+                        <span className="min-w-[6rem] flex-1 truncate text-sm font-medium">
                           {m.profile.display_name} <span className="text-zinc-500">@{m.profile.username}</span>
                         </span>
-                        {canAdmin && !isOwnerRow && !isSelf ? (
+                        {canAdmin && !isOwnerRow && !isSelf && (isGroupOwner || m.role !== 'admin') ? (
                           <select
                             value={m.role}
                             onChange={(e) => void setMemberRole(m, e.target.value as GroupRole)}
@@ -982,7 +1086,7 @@ export default function Groups() {
                         ) : (
                           <span className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs capitalize dark:bg-zinc-800">{m.role}</span>
                         )}
-                        {!isOwnerRow && !isSelf && (
+                        {!isOwnerRow && !isSelf && (canAdmin || m.role === 'member') && (
                           <>
                             <button type="button" className="btn-ghost min-h-[40px] !px-3 !py-2.5 text-xs" onClick={() => void removeMember(m)} aria-label={`Remove ${m.profile.display_name}`}>
                               <UserMinus className="h-3.5 w-3.5" /> Remove
@@ -1001,14 +1105,17 @@ export default function Groups() {
                 </div>
               </div>
 
+              {canAdmin && bannedError && (
+                <p className="text-sm text-red-500" role="alert">Banned members couldn't load.</p>
+              )}
               {canAdmin && bannedMembers && bannedMembers.length > 0 && (
                 <div>
                   <h4 className="mb-2 text-sm font-semibold text-zinc-500">Banned members</h4>
                   <div className="space-y-2">
                     {bannedMembers.map((m) => (
-                      <div key={m.user_id} className="flex items-center gap-3">
+                      <div key={m.user_id} className="flex flex-wrap items-center gap-x-3 gap-y-2">
                         <Avatar profile={m.profile} size="sm" />
-                        <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">
+                        <span className="min-w-[6rem] flex-1 truncate text-sm font-medium">
                           {m.profile.display_name} <span className="text-zinc-500">@{m.profile.username}</span>
                         </span>
                         <button type="button" className="btn-ghost min-h-[40px] border border-zinc-300 !px-3.5 !py-2.5 text-xs dark:border-zinc-700" onClick={() => void setBanned(m, false)}>
@@ -1022,8 +1129,24 @@ export default function Groups() {
             </section>
           )}
 
-          {groupTab === 'discussion' && (canPost
-            ? <PostComposer groupId={selected.id} />
+          {groupTab === 'discussion' && isPrivateLocked && (
+            <EmptyState
+              icon={Lock}
+              title="This group is private"
+              subtitle={myRole?.status === 'pending'
+                ? 'Your join request is waiting for an admin to approve it. Posts are visible to members only.'
+                : myRole?.status === 'banned'
+                  ? 'You were removed from this group by its admins.'
+                  : 'Only members can see posts in this group. Send a join request and an admin can approve you.'}
+            />
+          )}
+          {groupTab === 'discussion' && !isPrivateLocked && postStatusesError && !canModerate && (
+            <p className="card p-4 text-center text-sm text-zinc-500" role="alert">
+              Some posts couldn't be checked for approval and are hidden for now.
+            </p>
+          )}
+          {groupTab === 'discussion' && !isPrivateLocked && (canPost
+            ? <PostComposer key={selected.id} groupId={selected.id} />
             : user
               ? <p className="card p-4 text-center text-sm text-zinc-500">Join this group to post and chat.</p>
               : (
@@ -1031,115 +1154,31 @@ export default function Groups() {
                   Log in and join this group to post and chat.
                 </button>
               ))}
-          {groupTab === 'discussion' && groupPostsLoading && <PostCardSkeleton />}
+          {groupTab === 'discussion' && !isPrivateLocked && groupPostsLoading && <PostCardSkeleton />}
+          {groupTab === 'discussion' && !isPrivateLocked && groupPostsError && !groupPostsLoading && (
+            <div className="card p-6 text-center" role="alert">
+              <p className="font-semibold">Group posts couldn't load.</p>
+              <button type="button" className="btn-brand mt-3 !px-4 !py-2 text-sm" onClick={() => void refetchGroupPosts()}>Try again</button>
+            </div>
+          )}
           {groupTab === 'discussion' && visibleGroupPosts.map((post) => <PostCard key={post.id} post={post} />)}
-          {groupTab === 'discussion' && !groupPostsLoading && visibleGroupPosts.length === 0 && (
+          {groupTab === 'discussion' && !isPrivateLocked && !groupPostsLoading && !groupPostsError && visibleGroupPosts.length === 0 && (
             <p className="card p-6 text-center text-sm text-zinc-500">
-              {canPost ? 'No posts yet — start the discussion above.' : 'No group posts yet.'}
+              {postStatuses === undefined && (groupPosts?.length ?? 0) > 0
+                ? 'Loading posts…'
+                : canPost ? 'No posts yet — start the discussion above.' : 'No group posts yet.'}
             </p>
           )}
         </div>
       )}
-
-      {callPicker && selected && createPortal(
-        <div className="overlay-fade fixed inset-0 z-[100] flex items-end justify-center bg-black/60 sm:items-center"
-          role="dialog" aria-modal="true" aria-label={`Choose who to invite to the group ${callPicker} call`}
-          onClick={(e) => { if (e.target === e.currentTarget) setCallPicker(null) }}>
-          <div className="modal-pop box-border flex max-h-[88dvh] w-full min-w-0 max-w-[100vw] flex-col overflow-x-hidden rounded-t-3xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] dark:bg-zinc-900 sm:max-w-md sm:rounded-3xl">
-            <div className="flex items-center gap-2">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white">
-                {callPicker === 'video' ? <Video className="h-5 w-5" /> : <Phone className="h-5 w-5" />}
-              </span>
-              <div className="min-w-0 flex-1">
-                <h2 className="truncate font-bold leading-tight">Group {callPicker} call</h2>
-                <p className="truncate text-xs text-zinc-500">{selected.name}</p>
-              </div>
-              <button type="button" onClick={() => setCallPicker(null)} aria-label="Close call picker" autoFocus
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-zinc-100 dark:bg-zinc-800">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <p className="mt-3 rounded-2xl bg-brand-gradient-soft px-3.5 py-2.5 text-sm" role="status">
-              <strong>{callSelection.size + 1} of {MAX_GROUP_CALL} people</strong> in this call
-              {' '}(you + {callSelection.size} invited).
-              {callSelectionFull
-                ? ' The call is full — remove someone to invite another person.'
-                : ` You can invite up to ${maxInvitees} members.`}
-            </p>
-
-            {callCandidates.length > maxInvitees && (
-              <label className="mt-3 flex min-h-[44px] items-center gap-2 rounded-full bg-zinc-100 py-1 pl-3 pr-1 dark:bg-zinc-800">
-                <Search className="h-4 w-4 shrink-0 text-zinc-400" />
-                <input value={callSearch} onChange={(e) => setCallSearch(e.target.value)}
-                  placeholder="Search members…" aria-label="Search members to invite"
-                  className="min-w-0 w-full bg-transparent text-base outline-none sm:text-sm" />
-                {callSearch && (
-                  <button type="button" onClick={() => setCallSearch('')} aria-label="Clear member search"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-400">
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </label>
-            )}
-
-            <div className="mt-2 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-              {!members && (
-                <p className="py-6 text-center text-sm text-zinc-500">Loading members…</p>
-              )}
-              {members && callCandidates.length === 0 && (
-                <p className="py-6 text-center text-sm text-zinc-500">No other members to call yet — invite people to the group first.</p>
-              )}
-              {(members?.length ?? 0) >= 100 && (
-                <p className="px-2.5 pb-1 pt-2 text-xs text-zinc-400">Showing the first 100 members.</p>
-              )}
-              {callCandidates.length > 0 && visibleCallCandidates.length === 0 && (
-                <p className="py-6 text-center text-sm text-zinc-500">No members match “{callSearch.trim()}”.</p>
-              )}
-              {visibleCallCandidates.map((m) => {
-                const checked = callSelection.has(m.user_id)
-                const disabled = !checked && callSelectionFull
-                return (
-                  <button key={m.user_id} type="button" disabled={disabled}
-                    aria-pressed={checked}
-                    aria-label={disabled
-                      ? `${m.profile.display_name} cannot be added — the call already has ${MAX_GROUP_CALL} people`
-                      : `${checked ? 'Remove' : 'Invite'} ${m.profile.display_name}`}
-                    onClick={() => toggleCallInvitee(m.user_id)}
-                    className={`flex min-h-[56px] w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition ${checked ? 'bg-brand-gradient-soft' : ''} ${disabled ? 'opacity-45' : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
-                    <Avatar profile={m.profile} size="sm" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold">{m.profile.display_name}</span>
-                      <span className="block truncate text-xs text-zinc-500">@{m.profile.username}{m.role !== 'member' ? ` · ${m.role}` : ''}</span>
-                    </span>
-                    <span aria-hidden className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 ${checked ? 'border-brand-pink bg-brand-pink text-white' : 'border-zinc-300 text-transparent dark:border-zinc-600'}`}>
-                      <Check className="h-4 w-4" />
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-              {callSelection.size > 0 && (
-                <button type="button" className="btn-ghost min-h-[44px] border border-zinc-300 !px-4 text-sm dark:border-zinc-700"
-                  onClick={() => setCallSelection(new Set())}>
-                  Clear
-                </button>
-              )}
-              <button type="button" className="btn-brand min-w-[10rem] flex-1 !py-2.5 text-sm"
-                disabled={callSelection.size === 0 || groupCallPhase !== 'idle'}
-                onClick={startPickedCall}>
-                {callPicker === 'video' ? <Video className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
-                {callSelection.size === 0
-                  ? 'Select at least 1 person'
-                  : `Start ${callPicker} call (${callSelection.size + 1} people)`}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
+      {showReport && selected && (
+        <ReportDialog
+          target={{ groupId: selected.id, context: `Group: ${selected.name}` }}
+          label={`group ${selected.name}`}
+          onClose={() => setShowReport(false)}
+        />
       )}
+      {confirmDialog}
     </div>
   )
 }

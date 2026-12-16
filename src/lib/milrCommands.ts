@@ -62,7 +62,10 @@ export function destinationFromText(text: string) {
 }
 
 function targetFromText(lower: string) {
-  if (/আমার প্রোফাইল|my profile|amar profile/.test(lower)) {
+  if (/group chat|গ্রুপ চ্যাট/.test(lower)) {
+    return { kind: 'navigate' as const, path: '/messages', labelEn: 'Messages', labelBn: 'মেসেজ', needsAuth: true }
+  }
+  if (/আমার প্রোফাইল|my profile|amar profile|প্রোফাইল|profile/.test(lower)) {
     return { kind: 'navigate' as const, path: '/profile', labelEn: 'your profile', labelBn: 'তোমার প্রোফাইল', needsAuth: true, ownProfile: true }
   }
   for (const target of NAV_TARGETS) {
@@ -86,7 +89,7 @@ export function parseMilrCommand(raw: string, recentTexts: RecentMessage[] = [])
   if (!text) return null
   const lower = text.toLowerCase()
 
-  const isQuestion = /^(how|what|why|can i|কীভাবে|কিভাবে|কেন)/i.test(text)
+  const isQuestion = /^(how|what|why|can i|কীভাবে|কিভাবে|কেন)/i.test(text) || /\?\s*$/.test(text)
   if (!isQuestion && BLOCKED.some((k) => lower.includes(k))) return { kind: 'blocked' }
 
   if (/^(help|commands|কমান্ড|সাহায্য)$/i.test(text) ||
@@ -118,13 +121,16 @@ export function parseMilrCommand(raw: string, recentTexts: RecentMessage[] = [])
   // "auto scroll", "feed scroll koro". Checked before navigation so
   // "feed" here starts scrolling instead of just opening Home.
   if (!isQuestion && (
-    /(স্ক্রল|scroll)/i.test(text) ||
+    /(ফিড|feed|পোস্ট|post).{0,20}(স্ক্রল|scroll)/i.test(text) ||
+    /(স্ক্রল|scroll).{0,20}(করো|কর|kor|koro|the feed|feed|down|নিচে)/i.test(text) ||
+    /^(auto\s?scroll|scroll( the feed| down)?|স্ক্রল করো|স্ক্রল)[.!]?$/i.test(text) ||
     /নিচে\s*(চলতে থাকো|চলতে থাকুক|নামতে থাকো)/.test(text) ||
-    /আস্তে\s*আস্তে\s*(চলো|চলতে থাকো|নামো)/.test(text) ||
+    /আস্তে\s*আস্তে\s*(চলো|চলতে থাকো|নামো|স্ক্রল)/.test(text) ||
     /(পোস্ট|ফিড).{0,24}চলতে থাক/.test(text) ||
     /\bkeep scrolling\b/i.test(text) ||
-    /\b(aste aste|niche)\s+(cholo|cholte thako|scroll)\b/i.test(text)
-  ) && !/(বন্ধ|থাম|stop|bondho|thamo)/i.test(text)) {
+    /\b(aste aste|niche)\s+(cholo|cholte thako|scroll)\b/i.test(text) ||
+    /\bfeed scroll\b/i.test(text)
+  ) && !/(বন্ধ|থাম|stop|bondho|thamo|don't|do not|never|না\s*কর|করো না|কর না)/i.test(text)) {
     return { kind: 'autoScrollStart' }
   }
   // Stop scrolling: short exact phrases only, so normal chat ("stop
@@ -154,6 +160,12 @@ export function parseMilrCommand(raw: string, recentTexts: RecentMessage[] = [])
 
   // --- Navigation: verb + target, or bare target word
   const hasVerb = NAV_VERBS.some((v) => lower.includes(v))
+  if (hasVerb && /group chat|গ্রুপ চ্যাট/.test(lower)) {
+    return { kind: 'navigate', path: '/messages', labelEn: 'Messages', labelBn: 'মেসেজ', needsAuth: true }
+  }
+  if ((hasVerb && /(^|\s)(profile|প্রোফাইল)(ে|তে)?($|\s)/.test(lower)) || /^(profile|প্রোফাইল)$/.test(lower)) {
+    return { kind: 'navigate', path: '/profile', labelEn: 'your profile', labelBn: 'তোমার প্রোফাইল', needsAuth: true, ownProfile: true }
+  }
   for (const target of NAV_TARGETS) {
     const hit = target.keys.some((k) => {
       if (lower === k) return true

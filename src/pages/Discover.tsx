@@ -8,11 +8,13 @@ import { POST_SELECT, type PostWithAuthor } from '../types/database'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
 import { Compass } from 'lucide-react'
+import { useBlockedIds } from '../lib/moderation'
 
 const PAGE_SIZE = 10
 
 export default function Discover() {
   const { user } = useAuth()
+  const blockedIds = useBlockedIds()
   const sentinelRef = useRef<HTMLDivElement>(null)
 
   const feed = useInfiniteQuery({
@@ -24,6 +26,7 @@ export default function Discover() {
         .select(POST_SELECT)
         .eq('visibility', 'public')
         .neq('kind', 'repost')
+        .lte('published_at', new Date().toISOString())
         .is('group_id', null)
         .order('published_at', { ascending: false })
         .range(pageParam * PAGE_SIZE, pageParam * PAGE_SIZE + PAGE_SIZE - 1)
@@ -50,7 +53,15 @@ export default function Discover() {
     return () => observer.disconnect()
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, feed.isError, fetchNextPage])
 
-  const posts = useMemo(() => feed.data?.pages.flat() ?? [], [feed.data])
+  // Dedupe: offset paging repeats a post when a newer one lands mid-scroll.
+  const posts = useMemo(() => {
+    const seen = new Set<string>()
+    return (feed.data?.pages.flat() ?? []).filter((p) => {
+      if (seen.has(p.id) || blockedIds.has(p.author_id)) return false
+      seen.add(p.id)
+      return true
+    })
+  }, [feed.data, blockedIds])
   const trending = useMemo(() => {
     const counts = new Map<string, number>()
     posts.forEach((p) => {
@@ -76,7 +87,7 @@ export default function Discover() {
       {trending.length > 0 && (
         <section className="card px-3.5 py-3" aria-label="Trending hashtags">
           <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-zinc-500">Trending now</h2>
+            <h2 className="text-sm font-semibold text-zinc-500">Trending in these posts</h2>
             <Link to="/trending" className="text-sm font-medium text-brand-violet hover:underline">See all</Link>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -93,7 +104,7 @@ export default function Discover() {
       {feed.isError && posts.length === 0 && (
         <div className="card p-6 text-center">
           <p className="font-medium">Discover couldn't load.</p>
-          <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
+          <button type="button" className="btn-brand mt-3" disabled={feed.isFetching} onClick={() => void feed.refetch()}>{feed.isFetching ? 'Trying again…' : 'Try again'}</button>
         </div>
       )}
       {feed.isSuccess && posts.length === 0 && (
@@ -110,13 +121,13 @@ export default function Discover() {
         <div className="card p-5 text-center" role="alert">
           <p className="font-medium">Couldn't load more posts.</p>
           <p className="mt-1 text-sm text-zinc-500">Check your connection, then try again.</p>
-          <button type="button" className="btn-brand mt-3" onClick={() => void feed.fetchNextPage()}>Retry</button>
+          <button type="button" className="btn-brand mt-3" disabled={feed.isFetchingNextPage} onClick={() => void feed.fetchNextPage()}>{feed.isFetchingNextPage ? 'Trying again…' : 'Retry'}</button>
         </div>
       )}
       {posts.length > 0 && feed.isError && !feed.isFetchNextPageError && (
         <div className="card p-5 text-center" role="alert">
           <p className="font-medium">Couldn't refresh Discover.</p>
-          <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
+          <button type="button" className="btn-brand mt-3" disabled={feed.isFetching} onClick={() => void feed.refetch()}>{feed.isFetching ? 'Trying again…' : 'Try again'}</button>
         </div>
       )}
       {feed.isSuccess && !feed.hasNextPage && posts.length > 0 && !feed.isFetchNextPageError && (

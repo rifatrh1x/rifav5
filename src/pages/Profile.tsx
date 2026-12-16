@@ -15,6 +15,7 @@ import EmptyState from '../components/EmptyState'
 import { ProfileHeaderSkeleton, RowSkeleton } from '../components/Skeletons'
 import { Camera, Flag, Lock } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
+import { useConfirm } from '../components/ConfirmDialog'
 import StoryHighlights from '../components/StoryHighlights'
 import StoryViewer from '../components/StoryViewer'
 import MoodNote from '../components/MoodNote'
@@ -156,6 +157,17 @@ export default function ProfilePage() {
   // uploading a new cover is not hidden by the old one's failure.
   const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null)
   const { startCall, phase: callPhase } = useCall()
+  const { ask, confirmDialog } = useConfirm()
+  const [shareError, setShareError] = useState<string | null>(null)
+
+  // Navigating profile -> profile reuses this component: without a
+  // reset, the previous person's tab, follower list, story viewer and
+  // error banners carried over onto the next profile.
+  useEffect(() => {
+    setEditing(false); setCopied(false); setFollowError(null); setListKind(null)
+    setTab('posts'); setViewing(null); setShowReport(false)
+    setBlockError(null); setShareError(null); setFailedCoverUrl(null)
+  }, [username])
 
   const { data: profile, isLoading, isError: profileError, error: profileErr, refetch: refetchProfile, isFetching: profileFetching } = useQuery({
     queryKey: ['profile', username],
@@ -169,14 +181,18 @@ export default function ProfilePage() {
 
   const isOwn = !!user && !!profile && user.id === profile.id
 
-  const { data: relation, isLoading: relationLoading } = useQuery({
+  const { data: relation, isLoading: relationLoading, isError: relationError, refetch: refetchRelation } = useQuery({
     queryKey: ['relation', user?.id, profile?.id],
     enabled: !!user && !!profile && !isOwn,
     queryFn: async () => {
-      const [{ data: follow }, { data: request }] = await Promise.all([
+      const [{ data: follow, error: followErr }, { data: request, error: requestErr }] = await Promise.all([
         supabase.from('follows').select('follower_id').eq('follower_id', user!.id).eq('following_id', profile!.id).maybeSingle(),
         supabase.from('follow_requests').select('status').eq('requester_id', user!.id).eq('target_id', profile!.id).eq('status', 'pending').maybeSingle(),
       ])
+      // Was ignored: a failed check showed "Follow" to an existing
+      // follower (and locked a private profile they could view).
+      if (followErr) throw followErr
+      if (requestErr) throw requestErr
       return { following: !!follow, requested: !!request }
     },
   })
@@ -195,6 +211,7 @@ export default function ProfilePage() {
       // never appear as separate (near-empty) posts here.
       const { data, error } = await supabase.from('posts').select(POST_SELECT)
         .eq('author_id', profile!.id).is('group_id', null).neq('kind', 'repost')
+        .lte('published_at', new Date().toISOString())
         .order('published_at', { ascending: false }).limit(30)
       if (error) throw error
       return ((data ?? []) as unknown as PostWithAuthor[]).filter((p) => p.kind !== 'repost')
@@ -234,8 +251,9 @@ export default function ProfilePage() {
     queryKey: ['profile-badges', profile?.id],
     enabled: !!profile,
     queryFn: async () => {
-      const { data } = await supabase.from('user_badges')
+      const { data, error } = await supabase.from('user_badges')
         .select('badge:badges(*)').eq('user_id', profile!.id)
+      if (error) throw error
       return ((data ?? []) as unknown as { badge: Badge }[]).map((r) => r.badge)
     },
   })
@@ -245,13 +263,33 @@ export default function ProfilePage() {
     queryKey: ['own-story', profile?.id],
     enabled: !!profile && isOwn,
     queryFn: async () => {
-      const { data } = await supabase.from('stories').select('*')
+      const { data, error } = await supabase.from('stories').select('*')
         .eq('author_id', profile!.id).gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: true }).limit(50)
+      if (error) throw error
       return (data ?? []) as unknown as Story[]
     },
   })
   const ownStory = ownStories?.[0] ?? null
+
+  // Someone else's active story: ring + tap-to-view on their avatar,
+  // exactly like my own. Not fetched for locked/blocked profiles.
+  const viewerBlockedEarly = !!profile && !isOwn && blockedIds.has(profile.id)
+  const { data: otherStories } = useQuery({
+    queryKey: ['profile-stories', profile?.id],
+    enabled: !!profile && !isOwn && !contentLocked && !relationPending && !viewerBlockedEarly,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('stories').select('*')
+        .eq('author_id', profile!.id).gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: true }).limit(50)
+      if (error) throw error
+      return (data ?? []) as unknown as Story[]
+    },
+  })
+  const profileStories = isOwn
+    ? ownStories
+    : (contentLocked || viewerBlockedEarly ? undefined : otherStories)
+  const firstStory = profileStories?.[0] ?? null
 
   // Photos / Videos tabs: this person's post media, newest first. The
   // !inner join on posts scopes rows to their own non-group posts, the
@@ -261,9 +299,11 @@ export default function ProfilePage() {
     enabled: !!profile && tab === 'photos' && !contentLocked && !relationPending,
     queryFn: async () => {
       const { data, error } = await supabase.from('post_media')
-        .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id)')
+        .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id, kind, published_at)')
         .eq('post.author_id', profile!.id)
         .is('post.group_id', null)
+        .neq('post.kind', 'repost')
+        .lte('post.published_at', new Date().toISOString())
         .eq('media_type', 'image')
         .order('created_at', { ascending: false })
         .limit(60)
@@ -277,9 +317,11 @@ export default function ProfilePage() {
     enabled: !!profile && tab === 'videos' && !contentLocked && !relationPending,
     queryFn: async () => {
       const { data, error } = await supabase.from('post_media')
-        .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id)')
+        .select('id, post_id, url, created_at, post:posts!inner(author_id, group_id, kind, published_at)')
         .eq('post.author_id', profile!.id)
         .is('post.group_id', null)
+        .neq('post.kind', 'repost')
+        .lte('post.published_at', new Date().toISOString())
         .eq('media_type', 'video')
         .order('created_at', { ascending: false })
         .limit(30)
@@ -314,17 +356,39 @@ export default function ProfilePage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['relation'] })
       void queryClient.invalidateQueries({ queryKey: ['profile', username] })
+      void queryClient.invalidateQueries({ queryKey: ['followed-ids'] })
+      void queryClient.invalidateQueries({ queryKey: ['feed'] })
+      void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
+      void queryClient.invalidateQueries({ queryKey: ['new-user-suggestions'] })
     },
     onError: (err: Error) => setFollowError(err.message),
   })
 
   async function shareCard() {
     const url = `${window.location.origin}/profile/${profile!.username}`
-    if (navigator.share) await navigator.share({ title: `${profile!.display_name} on Rifav`, url }).catch(() => undefined)
-    else {
-      await navigator.clipboard.writeText(url).catch(() => undefined)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+    setShareError(null)
+    try {
+      if (navigator.share) await navigator.share({ title: `${profile!.display_name} on Rifav`, url })
+      else {
+        await navigator.clipboard.writeText(url)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      }
+    } catch (err) {
+      // Cancelled share sheet is not an error; a denied clipboard is,
+      // and must not show the "copied" check.
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setShareError('Could not copy the profile link.')
+      }
+    }
+  }
+
+  async function downloadCard() {
+    setShareError(null)
+    try {
+      await downloadProfileCard(profile!)
+    } catch {
+      setShareError('Could not create the profile card image. Please try again.')
     }
   }
 
@@ -347,7 +411,7 @@ export default function ProfilePage() {
       )
     }
     return (
-      <div className="card mx-auto max-w-2xl p-8 text-center">
+      <div className="card mx-auto max-w-2xl p-6 text-center sm:p-8">
         <p className="text-lg font-semibold">This profile doesn't exist.</p>
         <Link to="/" className="btn-brand mt-4">Back home</Link>
       </div>
@@ -360,7 +424,7 @@ export default function ProfilePage() {
   return (
     <div className="mx-auto w-full max-w-2xl space-y-3">
       <section className="card overflow-hidden" aria-label="Profile header">
-        <div className="h-32 w-full bg-brand-gradient sm:h-44">
+        <div className="h-28 w-full bg-brand-gradient sm:h-36">
           {profile.cover_url && failedCoverUrl !== profile.cover_url && (
             <img
               src={profile.cover_url}
@@ -394,8 +458,13 @@ export default function ProfilePage() {
                   <Plus className="h-4 w-4" />
                 </button>
               </span>
+            ) : firstStory ? (
+              <button type="button" aria-label={`View ${profile.display_name}'s story`}
+                onClick={() => setViewing(firstStory)}>
+                <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" ring />
+              </button>
             ) : (
-              <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" ring />
+              <Avatar key={profile.avatar_url ?? 'no-avatar'} profile={profile} size="xl" />
             )}
             <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2 pb-1">
               {isOwn && (
@@ -428,7 +497,7 @@ export default function ProfilePage() {
               <button
                 type="button"
                 className="btn-ghost border border-zinc-300 !px-3 dark:border-zinc-700"
-                onClick={() => void downloadProfileCard(profile)}
+                onClick={() => void downloadCard()}
                 aria-label="Download profile card as a PNG image"
               >
                 <Download className="h-4 w-4" /> <span className="hidden sm:inline">Download card</span>
@@ -447,7 +516,7 @@ export default function ProfilePage() {
                   <button
                     type="button"
                     className="btn-brand !px-4 !py-2 text-sm"
-                    disabled={followMutation.isPending}
+                    disabled={followMutation.isPending || relationLoading || relationError}
                     onClick={() => { if (!requireAuth() || followMutation.isPending) return; followMutation.mutate() }}
                   >
                     {relation?.following ? 'Following' : relation?.requested ? 'Requested' : profile.is_private ? 'Request to follow' : 'Follow'}
@@ -479,7 +548,11 @@ export default function ProfilePage() {
                     disabled={blockBusy}
                     onClick={async () => {
                       if (!requireAuth() || !user || blockBusy) return
-                      if (!blockedIds.has(profile.id) && !window.confirm(`Block ${profile.display_name}? Their posts will be hidden from you.`)) return
+                      if (!blockedIds.has(profile.id) && !(await ask({
+                        title: `Block ${profile.display_name}?`,
+                        message: 'Their posts will be hidden from you.',
+                        confirmLabel: 'Block', danger: true,
+                      }))) return
                       setBlockBusy(true)
                       try {
                       const err = blockedIds.has(profile.id)
@@ -517,6 +590,13 @@ export default function ProfilePage() {
             )}
           </h1>
           {followError && <p role="alert" className="mt-2 text-sm text-red-500">{followError}</p>}
+          {shareError && <p role="alert" className="mt-2 text-sm text-red-500">{shareError}</p>}
+          {relationError && !isOwn && (
+            <p role="alert" className="mt-2 text-sm text-red-500">
+              Couldn't check whether you follow {profile.display_name}.{' '}
+              <button type="button" className="font-semibold underline" onClick={() => void refetchRelation()}>Retry</button>
+            </p>
+          )}
           {blockError && <p role="alert" className="mt-2 text-sm text-red-500">Could not update block: {blockError}</p>}
           {!isOwn && blockedIds.has(profile.id) && (
             <p className="mt-2 rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">You blocked this user. Their posts are hidden from you. Tap Unblock to undo.</p>
@@ -529,7 +609,7 @@ export default function ProfilePage() {
               <Link to="/settings" className="font-semibold text-brand-violet hover:underline">Manage</Link>
             </p>
           )}
-          <MoodNote profileId={profile.id} isOwn={isOwn} />
+          {!viewerBlocked && !contentLocked && <MoodNote profileId={profile.id} isOwn={isOwn} />}
           {profile.bio && <p className="mt-2 whitespace-pre-wrap break-words">{profile.bio}</p>}
           <div className="mt-2 flex flex-wrap gap-4 text-sm text-zinc-500">
             {profile.location && <span className="flex min-w-0 items-center gap-1"><MapPin className="h-4 w-4 shrink-0" /><span className="break-words">{profile.location}</span></span>}
@@ -592,7 +672,7 @@ export default function ProfilePage() {
               </>
             )}
           </div>
-          {!contentLocked && badges && badges.length > 0 && (
+          {!contentLocked && !viewerBlocked && badges && badges.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2" aria-label="Badges">
               {badges.map((b) => (
                 <span key={b.id} title={b.description} className="rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium dark:bg-zinc-800">
@@ -601,7 +681,7 @@ export default function ProfilePage() {
               ))}
             </div>
           )}
-          {!contentLocked && <StoryHighlights profileId={profile.id} isOwn={isOwn} />}
+          {!contentLocked && !viewerBlocked && <StoryHighlights profileId={profile.id} isOwn={isOwn} />}
         </div>
         {editing && isOwn && <EditProfileForm profile={profile} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); void refreshProfile(); void queryClient.invalidateQueries({ queryKey: ['profile', username] }) }} />}
       </section>
@@ -759,14 +839,16 @@ export default function ProfilePage() {
       )}
 
       {viewing && (
-        <StoryViewer story={viewing} stories={ownStories} author={profile} onClose={() => setViewing(null)} />
+        <StoryViewer story={viewing} stories={profileStories} author={profile} onClose={() => setViewing(null)} />
       )}
+      {confirmDialog}
     </div>
   )
 }
 
 function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; onDone: () => void; onCancel: () => void }) {
   const { user, refreshProfile } = useAuth()
+  const { ask, confirmDialog } = useConfirm()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [username, setUsername] = useState(profile.username)
@@ -832,12 +914,44 @@ function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; 
     }
   }
 
+  async function removeImage(field: 'avatar_url' | 'cover_url') {
+    if (!user || uploading || busy) return
+    if (!(await ask({
+      title: field === 'avatar_url' ? 'Remove your profile photo?' : 'Remove your cover photo?',
+      confirmLabel: 'Remove', danger: true,
+    }))) return
+    setUploading(field === 'avatar_url' ? 'avatar' : 'cover')
+    setError(null)
+    try {
+      const { error: updateErr } = await supabase.from('profiles').update({ [field]: null }).eq('id', user.id)
+      if (updateErr) throw updateErr
+      if (field === 'avatar_url') setAvatarUrl(null)
+      else setCoverUrl(null)
+      await refreshProfile()
+      void queryClient.invalidateQueries({ queryKey: ['profile'] })
+      setNotice(
+        field === 'avatar_url'
+          ? 'Profile photo removed. Your other edits below are still here — tap Save changes when you are ready.'
+          : 'Cover photo removed. Your other edits below are still here — tap Save changes when you are ready.',
+      )
+    } catch (err) {
+      setError(err instanceof Error ? `Could not remove that photo: ${err.message}` : 'Could not remove that photo. Please try again.')
+    } finally {
+      setUploading(null)
+    }
+  }
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
     if (!user || busy || uploading) return
     setError(null)
     if (!displayName.trim()) {
       setError('Your display name cannot be empty.')
+      return
+    }
+    const websiteTrimmed = website.trim()
+    if (websiteTrimmed && (/\s/.test(websiteTrimmed) || /^(javascript|data|vbscript):/i.test(websiteTrimmed) || !websiteTrimmed.includes('.'))) {
+      setError('That website does not look right — use something like example.com or https://example.com.')
       return
     }
     const nextUsername = username.trim().toLowerCase()
@@ -847,8 +961,8 @@ function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; 
         setError('Your username must be 3–24 characters long.')
         return
       }
-      if (!/^[a-z0-9_.]+$/.test(nextUsername)) {
-        setError('Usernames can only use lowercase letters, numbers, underscores and dots.')
+      if (!/^[a-z0-9_.]+$/.test(nextUsername) || nextUsername.startsWith('.') || nextUsername.endsWith('.') || nextUsername.includes('..')) {
+        setError('Usernames can only use lowercase letters, numbers, underscores and dots, and cannot start, end or double up dots.')
         return
       }
       setBusy(true)
@@ -960,6 +1074,18 @@ function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; 
               }}
             />
           </label>
+          {avatarUrl && (
+            <button type="button" disabled={!!uploading || busy} onClick={() => void removeImage('avatar_url')}
+              className="btn-ghost border border-zinc-300 text-red-500 disabled:opacity-60 dark:border-zinc-700">
+              Remove avatar
+            </button>
+          )}
+          {coverUrl && (
+            <button type="button" disabled={!!uploading || busy} onClick={() => void removeImage('cover_url')}
+              className="btn-ghost border border-zinc-300 text-red-500 disabled:opacity-60 dark:border-zinc-700">
+              Remove cover
+            </button>
+          )}
         </div>
       </div>
       <div>
@@ -984,7 +1110,7 @@ function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; 
       </div>
       <div>
         <label className="mb-1 block text-sm font-medium" htmlFor="ep-name">Display name</label>
-        <input id="ep-name" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+        <input id="ep-name" className="input" maxLength={50} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
       </div>
       <div>
         <label className="mb-1 block text-sm font-medium" htmlFor="ep-bio">Bio</label>
@@ -994,11 +1120,11 @@ function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; 
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className="mb-1 block text-sm font-medium" htmlFor="ep-web">Website</label>
-          <input id="ep-web" className="input" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://…" />
+          <input id="ep-web" className="input" maxLength={200} inputMode="url" autoCapitalize="none" spellCheck={false} value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://…" />
         </div>
         <div>
           <label className="mb-1 block text-sm font-medium" htmlFor="ep-loc">Location</label>
-          <input id="ep-loc" className="input" value={location} onChange={(e) => setLocation(e.target.value)} />
+          <input id="ep-loc" className="input" maxLength={100} value={location} onChange={(e) => setLocation(e.target.value)} />
         </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -1047,8 +1173,11 @@ function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; 
           type="button"
           className="btn-ghost border border-zinc-300 dark:border-zinc-700"
           disabled={busy || !!uploading}
-          onClick={() => {
-            if (dirty && !window.confirm('Discard your unsaved profile changes?')) return
+          onClick={async () => {
+            if (dirty && !(await ask({
+              title: 'Discard your unsaved profile changes?',
+              confirmLabel: 'Discard', danger: true,
+            }))) return
             onCancel()
           }}
         >
@@ -1056,6 +1185,7 @@ function EditProfileForm({ profile, onDone, onCancel }: { profile: ProfileType; 
         </button>
         {dirty && <span className="text-xs text-zinc-500">Unsaved changes</span>}
       </div>
+      {confirmDialog}
     </form>
   )
 }
@@ -1082,7 +1212,15 @@ function FollowListModal({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+    }
   }, [onClose])
 
   const { data: people, isLoading, isError, error, refetch } = useQuery({
@@ -1115,15 +1253,17 @@ function FollowListModal({
 
   // The signed-in viewer's relationship to each listed person, so every row
   // can show the right Follow / Following / Requested button state.
-  const { data: myRelations } = useQuery({
+  const { data: myRelations, isError: myRelationsError, refetch: refetchMyRelations } = useQuery({
     queryKey: ['follow-list-relations', user?.id, kind, profile.id, (people ?? []).map((p) => p.id).join(',')],
     enabled: !!user && !!people && people.length > 0,
     queryFn: async () => {
       const ids = people!.map((p) => p.id)
-      const [{ data: follows }, { data: requests }] = await Promise.all([
+      const [{ data: follows, error: followsError }, { data: requests, error: requestsError }] = await Promise.all([
         supabase.from('follows').select('following_id').eq('follower_id', user!.id).in('following_id', ids),
         supabase.from('follow_requests').select('target_id').eq('requester_id', user!.id).eq('status', 'pending').in('target_id', ids),
       ])
+      if (followsError) throw followsError
+      if (requestsError) throw requestsError
       return {
         following: new Set((follows ?? []).map((r) => r.following_id)),
         requested: new Set((requests ?? []).map((r) => r.target_id)),
@@ -1151,7 +1291,7 @@ function FollowListModal({
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="max-h-[60vh] overflow-y-auto">
+        <div className="max-h-[60dvh] overflow-y-auto overscroll-contain">
           {isLoading ? (
             <div className="space-y-3 p-4" aria-label="Loading">
               {[0, 1, 2].map((i) => <RowSkeleton key={i} />)}
@@ -1187,7 +1327,10 @@ function FollowListModal({
                       <span className="block truncate text-sm text-zinc-500">@{person.username}</span>
                     </span>
                   </button>
-                  {user?.id !== person.id && (
+                  {user?.id !== person.id && myRelationsError ? (
+                    <button type="button" className="shrink-0 text-sm font-semibold text-brand-pink"
+                      onClick={() => void refetchMyRelations()}>Retry</button>
+                  ) : user?.id !== person.id && (
                     <RowFollowButton
                       target={person}
                       following={!!myRelations?.following.has(person.id)}
@@ -1263,7 +1406,7 @@ function RowFollowButton({
           : 'btn-brand !px-3 !py-1.5 text-xs'}
         onClick={() => { if (!requireAuth() || mutation.isPending) return; mutation.mutate() }}
       >
-        {following ? 'Following' : requested ? 'Requested' : 'Follow'}
+        {following ? 'Following' : requested ? 'Requested' : target.is_private ? 'Request' : 'Follow'}
       </button>
       {error && <span role="alert" className="max-w-[10rem] text-right text-[11px] text-red-500">{error}</span>}
     </span>

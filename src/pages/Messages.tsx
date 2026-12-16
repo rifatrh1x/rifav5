@@ -19,10 +19,11 @@ import { ChatListSkeleton } from '../components/Skeletons'
 import { Flag, MessageCircle } from 'lucide-react'
 import ReportDialog from '../components/ReportDialog'
 import AnchoredMenu from '../components/AnchoredMenu'
+import MediaLightbox from '../components/MediaLightbox'
 import { blockUser, unblockUser, useBlockedIds } from '../lib/moderation'
 import { useCall } from '../context/CallContext'
-import { useGroupCall } from '../context/GroupCallContext'
 import { peerFromProfile } from '../lib/calls'
+import { sanitizeSearchQuery } from '../lib/text'
 
 function peerOf(conv: ConversationWithPeers, myId: string): Profile | undefined {
   return conv.members.find((m) => m.id !== myId) ?? conv.members[0]
@@ -50,7 +51,7 @@ function formatListTime(iso: string): string {
   if (d.toDateString() === now.toDateString()) {
     return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
   }
-  if (now.getTime() - d.getTime() < 7 * 86400_000) {
+  if (now.getTime() - d.getTime() >= 0 && now.getTime() - d.getTime() < 7 * 86400_000) {
     return d.toLocaleDateString(undefined, { weekday: 'short' })
   }
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
@@ -113,7 +114,7 @@ const ConversationRow = memo(function ConversationRow({
             </span>
             {conv.unread_count > 0 && (
               <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-brand-pink px-1 text-[11px] font-bold text-white">
-                {conv.unread_count}
+                {conv.unread_count > 99 ? '99+' : conv.unread_count}
               </span>
             )}
           </span>
@@ -122,7 +123,7 @@ const ConversationRow = memo(function ConversationRow({
       <button
         ref={menuBtnRef}
         type="button"
-        className="btn-ghost shrink-0 !p-1.5"
+        className="btn-ghost shrink-0 !p-2.5"
         aria-label={`Options for ${title}`}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
@@ -160,6 +161,7 @@ function previewOf(msg: Message | null | undefined): string {
   if (msg.content) return msg.content
   if (msg.media_type === 'audio') return '🎤 Voice message'
   if (msg.media_type === 'image') return '📷 Photo'
+  if (msg.media_type === 'video') return '🎬 Video'
   return 'Message'
 }
 
@@ -170,11 +172,47 @@ function dayLabel(iso: string): string {
   if (d.toDateString() === now.toDateString()) return 'Today'
   const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1)
   if (d.toDateString() === yesterday.toDateString()) return 'Yesterday'
-  if (now.getTime() - d.getTime() < 7 * 86400_000) return d.toLocaleDateString(undefined, { weekday: 'long' })
+  if (now.getTime() - d.getTime() >= 0 && now.getTime() - d.getTime() < 7 * 86400_000) return d.toLocaleDateString(undefined, { weekday: 'long' })
   return d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })
 }
 
 type MoodNote = { user_id: string; emoji: string; text: string; created_at: string }
+
+/** Chat photo whose signed URL is refreshed from its storage path —
+ *  the URL stored on the message expires after 7 days, after which
+ *  every older photo rendered as a broken image. */
+function MessageImage({ url }: { url: string }) {
+  const [src, setSrc] = useState(url)
+  const [failed, setFailed] = useState(false)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    setSrc(url)
+    setFailed(false)
+    const match = url.match(/\/storage\/v1\/object\/sign\/message-media\/(.+?)\?/)
+    if (!match) return
+    let cancelled = false
+    void supabase.storage.from('message-media')
+      .createSignedUrl(decodeURIComponent(match[1]), 60 * 60 * 24 * 7)
+      .then(({ data }) => { if (!cancelled && data?.signedUrl) setSrc(data.signedUrl) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [url])
+  if (failed) {
+    return <p className="mb-1 rounded-2xl bg-black/10 px-3 py-4 text-center text-xs opacity-80">📷 Photo unavailable</p>
+  }
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} aria-label="View photo full screen"
+        className="mb-1 block max-w-full cursor-zoom-in">
+        <img src={src} alt="Shared photo" loading="lazy" decoding="async"
+          onError={() => setFailed(true)}
+          className="img-fade max-h-56 max-w-full rounded-2xl bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+      </button>
+      <MediaLightbox open={open} items={[{ url: src, alt: 'Shared photo' }]}
+        allowDownload={false} onClose={() => setOpen(false)} />
+    </>
+  )
+}
 
 /**
  * Messenger-style Notes row: the latest unexpired mood/note
@@ -188,28 +226,35 @@ function NotesRow({ onOpenChat, onEditMine }: { onOpenChat: (person: Profile) =>
     queryKey: ['mood-notes'],
     enabled: !!user,
     queryFn: async () => {
-      const { data } = await supabase.from('mood_statuses')
+      const { data, error } = await supabase.from('mood_statuses')
         .select('user_id, emoji, text, created_at')
         .gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false })
-        .limit(50)
+        // Latest-per-user is deduped client-side, so scan wider than
+        // the row shows — at 50, busy note-posters could push a still
+        // -valid note out of the row entirely.
+        .limit(200)
+      if (error) throw error
       const latest = new Map<string, MoodNote>()
       for (const row of (data ?? []) as MoodNote[]) {
         if (!latest.has(row.user_id)) latest.set(row.user_id, row)
       }
       const ids = [...latest.keys()]
       if (ids.length === 0) return []
-      const { data: profs } = await supabase.from('profiles').select('*').in('id', ids)
+      const { data: profs, error: profsError } = await supabase.from('profiles').select('*').in('id', ids)
+      if (profsError) throw profsError
       const byId = new Map(((profs ?? []) as unknown as Profile[]).map((p) => [p.id, p]))
       return [...latest.values()]
         .map((note) => ({ note, profile: byId.get(note.user_id) }))
         .filter((x): x is { note: MoodNote; profile: Profile } => !!x.profile)
         .sort((a, b) => (a.profile.id === user!.id ? -1 : b.profile.id === user!.id ? 1 : 0))
     },
+    // Notes expire after 24h; refresh so they leave the row on time.
+    refetchInterval: 60_000,
   })
   if (!notes?.length) return null
   return (
-    <div className="mb-2 flex gap-4 overflow-x-auto px-1 pb-1 pt-4" aria-label="Notes from people">
+    <div className="no-scrollbar mb-2 flex gap-4 overflow-x-auto px-6 pb-1 pt-4" aria-label="Notes from people">
       {notes.map(({ note, profile: person }) => {
         const mine = person.id === user!.id
         return (
@@ -221,7 +266,7 @@ function NotesRow({ onOpenChat, onEditMine }: { onOpenChat: (person: Profile) =>
             aria-label={mine ? 'Your note — tap to edit' : `${person.display_name}'s note: ${note.emoji} ${note.text}`}
           >
             <span className="relative">
-              <span className="absolute -top-3.5 left-1/2 z-10 max-w-28 -translate-x-1/2 truncate whitespace-nowrap rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium shadow-soft dark:bg-zinc-700">
+              <span className="absolute -top-3.5 left-1/2 z-10 max-w-[5.5rem] -translate-x-1/2 truncate min-[360px]:max-w-[6.5rem] whitespace-nowrap rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium shadow-soft dark:bg-zinc-700">
                 {note.emoji}{note.text ? ` ${note.text}` : ''}
               </span>
               <Avatar profile={person} size="lg" />
@@ -249,11 +294,8 @@ export default function Messages() {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const [showInfo, setShowInfo] = useState(false)
   const [showReportPeer, setShowReportPeer] = useState(false)
-  const [pendingCallKind, setPendingCallKind] = useState<'voice' | 'video' | null>(null)
-  const [callInviteIds, setCallInviteIds] = useState<Set<string>>(new Set())
   const blockedIds = useBlockedIds()
   const { startCall, phase: callPhase } = useCall()
-  const { startGroupCall, phase: groupCallPhase } = useGroupCall()
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set())
   useEffect(() => onPresenceChange(setOnlineIds), [])
   const [peopleQuery, setPeopleQuery] = useState('')
@@ -265,7 +307,17 @@ export default function Messages() {
   const [sendingVoice, setSendingVoice] = useState(false)
   const [openMsgMenuId, setOpenMsgMenuId] = useState<string | null>(null)
   const msgMenuBtnRef = useRef<HTMLButtonElement>(null)
-  const [draft, setDraft] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const draft = conversationId ? (drafts[conversationId] ?? '') : ''
+  const setDraft = (value: string | ((d: string) => string)) => {
+    if (!conversationId) return
+    setDrafts((prev) => ({
+      ...prev,
+      [conversationId]: typeof value === 'function'
+        ? (value as (d: string) => string)(prev[conversationId] ?? '')
+        : value,
+    }))
+  }
   const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [typingName, setTypingName] = useState<string | null>(null)
   // Round 8: chat actions used to fail silently (a typed message simply
@@ -279,6 +331,14 @@ export default function Messages() {
     try { await fn() } finally { busyRef.current.delete(key); setBusyKeys(new Set(busyRef.current)) }
   }
   const bottomRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  // Composer grows with the draft (it was stuck at one row, hiding text).
+  useEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`
+  }, [draft, conversationId])
   const fileRef = useRef<HTMLInputElement>(null)
   const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The open chat's realtime channel, reused by the typing broadcast —
@@ -286,7 +346,7 @@ export default function Messages() {
   // on every single keystroke.
   const chatChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
   const lastTypingAt = useRef(0)
-  useEffect(() => { setDraft(''); setReplyTo(null); setPendingVoice(null); setShowVoice(false); setShowEmoji(false); setChatError(null); setOpenMsgMenuId(null); setShowInfo(false) }, [conversationId])
+  useEffect(() => { setReplyTo(null); setPendingVoice(null); setShowVoice(false); setShowEmoji(false); setChatError(null); setOpenMsgMenuId(null); setShowInfo(false); setTypingName(null) }, [conversationId])
 
   const { data: conversations, isLoading: conversationsLoading, isError: conversationsError, refetch: refetchConversations } = useQuery({
     queryKey: ['conversations', user?.id],
@@ -314,10 +374,11 @@ export default function Messages() {
       if (rows.length === 0) return [] as ConversationWithPeers[]
       const convIds = rows.map((r) => r.conversation_id)
 
-      const { data: memberRows } = await supabase
+      const { data: memberRows, error: memberError } = await supabase
         .from('conversation_members')
         .select('conversation_id, user_id, last_read_at, profile:profiles!conversation_members_user_id_fkey(*)')
         .in('conversation_id', convIds)
+      if (memberError) throw memberError
       const membersByConv = new Map<string, Profile[]>()
       const metaByConv = new Map<string, Record<string, { last_read_at: string; nickname: string | null }>>()
       for (const m of (memberRows ?? []) as unknown as {
@@ -355,6 +416,7 @@ export default function Messages() {
           supabase
             .from('messages').select('id', { count: 'exact', head: true })
             .eq('conversation_id', conv.id).neq('sender_id', user!.id)
+            .eq('is_deleted', false)
             .gt('created_at', row.last_read_at),
         ])
         return {
@@ -369,11 +431,12 @@ export default function Messages() {
     },
   })
 
-  const { data: people, isError: peopleError } = useQuery({
+  const { data: people, isLoading: peopleLoading, isError: peopleError } = useQuery({
     queryKey: ['people-search', peopleQuery],
     enabled: showNew && peopleQuery.trim().length >= 2,
     queryFn: async () => {
-      const q = peopleQuery.trim()
+      const q = sanitizeSearchQuery(peopleQuery)
+      if (q.length < 2) return [] as Profile[]
       const { data, error } = await supabase.from('profiles').select('*')
         .or(`display_name.ilike.%${q}%,username.ilike.%${q}%`)
         .neq('id', user!.id).limit(8)
@@ -428,16 +491,48 @@ export default function Messages() {
   // this used to invalidate the whole conversations query, which
   // refetched the entire list after EVERY message (a refetch storm
   // on top of the already-heavy list query).
+  const [tabVisible, setTabVisible] = useState(() => !document.hidden)
   useEffect(() => {
-    if (!conversationId || !user || !lastMessageId) return
+    const onVis = () => setTabVisible(!document.hidden)
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+  useEffect(() => {
+    // A chat open in a background tab must not clear its unread badge
+    // for messages nobody has actually seen yet.
+    if (!conversationId || !user || !lastMessageId || !tabVisible) return
     void supabase.from('conversation_members')
       .update({ last_read_at: new Date().toISOString() })
       .eq('conversation_id', conversationId).eq('user_id', user.id)
-      .then(() => {
+      .then(({ error }) => {
+        if (error) {
+          void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+          return
+        }
         queryClient.setQueryData<ConversationWithPeers[]>(['conversations', user.id], (old) =>
           old?.map((c) => (c.id === conversationId ? { ...c, unread_count: 0 } : c)))
+        void queryClient.invalidateQueries({ queryKey: ['unread-messages'] })
       })
-  }, [conversationId, user, lastMessageId, queryClient])
+  }, [conversationId, user, lastMessageId, queryClient, tabVisible])
+
+  // Realtime: keep the conversation list itself fresh (a message in
+  // another chat, a brand-new conversation, a delete) while this page
+  // is open — previously only the open chat updated.
+  useEffect(() => {
+    if (!user) return
+    const channel = supabase.channel(`conversation-list-${user.id}`)
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'messages' },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+          void queryClient.invalidateQueries({ queryKey: ['unread-messages'] })
+        })
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'conversation_members', filter: `user_id=eq.${user.id}` },
+        () => { void queryClient.invalidateQueries({ queryKey: ['conversations'] }) })
+      .subscribe()
+    return () => { void supabase.removeChannel(channel) }
+  }, [user?.id, queryClient])
 
   // Realtime: new messages + typing indicators for the open conversation.
   useEffect(() => {
@@ -473,19 +568,34 @@ export default function Messages() {
     }
   }, [conversationId, queryClient, user?.id])
 
+  const messagesScrollRef = useRef<HTMLDivElement>(null)
+  const nearBottomRef = useRef(true)
+  const scrolledConvRef = useRef<string | null>(null)
+  useEffect(() => { nearBottomRef.current = true }, [conversationId])
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages?.length, typingName, conversationId])
+    const el = messagesScrollRef.current
+    if (!el || !messages?.length) return
+    const firstOpen = scrolledConvRef.current !== conversationId
+    const lastMine = messages[messages.length - 1]?.sender_id === user?.id
+    if (firstOpen || nearBottomRef.current || lastMine) {
+      el.scrollTo({ top: el.scrollHeight, behavior: firstOpen ? 'auto' : 'smooth' })
+      if (firstOpen) scrolledConvRef.current = conversationId ?? null
+    }
+  }, [messages?.length, typingName, conversationId, user?.id])
 
   async function startChat(person: Profile) {
+    await runOnce(`start-chat-${person.id}`, () => startChatInner(person))
+  }
+  async function startChatInner(person: Profile) {
     if (!user) return
     // Reuse an existing direct conversation with this person when there is one.
     const existing = conversations?.find(
       (c) => c.kind === 'direct' && c.members.some((m) => m.id === person.id),
     )
     if (existing) { setShowNew(false); navigate(`/messages/${existing.id}`); return }
-    const { data: followsBack } = await supabase.from('follows')
+    const { data: followsBack, error: followsBackError } = await supabase.from('follows')
       .select('follower_id').eq('follower_id', person.id).eq('following_id', user.id).maybeSingle()
+    if (followsBackError) { setChatError('Could not start the chat — please check your connection and try again.'); return }
     const convId = crypto.randomUUID()
     const { error } = await supabase.from('conversations')
       .insert({ id: convId, kind: 'direct', created_by: user.id, is_request: !followsBack })
@@ -494,7 +604,12 @@ export default function Messages() {
       { conversation_id: convId, user_id: user.id },
       { conversation_id: convId, user_id: person.id },
     ])
-    if (memberError) { setChatError(`Could not start the chat: ${memberError.message}`); return }
+    if (memberError) {
+      // Remove the orphan conversation row so retries don't pile them up.
+      await supabase.from('conversations').delete().eq('id', convId)
+      setChatError(`Could not start the chat: ${memberError.message}`)
+      return
+    }
     setChatError(null)
     await queryClient.invalidateQueries({ queryKey: ['conversations'] })
     setShowNew(false)
@@ -521,7 +636,11 @@ export default function Messages() {
       ...selectedPeople.map((p) => ({ conversation_id: convId, user_id: p.id })),
     ])
     setCreatingGroup(false)
-    if (memberError) { setChatError(`Could not create the group chat: ${memberError.message}`); return }
+    if (memberError) {
+      await supabase.from('conversations').delete().eq('id', convId)
+      setChatError(`Could not create the group chat: ${memberError.message}`)
+      return
+    }
     setChatError(null)
     await queryClient.invalidateQueries({ queryKey: ['conversations'] })
     setShowNew(false)
@@ -551,6 +670,7 @@ export default function Messages() {
     }
     if (conversationId === conv.id) navigate('/messages')
     void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    void queryClient.invalidateQueries({ queryKey: ['unread-messages'] })
   }, [user, conversationId, navigate, queryClient])
 
   async function broadcastTyping() {
@@ -566,34 +686,53 @@ export default function Messages() {
     await channel.send({ type: 'broadcast', event: 'typing', payload: { name: me.display_name } }).catch(() => undefined)
   }
 
+  const sendingRef = useRef(false)
   async function send(e: FormEvent) {
     e.preventDefault()
-    if (!user || !conversationId || !draft.trim()) return
+    if (!user || !conversationId || !draft.trim() || sendingRef.current) return
+    sendingRef.current = true
+    const convId = conversationId
     const content = draft.trim()
-    const replyId = replyTo?.id ?? null
+    const reply = replyTo
     setDraft('')
     setReplyTo(null)
     setShowEmoji(false)
-    const { error } = await supabase.from('messages').insert({
-      conversation_id: conversationId,
-      sender_id: user.id,
-      content,
-      reply_to_id: replyId,
-    })
-    if (error) {
-      // Restore the draft so a failed send never eats the user's words.
-      setDraft(content)
-      setChatError(`Message not sent: ${error.message}`)
-      return
+    try {
+      const { error } = await supabase.from('messages').insert({
+        conversation_id: convId,
+        sender_id: user.id,
+        content,
+        reply_to_id: reply?.id ?? null,
+      })
+      if (error) {
+        // Restore draft + reply into THAT chat (the user may have
+        // switched chats or typed something new meanwhile).
+        setDrafts((prev) => ({ ...prev, [convId]: prev[convId]?.trim() ? `${content}\n${prev[convId]}` : content }))
+        if (conversationId === convId) setReplyTo(reply)
+        setChatError(`Message not sent: ${error.message}`)
+        return
+      }
+      setChatError(null)
+      void queryClient.invalidateQueries({ queryKey: ['messages', convId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    } finally {
+      sendingRef.current = false
     }
-    setChatError(null)
-    void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
-    void queryClient.invalidateQueries({ queryKey: ['conversations'] })
   }
 
   async function sendImage(file: File) {
     if (!user || !conversationId) return
-    const prepared = await compressImage(file)
+    await runOnce('send-image', () => sendImageInner(file))
+  }
+  async function sendImageInner(file: File) {
+    if (!user || !conversationId) return
+    let prepared: Blob
+    try {
+      prepared = await compressImage(file)
+    } catch {
+      setChatError('Image not sent: that photo could not be read. Try a different one.')
+      return
+    }
     const path = `${user.id}/${crypto.randomUUID()}.jpg`
     const { error } = await supabase.storage.from('message-media').upload(path, prepared, { contentType: 'image/jpeg' })
     if (error) { setChatError(`Image not sent: ${error.message}`); return }
@@ -601,10 +740,13 @@ export default function Messages() {
     if (!data?.signedUrl) { setChatError('Image not sent: could not create a link for it.'); return }
     const { error: msgError } = await supabase.from('messages').insert({
       conversation_id: conversationId, sender_id: user.id, content: '', media_url: data.signedUrl, media_type: 'image',
+      reply_to_id: replyTo?.id ?? null,
     })
     if (msgError) { setChatError(`Image not sent: ${msgError.message}`); return }
     setChatError(null)
+    setReplyTo(null)
     void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
+    void queryClient.invalidateQueries({ queryKey: ['conversations'] })
   }
 
   async function deleteMessage(msg: Message) {
@@ -621,12 +763,14 @@ export default function Messages() {
   /** Quick 👍 when the composer is empty (Messenger's like button). */
   async function sendLike() {
     if (!user || !conversationId) return
+    await runOnce('send-like', async () => {
     const { error } = await supabase.from('messages').insert({
       conversation_id: conversationId, sender_id: user.id, content: '👍',
     })
     if (error) { setChatError(`Message not sent: ${error.message}`); return }
     void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
     void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    })
   }
 
   /**
@@ -723,6 +867,25 @@ export default function Messages() {
     ? others.filter((m) => m.username.startsWith(mentionMatch[1].toLowerCase())).slice(0, 5)
     : []
 
+  const peerBlocked = !!(activeConv?.kind === 'direct' && peerOf(activeConv, user?.id ?? '')
+    && blockedIds.has(peerOf(activeConv, user?.id ?? '')!.id))
+  async function toggleBlockPeer() {
+    if (!user || !activeConv) return
+    const peer = peerOf(activeConv, user.id)
+    if (!peer) return
+    if (!blockedIds.has(peer.id) && !window.confirm(`Block ${peer.display_name}? Their posts will be hidden from you.`)) return
+    await runOnce('block', async () => {
+      const err = blockedIds.has(peer.id)
+        ? await unblockUser(user.id, peer.id)
+        : await blockUser(user.id, peer.id)
+      if (err) { setChatError(`Could not update block: ${err}`); return }
+      setChatError(null)
+      void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
+      void queryClient.invalidateQueries({ queryKey: ['blocked'] })
+    })
+  }
+
+
   const chatQuery = chatSearch.trim().toLowerCase()
   const filteredConversations = (conversations ?? []).filter((conv) => {
     if (!chatQuery) return true
@@ -741,7 +904,7 @@ export default function Messages() {
       )}
     <div className="flex gap-3">
       {/* Conversation list */}
-      <section className={`card w-full shrink-0 p-3 sm:w-80 ${conversationId ? 'hidden sm:block' : ''}`} aria-label="Conversations">
+      <section className={`card min-h-[calc(100dvh-9.25rem-env(safe-area-inset-bottom))] w-full shrink-0 p-3 sm:min-h-0 sm:max-h-[calc(100dvh-9.25rem-env(safe-area-inset-bottom))] sm:w-80 sm:overflow-y-auto sm:overscroll-contain md:max-h-[calc(100dvh-6.75rem)] ${conversationId ? 'hidden sm:block' : ''}`} aria-label="Conversations">
         <div className="mb-2 flex items-center justify-between px-1">
           <h1 className="text-lg font-bold">Messages</h1>
           <span className="flex items-center gap-1">
@@ -791,6 +954,10 @@ export default function Messages() {
               </div>
             )}
             {peopleError && <p role="alert" className="px-1 text-sm text-red-500">People search couldn't load — check your connection and try again.</p>}
+            {peopleQuery.trim().length >= 2 && peopleLoading && <p className="px-1 text-sm text-zinc-500" role="status">Searching…</p>}
+            {peopleQuery.trim().length >= 2 && !peopleLoading && !peopleError && people?.length === 0 && (
+              <p className="px-1 text-sm text-zinc-500">No one found for “{peopleQuery.trim()}”.</p>
+            )}
             {people?.map((person) => {
               const picked = selectedPeople.some((p) => p.id === person.id)
               return (
@@ -869,122 +1036,109 @@ export default function Messages() {
       </section>
 
       {/* Chat pane */}
-      <section className={`card flex min-h-[72vh] flex-1 flex-col ${conversationId ? '' : 'hidden sm:flex'}`} aria-label="Chat">
-        {!conversationId || !activeConv ? (
+      <section className={`card flex h-[calc(100dvh-9.25rem-env(safe-area-inset-bottom))] min-h-0 min-w-0 flex-1 flex-col md:h-[calc(100dvh-6.75rem)] ${conversationId ? '' : 'hidden sm:flex'}`} aria-label="Chat">
+        {!conversationId ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
             <p className="text-lg font-semibold">Pick a conversation 💬</p>
             <p className="text-sm text-zinc-500">Your chats are private and update in real time.</p>
           </div>
+        ) : !activeConv ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
+            {conversationsLoading ? (
+              <>
+                <div className="skeleton h-12 w-12 !rounded-full" aria-hidden />
+                <p className="text-sm text-zinc-500" role="status">Loading this chat…</p>
+              </>
+            ) : (
+              <>
+                <p className="text-lg font-semibold">This chat isn't available</p>
+                <p className="max-w-xs text-sm text-zinc-500">
+                  It may have been deleted, or you may no longer be a member of it.
+                </p>
+                <div className="mt-2 flex flex-wrap justify-center gap-2">
+                  <button type="button" className="btn-brand !px-4 !py-2 text-sm" onClick={() => navigate('/messages')}>
+                    Back to messages
+                  </button>
+                  <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-sm dark:border-zinc-700" onClick={() => void refetchConversations()}>
+                    Try again
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         ) : (
           <>
-            <header className="flex items-center gap-2.5 border-b border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
-              <button type="button" className="btn-ghost !p-2 sm:hidden" onClick={() => navigate('/messages')} aria-label="Back to conversations">
-                <ArrowLeft className="h-5 w-5" />
+            {/* Messenger-style header: avatar + name + presence on the
+                left (tap opens chat details); in 1-1 chats, clear filled
+                phone + video buttons on the right. Group chats are
+                chat-only — no group call buttons. Block/Report live in
+                the info sheet, so the header stays uncluttered. */}
+            <header className="flex items-center gap-0.5 border-b border-zinc-200 px-1.5 py-2 dark:border-zinc-800 min-[400px]:gap-1.5 min-[400px]:px-3">
+              <button type="button" className="btn-ghost h-11 w-11 shrink-0 !p-0 sm:hidden" onClick={() => navigate('/messages')} aria-label="Back to conversations">
+                <ArrowLeft className="h-6 w-6" />
               </button>
-              <span className="relative shrink-0">
-                {activeConv.kind === 'group' && activeConv.photo_url ? (
-                  <img src={activeConv.photo_url} alt="" className="img-fade h-9 w-9 rounded-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
-                ) : (
-                  <Avatar profile={activeConv.kind === 'group' ? null : peerOf(activeConv, user.id)} size="sm" />
-                )}
-                {activeConv.kind === 'direct' && peerOnlineNow && (
-                  <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500 dark:border-zinc-950" aria-label="Active now" />
-                )}
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1 font-semibold leading-tight">
-                  <span className="truncate">{titleOf(activeConv, user.id)}</span>
-                  {activeConv.kind === 'direct' && <VerifiedBadge profile={peerOf(activeConv, user.id)} className="h-4 w-4" />}
-                </p>
-                <p className="truncate text-xs text-zinc-500">
-                  {typingName
-                    ? `${typingName} is typing…`
-                    : activeConv.kind === 'group'
-                      ? `${activeConv.members.length} members${peerOnlineNow ? ' · Active now' : ''}`
-                      : peerOnlineNow ? 'Active now' : 'Active on Rifav'}
-                </p>
-              </div>
+              <button type="button" onClick={() => setShowInfo(true)}
+                aria-label={`Chat details for ${titleOf(activeConv, user.id)}`}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl px-1 py-0.5 text-left transition hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                <span className="relative shrink-0">
+                  {activeConv.kind === 'group' && activeConv.photo_url ? (
+                    <img src={activeConv.photo_url} alt="" className="img-fade h-11 w-11 rounded-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+                  ) : (
+                    <Avatar profile={activeConv.kind === 'group' ? null : peerOf(activeConv, user.id)} size="md" />
+                  )}
+                  {activeConv.kind === 'direct' && peerOnlineNow && (
+                    <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-500 dark:border-zinc-950" aria-label="Active now" />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1 text-[15px] font-bold leading-tight">
+                    <span className="truncate">{titleOf(activeConv, user.id)}</span>
+                    {activeConv.kind === 'direct' && <VerifiedBadge profile={peerOf(activeConv, user.id)} className="h-4 w-4 shrink-0" />}
+                  </span>
+                  {typingName ? (
+                    <span className="block truncate text-xs font-medium text-brand-pink">{typingName} is typing…</span>
+                  ) : activeConv.kind === 'group' ? (
+                    <span className="block truncate text-xs text-zinc-500">
+                      {activeConv.members.length} members{peerOnlineNow ? ' · Active now' : ''}
+                    </span>
+                  ) : peerOnlineNow ? (
+                    <span className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden /> Active now
+                    </span>
+                  ) : (
+                    <span className="block truncate text-xs text-zinc-500">@{peerOf(activeConv, user.id)?.username ?? ''}</span>
+                  )}
+                </span>
+              </button>
               {activeConv.kind === 'direct' && peerOf(activeConv, user.id) && (
                 <>
-                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
+                  <button type="button"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-pink/10 text-brand-pink transition hover:bg-brand-pink/20 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                     aria-label={`Voice call ${peerOf(activeConv, user.id)!.display_name}`}
                     title="Voice call"
-                    disabled={callPhase !== 'idle' || blockedIds.has(peerOf(activeConv, user.id)!.id)}
+                    disabled={callPhase !== 'idle' || peerBlocked}
                     onClick={() => void startCall(peerFromProfile(peerOf(activeConv, user.id)!), 'voice')}>
-                    <Phone className="h-5 w-5" />
+                    <Phone className="h-[22px] w-[22px]" strokeWidth={2.2} />
                   </button>
-                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
+                  <button type="button"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-pink/10 text-brand-pink transition hover:bg-brand-pink/20 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                     aria-label={`Video call ${peerOf(activeConv, user.id)!.display_name}`}
                     title="Video call"
-                    disabled={callPhase !== 'idle' || blockedIds.has(peerOf(activeConv, user.id)!.id)}
+                    disabled={callPhase !== 'idle' || peerBlocked}
                     onClick={() => void startCall(peerFromProfile(peerOf(activeConv, user.id)!), 'video')}>
-                    <Video className="h-5 w-5" />
-                  </button>
-                  <button type="button" className="btn-ghost shrink-0 !p-2 text-red-500"
-                    aria-label={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock this user' : 'Block this user'}
-                    title={blockedIds.has(peerOf(activeConv, user.id)!.id) ? 'Unblock' : 'Block'}
-                    disabled={busyKeys.has('block')}
-                    onClick={async () => {
-                      const peer = peerOf(activeConv, user.id)!
-                      if (!blockedIds.has(peer.id) && !window.confirm(`Block ${peer.display_name}? Their posts will be hidden from you.`)) return
-                      await runOnce('block', async () => {
-                        const err = blockedIds.has(peer.id)
-                          ? await unblockUser(user.id, peer.id)
-                          : await blockUser(user.id, peer.id)
-                        if (err) { setChatError(`Could not update block: ${err}`); return }
-                        setChatError(null)
-                        void queryClient.invalidateQueries({ queryKey: ['blocked-ids'] })
-                        void queryClient.invalidateQueries({ queryKey: ['blocked'] })
-                      })
-                    }}>
-                    <Ban className="h-5 w-5" />
-                  </button>
-                  <button type="button" className="btn-ghost shrink-0 !p-2 text-red-500"
-                    aria-label="Report this user" title="Report"
-                    onClick={() => setShowReportPeer(true)}>
-                    <Flag className="h-5 w-5" />
+                    <Video className="h-[24px] w-[24px]" strokeWidth={2.2} />
                   </button>
                 </>
               )}
-              {activeConv.kind === 'group' && (
-                <>
-                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
-                    aria-label="Group voice call" title="Group voice call (up to 5 people)"
-                    disabled={callPhase !== 'idle' || groupCallPhase !== 'idle'}
-                    onClick={() => {
-                      if (activeConv.members.length <= 5) {
-                        void startGroupCall({ conversationId: activeConv.id, title: titleOf(activeConv, user.id), members: activeConv.members.map(peerFromProfile), kind: 'voice' })
-                      } else {
-                        setCallInviteIds(new Set(activeConv.members.filter((m) => m.id !== user.id).slice(0, 4).map((m) => m.id)))
-                        setPendingCallKind('voice')
-                      }
-                    }}>
-                    <Phone className="h-5 w-5" />
-                  </button>
-                  <button type="button" className="btn-ghost shrink-0 !p-2 text-brand-pink"
-                    aria-label="Group video call" title="Group video call (up to 5 people)"
-                    disabled={callPhase !== 'idle' || groupCallPhase !== 'idle'}
-                    onClick={() => {
-                      if (activeConv.members.length <= 5) {
-                        void startGroupCall({ conversationId: activeConv.id, title: titleOf(activeConv, user.id), members: activeConv.members.map(peerFromProfile), kind: 'video' })
-                      } else {
-                        setCallInviteIds(new Set(activeConv.members.filter((m) => m.id !== user.id).slice(0, 4).map((m) => m.id)))
-                        setPendingCallKind('video')
-                      }
-                    }}>
-                    <Video className="h-5 w-5" />
-                  </button>
-                </>
-              )}
-              <button type="button" className="btn-ghost shrink-0 !p-2" aria-label="Chat settings, members, nicknames and theme"
+              <button type="button" className="btn-ghost h-11 w-11 shrink-0 !p-0" aria-label="Chat settings, members, nicknames and theme" title="Chat details"
                 onClick={() => setShowInfo(true)}>
-                <Info className="h-5 w-5" />
+                <Info className="h-6 w-6" />
               </button>
             </header>
 
             {activeConv.kind === 'direct' && peerOf(activeConv, user.id) && blockedIds.has(peerOf(activeConv, user.id)!.id) && (
               <p className="bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">
-                You blocked this user. Their posts are hidden from you. Tap the block icon above to unblock.
+                You blocked this user. Their posts are hidden from you, and messaging is paused. Unblock from chat settings (ⓘ) to message again.
               </p>
             )}
             {showReportPeer && activeConv.kind === 'direct' && peerOf(activeConv, user.id) && (
@@ -994,55 +1148,6 @@ export default function Messages() {
                 onClose={() => setShowReportPeer(false)}
               />
             )}
-            {/* Portal: in place this sat inside the .card chat section,
-                whose content-visibility containment clips fixed sheets. */}
-            {pendingCallKind && activeConv.kind === 'group' && createPortal(
-              <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true" aria-label="Choose who to call"
-                onClick={() => setPendingCallKind(null)}>
-                <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 dark:bg-zinc-900 sm:rounded-3xl"
-                  onClick={(e) => e.stopPropagation()}>
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <h3 className="min-w-0 truncate text-base font-bold">Choose who to call</h3>
-                    <button type="button" className="btn-ghost shrink-0 !p-2" aria-label="Close" onClick={() => setPendingCallKind(null)}><X className="h-5 w-5" /></button>
-                  </div>
-                  <p className="mb-3 text-sm text-zinc-500">Group calls hold up to 5 people, so pick up to 4 to ring. {callInviteIds.size}/4 selected.</p>
-                  <ul className="space-y-1">
-                    {activeConv.members.filter((m) => m.id !== user.id).map((m) => {
-                      const checked = callInviteIds.has(m.id)
-                      const full = !checked && callInviteIds.size >= 4
-                      return (
-                        <li key={m.id}>
-                          <button type="button" disabled={full} aria-pressed={checked}
-                            className={`flex min-h-11 w-full items-center gap-3 rounded-2xl px-3 py-2 text-left ${checked ? 'bg-brand-pink/10' : ''} ${full ? 'opacity-40' : ''}`}
-                            onClick={() => setCallInviteIds((prev) => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else if (next.size < 4) next.add(m.id); return next })}>
-                            <Avatar profile={m} size="sm" />
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-semibold">{displayNameOf(activeConv, m)}</span>
-                              <span className="block truncate text-xs text-zinc-500">@{m.username}</span>
-                            </span>
-                            {checked && <Check className="h-5 w-5 shrink-0 text-brand-pink" />}
-                          </button>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                  <button type="button" className="btn-primary mt-4 w-full" disabled={callInviteIds.size === 0}
-                    onClick={() => {
-                      const kind = pendingCallKind
-                      setPendingCallKind(null)
-                      void startGroupCall({
-                        conversationId: activeConv.id,
-                        title: titleOf(activeConv, user.id),
-                        members: activeConv.members.filter((m) => m.id === user.id || callInviteIds.has(m.id)).map(peerFromProfile),
-                        kind,
-                      })
-                    }}>
-                    Start {pendingCallKind} call ({callInviteIds.size + 1} people)
-                  </button>
-                </div>
-              </div>,
-              document.body,
-            )}
             {activeConv.is_request && activeConv.created_by !== user.id && (
               <div className="flex items-center justify-between gap-2 bg-brand-gradient-soft px-4 py-2 text-sm">
                 <span>This person isn't following you back yet.</span>
@@ -1050,7 +1155,12 @@ export default function Messages() {
               </div>
             )}
 
-            <div className="flex-1 space-y-1.5 overflow-y-auto p-3" style={{ background: activeTheme.tint }} aria-live="polite">
+            <div ref={messagesScrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget
+                nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+              }}
+              className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain p-3" style={{ background: activeTheme.tint }} aria-live="polite">
               {messagesLoading && (
                 <div className="space-y-2" aria-label="Loading messages">
                   <div className="skeleton h-10 w-2/3 !rounded-3xl" aria-hidden />
@@ -1113,13 +1223,13 @@ export default function Messages() {
                           style={mine ? { background: activeTheme.bubble } : undefined}
                         >
                           {!mine && activeConv.kind === 'group' && !prevSame && (
-                            <p className="mb-0.5 flex items-center gap-1 text-xs font-semibold opacity-80">
-                              {displayNameOf(activeConv, sender)}
+                            <p className="mb-0.5 flex min-w-0 items-center gap-1 text-xs font-semibold opacity-80">
+                              <span className="truncate">{displayNameOf(activeConv, sender)}</span>
                               <VerifiedBadge profile={sender} className="h-3.5 w-3.5" />
                             </p>
                           )}
                           {replied && (
-                            <p className={`mb-1 rounded-xl px-2 py-1 text-xs ${mine ? 'bg-white/20' : 'bg-zinc-200 dark:bg-zinc-700'}`}>
+                            <p className={`mb-1 break-words rounded-xl px-2 py-1 text-xs ${mine ? 'bg-white/20' : 'bg-zinc-200 dark:bg-zinc-700'}`}>
                               ↩ {replied.is_deleted ? 'Deleted message' : previewOf(replied).slice(0, 80)}
                             </p>
                           )}
@@ -1127,7 +1237,7 @@ export default function Messages() {
                             ? <p className="italic opacity-70">This message was deleted</p>
                             : <>
                                 {msg.media_url && msg.media_type === 'image' && (
-                                  <img src={msg.media_url} alt="Shared photo" loading="lazy" decoding="async" className="img-fade mb-1 max-h-56 rounded-2xl bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+                                  <MessageImage url={msg.media_url} />
                                 )}
                                 {msg.media_url && msg.media_type === 'audio' && (
                                   <VoicePlayer src={msg.media_url} durationHint={msg.audio_duration_sec ?? null}
@@ -1259,16 +1369,16 @@ export default function Messages() {
                 </div>
               )}
               {replyTo && (
-                <p className="mb-2 flex items-center justify-between rounded-xl bg-zinc-100 px-3 py-1.5 text-xs dark:bg-zinc-800">
-                  <span>Replying to: {previewOf(replyTo).slice(0, 60)}</span>
-                  <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancel reply">✕</button>
+                <p className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-zinc-100 py-1 pl-3 pr-1 text-xs dark:bg-zinc-800">
+                  <span className="min-w-0 truncate">Replying to: {previewOf(replyTo).slice(0, 60)}</span>
+                  <button type="button" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full" onClick={() => setReplyTo(null)} aria-label="Cancel reply">✕</button>
                 </p>
               )}
               {showEmoji && (
-                <div className="mb-2 grid grid-cols-8 gap-1 rounded-2xl bg-zinc-100 p-2 dark:bg-zinc-800" role="group" aria-label="Emoji picker">
+                <div className="mb-2 grid grid-cols-6 gap-1 rounded-2xl bg-zinc-100 p-2 dark:bg-zinc-800 min-[420px]:grid-cols-8" role="group" aria-label="Emoji picker">
                   {EMOJI_PICKER.map((emoji) => (
                     <button key={emoji} type="button" aria-label={`Add ${emoji}`}
-                      className="rounded-xl p-1.5 text-2xl transition hover:scale-110 hover:bg-white dark:hover:bg-zinc-700"
+                      className="flex min-h-[44px] items-center justify-center rounded-xl p-1.5 text-2xl transition hover:scale-110 hover:bg-white dark:hover:bg-zinc-700"
                       onClick={() => setDraft((d) => (d + emoji).slice(0, 4000))}>
                       {emoji}
                     </button>
@@ -1289,34 +1399,43 @@ export default function Messages() {
               <div className="flex items-end gap-1.5">
                 <input ref={fileRef} type="file" accept="image/*" hidden
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void sendImage(f); e.target.value = '' }} />
-                <button type="button" className="btn-ghost shrink-0 !p-2" aria-label="Send a photo" onClick={() => fileRef.current?.click()}>
-                  <ImagePlus className="h-5 w-5" />
+                {/* Photo send: filled gradient circle (was a faint ghost
+                    icon people couldn't find) — always clearly visible. */}
+                <button type="button"
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white shadow-soft transition hover:opacity-95 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 ${busyKeys.has('send-image') ? 'animate-pulse' : ''}`}
+                  aria-label="Send a photo" title="Send a photo"
+                  disabled={peerBlocked || busyKeys.has('send-image')} onClick={() => fileRef.current?.click()}>
+                  <ImagePlus className="h-6 w-6" strokeWidth={2.2} />
                 </button>
-                <button type="button" className={`btn-ghost shrink-0 !p-2 ${showVoice ? 'text-brand-pink' : ''}`}
-                  aria-label="Record a voice message" aria-expanded={showVoice}
+                <button type="button" className={`btn-ghost h-11 w-11 shrink-0 !p-0 ${showVoice ? 'text-brand-pink' : ''}`}
+                  aria-label="Record a voice message" aria-expanded={showVoice} disabled={peerBlocked}
                   onClick={() => setShowVoice((v) => !v)}>
-                  <Mic className="h-5 w-5" />
+                  <Mic className="h-6 w-6" />
                 </button>
                 <label className="sr-only" htmlFor="chat-input">Type a message</label>
-                <textarea id="chat-input" className="input max-h-32 flex-1 resize-none" placeholder="Message… 😊" value={draft} rows={1}
+                <textarea id="chat-input" ref={composerRef} className="input max-h-32 min-w-0 flex-1 resize-none overflow-y-auto"
+                  placeholder={peerBlocked ? 'Messaging paused — you blocked this user' : 'Message… 😊'}
+                  value={draft} rows={1} disabled={peerBlocked}
                   onChange={(e) => { setDraft(e.target.value); void broadcastTyping() }} maxLength={4000}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    // Enter during IME composition (Bengali/Japanese input)
+                    // confirms the composition — it must not send.
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault()
                       e.currentTarget.form?.requestSubmit()
                     }
                   }} />
-                <button type="button" className={`btn-ghost shrink-0 !p-2 ${showEmoji ? 'text-brand-pink' : ''}`}
-                  aria-label="Add an emoji" aria-expanded={showEmoji}
+                <button type="button" className={`btn-ghost h-11 w-11 shrink-0 !p-0 ${showEmoji ? 'text-brand-pink' : ''}`}
+                  aria-label="Add an emoji" aria-expanded={showEmoji} disabled={peerBlocked}
                   onClick={() => setShowEmoji((v) => !v)}>
-                  <Smile className="h-5 w-5" />
+                  <Smile className="h-6 w-6" />
                 </button>
                 {draft.trim() ? (
-                  <button type="submit" className="btn-brand shrink-0 !p-3" aria-label="Send message">
+                  <button type="submit" className="btn-brand shrink-0 !p-3" aria-label="Send message" disabled={peerBlocked}>
                     <Send className="h-4 w-4" />
                   </button>
                 ) : (
-                  <button type="button" className="btn-brand shrink-0 !p-3" aria-label="Send a thumbs up"
+                  <button type="button" className="btn-brand shrink-0 !p-3" aria-label="Send a thumbs up" disabled={peerBlocked || busyKeys.has('send-like')}
                     onClick={() => void sendLike()}>
                     <ThumbsUp className="h-4 w-4" />
                   </button>
@@ -1332,6 +1451,9 @@ export default function Messages() {
         conv={activeConv}
         myId={user.id}
         onlineIds={onlineIds}
+        peerBlocked={peerBlocked}
+        onToggleBlock={() => void toggleBlockPeer()}
+        onReportPeer={() => { setShowInfo(false); setShowReportPeer(true) }}
         onClose={() => setShowInfo(false)}
         onChanged={() => void queryClient.invalidateQueries({ queryKey: ['conversations'] })}
       />
@@ -1350,15 +1472,35 @@ function ChatInfo({
   conv,
   myId,
   onlineIds,
+  peerBlocked,
+  onToggleBlock,
+  onReportPeer,
   onClose,
   onChanged,
 }: {
   conv: ConversationWithPeers
   myId: string
   onlineIds: Set<string>
+  peerBlocked: boolean
+  onToggleBlock: () => void
+  onReportPeer: () => void
   onClose: () => void
   onChanged: () => void
 }) {
+  // Escape closes + body scroll-lock (sheet basics; was missing here).
+  useEffect(() => {
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [onClose])
   const [note, setNote] = useState<string | null>(null)
   const [nickDrafts, setNickDrafts] = useState<Record<string, string>>(() =>
     Object.fromEntries(conv.members.map((m) => [m.id, nickOf(conv, m.id) ?? ''])),
@@ -1369,14 +1511,16 @@ function ChatInfo({
   const photoRef = useRef<HTMLInputElement>(null)
   const isGroup = conv.kind === 'group'
 
-  const { data: inviteResults } = useQuery({
+  const { data: inviteResults, isError: inviteSearchError } = useQuery({
     queryKey: ['invite-search', conv.id, inviteQuery],
     enabled: isGroup && inviteQuery.trim().length >= 2,
     queryFn: async () => {
-      const q = inviteQuery.trim()
-      const { data } = await supabase.from('profiles').select('*')
+      const q = sanitizeSearchQuery(inviteQuery)
+      if (q.length < 2) return [] as Profile[]
+      const { data, error } = await supabase.from('profiles').select('*')
         .or(`display_name.ilike.%${q}%,username.ilike.%${q}%`)
         .limit(8)
+      if (error) throw error
       return ((data ?? []) as unknown as Profile[])
         .filter((p) => !conv.members.some((m) => m.id === p.id))
     },
@@ -1407,6 +1551,7 @@ function ChatInfo({
   }
 
   async function changeGroupPhoto(file: File) {
+    if (busy) return
     setBusy(true)
     try {
       const prepared = await compressImage(file)
@@ -1421,6 +1566,16 @@ function ChatInfo({
     } finally {
       setBusy(false)
     }
+  }
+
+  async function removeGroupPhoto() {
+    if (busy) return
+    if (!window.confirm('Remove the group photo?')) return
+    setBusy(true)
+    const { error } = await supabase.from('conversations').update({ photo_url: null }).eq('id', conv.id)
+    setBusy(false)
+    setNote(error ? `Could not remove the group photo: ${error.message}` : 'Group photo removed.')
+    if (!error) onChanged()
   }
 
   async function invite(person: Profile) {
@@ -1456,24 +1611,45 @@ function ChatInfo({
           ) : (
             <Avatar profile={isGroup ? null : peerOf(conv, myId)} size="lg" />
           )}
-          <p className="flex items-center gap-1 font-semibold">
-            {titleOf(conv, myId)}
+          <p className="flex max-w-full items-center justify-center gap-1 break-words text-center font-semibold">
+            <span className="min-w-0 break-words">{titleOf(conv, myId)}</span>
             {!isGroup && <VerifiedBadge profile={peerOf(conv, myId)} className="h-4 w-4" />}
           </p>
           {isGroup && (
             <>
               <input ref={photoRef} type="file" accept="image/*" hidden
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) void changeGroupPhoto(f) }} />
-              <button type="button" className="btn-ghost !px-3 !py-1.5 text-sm" disabled={busy}
-                onClick={() => photoRef.current?.click()}>
-                <Camera className="h-4 w-4" /> {conv.photo_url ? 'Change group photo' : 'Set group photo'}
-              </button>
+                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void changeGroupPhoto(f) }} />
+              <span className="flex flex-wrap items-center justify-center gap-1">
+                <button type="button" className="btn-ghost !px-3 !py-1.5 text-sm" disabled={busy}
+                  onClick={() => photoRef.current?.click()}>
+                  <Camera className="h-4 w-4" /> {conv.photo_url ? 'Change group photo' : 'Set group photo'}
+                </button>
+                {conv.photo_url && (
+                  <button type="button" className="btn-ghost !px-3 !py-1.5 text-sm text-red-500" disabled={busy}
+                    onClick={() => void removeGroupPhoto()}>
+                    Remove photo
+                  </button>
+                )}
+              </span>
             </>
           )}
         </div>
 
         {note && (
           <p role="status" className="mb-3 rounded-2xl bg-brand-gradient-soft px-3 py-2 text-xs">{note}</p>
+        )}
+
+        {!isGroup && peerOf(conv, myId) && (
+          <div className="mb-4 flex flex-wrap gap-2">
+            <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-sm text-red-500 dark:border-zinc-700"
+              onClick={onToggleBlock}>
+              <Ban className="h-4 w-4" /> {peerBlocked ? 'Unblock user' : 'Block user'}
+            </button>
+            <button type="button" className="btn-ghost border border-zinc-300 !px-4 text-sm text-red-500 dark:border-zinc-700"
+              onClick={onReportPeer}>
+              <Flag className="h-4 w-4" /> Report user
+            </button>
+          </div>
         )}
 
         <h3 className="mb-2 text-sm font-bold">Theme</h3>
@@ -1486,7 +1662,7 @@ function ChatInfo({
               aria-checked={themeId === theme.id}
               title={theme.name}
               aria-label={`${theme.name} theme`}
-              className={`h-10 w-10 rounded-full transition ${themeId === theme.id ? 'ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950' : ''}`}
+              className={`h-11 w-11 shrink-0 rounded-full transition ${themeId === theme.id ? 'ring-2 ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950' : ''}`}
               style={{ background: theme.swatch }}
               onClick={() => void saveTheme(theme.id)}
             />
@@ -1496,9 +1672,9 @@ function ChatInfo({
         <h3 className="mb-2 text-sm font-bold">Nicknames</h3>
         <ul className="mb-4 space-y-2">
           {conv.members.map((person) => (
-            <li key={person.id} className="flex items-center gap-2">
+            <li key={person.id} className="flex flex-wrap items-center gap-2">
               <Avatar profile={person} size="sm" />
-              <span className="min-w-0 flex-1">
+              <span className="min-w-[6rem] flex-1">
                 <span className="flex items-center gap-1 truncate text-sm font-semibold">
                   {person.display_name}{person.id === myId ? ' (you)' : ''}
                   <VerifiedBadge profile={person} className="h-3.5 w-3.5" />
@@ -1506,7 +1682,7 @@ function ChatInfo({
                 <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
               </span>
               <input
-                className="input !w-32 !py-1.5 text-sm"
+                className="input min-w-[7rem] flex-1 !py-1.5 text-sm sm:!w-32 sm:flex-none"
                 placeholder="Nickname"
                 maxLength={40}
                 aria-label={`Nickname for ${person.display_name}`}
@@ -1575,7 +1751,10 @@ function ChatInfo({
                   </button>
                 </li>
               ))}
-              {inviteQuery.trim().length >= 2 && inviteResults?.length === 0 && (
+              {inviteSearchError && (
+                <li className="px-1 py-1 text-sm text-red-500" role="alert">Search couldn't load — check your connection.</li>
+              )}
+              {inviteQuery.trim().length >= 2 && !inviteSearchError && inviteResults?.length === 0 && (
                 <li className="px-1 py-1 text-sm text-zinc-500">No one found who isn't already in the group.</li>
               )}
             </ul>

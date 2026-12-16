@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, CalendarClock, Eye, EyeOff, Globe2, ImagePlus, Lock, Mic, Music2, Trash2, Users, X } from 'lucide-react'
+import { BarChart3, CalendarClock, Eye, EyeOff, Globe2, ImagePlus, Lock, Mic, Palette, Type, Video, Music2, Trash2, Users, X } from 'lucide-react'
 import { compressImage, isImageFile, supabase, uploadToBucket } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
@@ -12,6 +12,7 @@ import MusicPicker from './MusicPicker'
 import MusicSticker from './MusicSticker'
 import type { SelectedMusic } from '../lib/music'
 import { extractAudioFromVideo, registerTrack } from '../lib/musicTracks'
+import { STORY_TEXT_COLORS, STORY_TEXT_FONTS, storyTextStyle } from '../lib/storyText'
 
 const VISIBILITY: { value: PostVisibility; label: string; icon: typeof Globe2 }[] = [
   { value: 'public', label: 'Everyone', icon: Globe2 },
@@ -58,7 +59,7 @@ function FilePreview({ file, onRemove, removeLabel }: {
         {file.name}
       </span>
       <button type="button" aria-label={removeLabel} onClick={onRemove}
-        className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white transition active:scale-90">
+        className="absolute right-1.5 top-1.5 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white transition active:scale-90">
         <X className="h-4 w-4" />
       </button>
     </span>
@@ -109,11 +110,25 @@ export default function PostComposer({
   const [storyText, setStoryText] = useState('')
   // Caption text position on the story (drag anywhere, saved on story)
   const [textPos, setTextPos] = useState({ x: 50, y: 58 })
+  // Caption colour + font style (saved on the story)
+  const [textColor, setTextColor] = useState<string>('#ffffff')
+  const [textFont, setTextFont] = useState<string>('classic')
+  const [textFocused, setTextFocused] = useState(false)
   const textDragRef = useRef<{ id: number; sx: number; sy: number; moved: boolean } | null>(null)
   // Prepared (decoded + compressed JPEG) story photo and its preview URL.
   // Preparing at pick time means a decode problem is reported immediately
   // with a friendly message, and the preview is exactly what uploads.
   const [storyPhoto, setStoryPhoto] = useState<{ blob: Blob; url: string } | null>(null)
+  const [storyVideo, setStoryVideo] = useState<{ file: File; url: string } | null>(null)
+  const storyTextRef = useRef<HTMLTextAreaElement>(null)
+  const STORY_BG = [
+    'linear-gradient(135deg,#7c3aed,#ec4899,#f97316)',
+    'linear-gradient(135deg,#0ea5e9,#2563eb,#7c3aed)',
+    'linear-gradient(135deg,#059669,#0d9488,#0ea5e9)',
+    'linear-gradient(135deg,#111827,#374151,#6b7280)',
+    'linear-gradient(135deg,#db2777,#e11d48,#f59e0b)',
+  ]
+  const [storyBg, setStoryBg] = useState(0)
   const [storyPreparing, setStoryPreparing] = useState(false)
   const [storyError, setStoryError] = useState<string | null>(null)
   const [storyDone, setStoryDone] = useState(false)
@@ -139,6 +154,36 @@ export default function PostComposer({
     submittingRef.current = true
     fn()
   }
+  // Snapshot of what was submitted: onSuccess clears ONLY fields that
+  // are unchanged since submit, so anything typed/picked while a slow
+  // upload was in flight is not wiped when the post lands.
+  const submittedPostRef = useRef<{ content: string; files: File[]; voice: RecordedVoice | null; scheduledFor: string; pollQuestion: string; pollOptions: string[]; music: SelectedMusic | null } | null>(null)
+  const submittedStoryRef = useRef<{ storyText: string; storyPhoto: { blob: Blob; url: string } | null; storyVideo: { file: File; url: string } | null; music: SelectedMusic | null } | null>(null)
+  const latestRef = useRef({ content, files, voice, scheduledFor, pollQuestion, pollOptions, music, storyText, storyPhoto, storyVideo })
+  latestRef.current = { content, files, voice, scheduledFor, pollQuestion, pollOptions, music, storyText, storyPhoto, storyVideo }
+
+  // Caption draft survives navigation / PWA kill / service-worker
+  // reload (caption text only — File objects cannot be persisted).
+  // Keyed per user + feed/group so drafts never leak between accounts
+  // or groups.
+  const draftKey = user ? `rifav-composer-draft:${user.id}:${groupId ?? 'feed'}` : null
+  const [draftReadyKey, setDraftReadyKey] = useState<string | null>(null)
+  useEffect(() => {
+    if (!draftKey || draftReadyKey === draftKey) return
+    try {
+      const saved = localStorage.getItem(draftKey)
+      if (saved) setContent((prev) => prev || saved)
+    } catch { /* storage unavailable — draft just won't persist */ }
+    setDraftReadyKey(draftKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey])
+  useEffect(() => {
+    if (!draftKey || draftReadyKey !== draftKey) return
+    try {
+      if (content) localStorage.setItem(draftKey, content)
+      else localStorage.removeItem(draftKey)
+    } catch { /* ignore */ }
+  }, [content, draftKey, draftReadyKey])
 
   // "Use this audio" from an audio page: music arrives pre-attached.
   useEffect(() => {
@@ -201,96 +246,109 @@ export default function PostComposer({
           originalFallbackVideo = true
         }
       }
-      const { data: post, error: postError } = await supabase
-        .from('posts')
-        .insert({
-          author_id: user.id,
-          content: content.trim(),
-          kind: voice ? 'voice' : 'post',
-          audio_url: audioUrl,
-          audio_duration_sec: voice?.durationSec ?? null,
-          music_url: musicUrl,
-          music_title: music?.title ?? originalTitle,
-          music_artist: music ? (music.file && profile ? `@${profile.username}` : music.artist) : (originalTitle ? artistCredit : null),
-          music_cover_url: music?.coverUrl ?? null,
-          music_start_sec: music?.startSec ?? 0,
-          music_volume: music?.volume ?? 0.8,
-          visibility,
-          group_id: groupId ?? null,
-          scheduled_for: scheduledFor ? new Date(scheduledFor).toISOString() : null,
-          published_at: scheduledFor ? new Date(scheduledFor).toISOString() : new Date().toISOString(),
-        })
-        .select('id')
-        .single()
-      if (postError) throw postError
-
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-        const isVideo = file.type.startsWith('video/')
-        const prepared = isVideo ? file : await compressImage(file)
-        const { url } = await uploadToBucket('post-media', user.id, prepared, isVideo ? 'mp4' : 'jpg')
-        const { error: mediaError } = await supabase.from('post_media').insert({
-          post_id: post.id,
-          media_type: isVideo ? 'video' : 'image',
-          url,
-          position: i,
-        })
-        if (mediaError) throw mediaError
-        if (originalFallbackVideo && isVideo && !musicUrl) {
-          musicUrl = url
-          await registerTrack({
-            userId: user.id, title: originalTitle ?? 'Original audio', artist: artistCredit,
-            audioUrl: url, source: 'video',
-          }).catch(() => undefined)
-          await supabase.from('posts').update({
-            music_url: url, music_title: originalTitle ?? 'Original audio', music_artist: artistCredit,
-          }).eq('id', post.id)
-          void queryClient.invalidateQueries({ queryKey: ['music-tracks'] })
-        }
-      }
-
-      if (groupId) {
-        // In private groups, posts from plain members wait for a moderator to
-        // approve them; owners/admins/moderators publish immediately.
-        const [{ data: grp }, { data: membership }] = await Promise.all([
-          supabase.from('groups').select('privacy').eq('id', groupId).single(),
-          supabase.from('group_members').select('role').eq('group_id', groupId).eq('user_id', user.id).maybeSingle(),
-        ])
-        const needsApproval =
-          grp?.privacy === 'private' && (!membership || membership.role === 'member')
-        const { error: gpErr } = await supabase.from('group_posts').insert({
-          group_id: groupId,
-          post_id: post.id,
-          status: needsApproval ? 'pending' : 'approved',
-        })
-        if (gpErr) throw new Error(`Post created but could not add to the group: ${gpErr.message}`)
-      }
-
-      if (showPoll && pollQuestion.trim()) {
-        const options = pollOptions.map((o) => o.trim()).filter(Boolean)
-        if (options.length >= 2) {
-          const { error: pollError } = await supabase.from('polls').insert({
-            post_id: post.id,
-            question: pollQuestion.trim(),
-            options,
-            expires_at: new Date(Date.now() + 24 * 3600_000).toISOString(),
+      let createdPostId: string | null = null
+      try {
+        const { data: post, error: postError } = await supabase
+          .from('posts')
+          .insert({
+            author_id: user.id,
+            content: content.trim(),
+            kind: voice ? 'voice' : 'post',
+            audio_url: audioUrl,
+            audio_duration_sec: voice?.durationSec ?? null,
+            music_url: musicUrl,
+            music_title: music?.title ?? originalTitle,
+            music_artist: music ? (music.file && profile ? `@${profile.username}` : music.artist) : (originalTitle ? artistCredit : null),
+            music_cover_url: music?.coverUrl ?? null,
+            music_start_sec: music?.startSec ?? 0,
+            music_volume: music?.volume ?? 0.8,
+            visibility,
+            group_id: groupId ?? null,
+            scheduled_for: scheduledFor ? new Date(scheduledFor).toISOString() : null,
+            published_at: scheduledFor ? new Date(scheduledFor).toISOString() : new Date().toISOString(),
           })
-          if (pollError) throw pollError
+          .select('id')
+          .single()
+        if (postError) throw postError
+        createdPostId = post.id
+
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i]
+          const isVideo = file.type.startsWith('video/')
+          const prepared = isVideo ? file : await compressImage(file)
+          const { url } = await uploadToBucket('post-media', user.id, prepared, isVideo ? 'mp4' : 'jpg')
+          const { error: mediaError } = await supabase.from('post_media').insert({
+            post_id: post.id,
+            media_type: isVideo ? 'video' : 'image',
+            url,
+            position: i,
+          })
+          if (mediaError) throw mediaError
+          if (originalFallbackVideo && isVideo && !musicUrl) {
+            musicUrl = url
+            await registerTrack({
+              userId: user.id, title: originalTitle ?? 'Original audio', artist: artistCredit,
+              audioUrl: url, source: 'video',
+            }).catch(() => undefined)
+            await supabase.from('posts').update({
+              music_url: url, music_title: originalTitle ?? 'Original audio', music_artist: artistCredit,
+            }).eq('id', post.id)
+            void queryClient.invalidateQueries({ queryKey: ['music-tracks'] })
+          }
         }
+
+        if (groupId) {
+          // In private groups, posts from plain members wait for a moderator to
+          // approve them; owners/admins/moderators publish immediately.
+          const [{ data: grp }, { data: membership }] = await Promise.all([
+            supabase.from('groups').select('privacy').eq('id', groupId).single(),
+            supabase.from('group_members').select('role').eq('group_id', groupId).eq('user_id', user.id).maybeSingle(),
+          ])
+          const needsApproval =
+            grp?.privacy === 'private' && (!membership || membership.role === 'member')
+          const { error: gpErr } = await supabase.from('group_posts').insert({
+            group_id: groupId,
+            post_id: post.id,
+            status: needsApproval ? 'pending' : 'approved',
+          })
+          if (gpErr) throw new Error(`Post created but could not add to the group: ${gpErr.message}`)
+        }
+
+        if (showPoll && pollQuestion.trim()) {
+          const options = pollOptions.map((o) => o.trim()).filter(Boolean)
+          if (options.length >= 2) {
+            const { error: pollError } = await supabase.from('polls').insert({
+              post_id: post.id,
+              question: pollQuestion.trim(),
+              options,
+              expires_at: new Date((scheduledFor ? new Date(scheduledFor).getTime() : Date.now()) + 24 * 3600_000).toISOString(),
+            })
+            if (pollError) throw pollError
+          }
+        }
+        return post.id
+      } catch (err) {
+        // Half-made post (media/group/poll failed): roll it back so
+        // tapping Post again retries cleanly instead of duplicating it.
+        if (createdPostId) {
+          await supabase.from('posts').delete().eq('id', createdPostId).eq('author_id', user.id)
+          void queryClient.invalidateQueries({ queryKey: ['feed'] })
+          void queryClient.invalidateQueries({ queryKey: ['discover'] })
+        }
+        throw err
       }
-      return post.id
     },
     onSuccess: () => {
-      setContent('')
-      setFiles([])
-      setVoice(null)
-      setShowVoice(false)
-      setVoiceReset((n) => n + 1)
-      setScheduledFor('')
-      setShowPoll(false)
-      setPollQuestion('')
-      setPollOptions(['', ''])
-      setMusic(null)
+      const snap = submittedPostRef.current
+      submittedPostRef.current = null
+      const now = latestRef.current
+      if (!snap || now.content === snap.content) setContent('')
+      if (!snap || now.files === snap.files) setFiles([])
+      if (!snap || now.voice === snap.voice) { setVoice(null); setShowVoice(false); setVoiceReset((n) => n + 1) }
+      if (!snap || now.scheduledFor === snap.scheduledFor) setScheduledFor('')
+      if (!snap || now.pollQuestion === snap.pollQuestion) { setShowPoll(false); setPollQuestion('') }
+      if (!snap || now.pollOptions === snap.pollOptions) setPollOptions(['', ''])
+      if (!snap || now.music === snap.music) setMusic(null)
       setError(null)
       void queryClient.invalidateQueries({ queryKey: ['feed'] })
       void queryClient.invalidateQueries({ queryKey: ['discover'] })
@@ -301,7 +359,9 @@ export default function PostComposer({
     onSettled: () => { submittingRef.current = false },
   })
 
-  const canPost = (content.trim().length > 0 || files.length > 0 || !!voice) && !mutation.isPending
+  const canPost = (content.trim().length > 0 || files.length > 0 || !!voice || !!music ||
+    (showPoll && pollQuestion.trim().length > 0 &&
+      pollOptions.map((o) => o.trim()).filter(Boolean).length >= 2)) && !mutation.isPending
 
   // ---- Story mode: a Vibe in the stories table (24 hours) ----
   const storyMutation = useMutation({
@@ -319,47 +379,85 @@ export default function PostComposer({
         music_start_sec: music?.startSec ?? 0, music_volume: music?.volume ?? 0.8,
         music_scale: musicScale, music_pos_x: musicPos.x, music_pos_y: musicPos.y,
         text_pos_x: textPos.x, text_pos_y: textPos.y,
+        text_color: textColor, text_font: textFont,
       }
       const insertStory = async (row: Record<string, unknown>) => {
         let { error: err } = await supabase.from('stories').insert(row)
-        if (err && /music_scale|music_pos|text_pos|column|schema/i.test(err.message)) {
-          const { music_scale: _s, music_pos_x: _x, music_pos_y: _y, text_pos_x: _tx, text_pos_y: _ty, ...rest } = row
+        if (err && /music_scale|music_pos|text_pos|text_color|text_font|column|schema/i.test(err.message)) {
+          // story-text-style.sql (etc.) not run yet: drop the optional
+          // style/position columns and save the story without them.
+          const { music_scale: _s, music_pos_x: _x, music_pos_y: _y, text_pos_x: _tx, text_pos_y: _ty, text_color: _tc, text_font: _tf, ...rest } = row
           ;({ error: err } = await supabase.from('stories').insert(rest))
         }
         if (err) throw err
       }
-      if (storyPhoto) {
+      if (storyVideo) {
+        const ext = (storyVideo.file.name.split('.').pop() || 'mp4').toLowerCase()
+        const { url } = await uploadToBucket('stories', user.id, storyVideo.file, ext)
+        try {
+          await insertStory({
+            author_id: user.id, media_type: 'video', media_url: url,
+            text_content: storyText.trim(), background: STORY_BG[storyBg], ...musicFields,
+          })
+        } catch (e) {
+          // story-video.sql not run yet (old check constraint): store as
+          // 'image' — viewers detect video by file extension and play it.
+          if (!/media_type|check|constraint/i.test(e instanceof Error ? e.message : '')) throw e
+          await insertStory({
+            author_id: user.id, media_type: 'image', media_url: url,
+            text_content: storyText.trim(), background: STORY_BG[storyBg], ...musicFields,
+          })
+        }
+      } else if (storyPhoto) {
         const { url } = await uploadToBucket('stories', user.id, storyPhoto.blob, 'jpg')
         await insertStory({
           author_id: user.id, media_type: 'image', media_url: url,
-          text_content: storyText.trim(), ...musicFields,
+          text_content: storyText.trim(), background: STORY_BG[storyBg], ...musicFields,
         })
       } else {
         await insertStory({
-          author_id: user.id, media_type: 'text', text_content: storyText.trim(), ...musicFields,
+          author_id: user.id, media_type: 'text', text_content: storyText.trim(),
+          background: STORY_BG[storyBg], ...musicFields,
         })
       }
     },
     onSuccess: () => {
-      setStoryText('')
-      setTextPos({ x: 50, y: 58 })
-      setMusicPos({ x: 50, y: 72 }); setMusicScale(1)
-      setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
-      setMusic(null)
+      const snap = submittedStoryRef.current
+      submittedStoryRef.current = null
+      const now = latestRef.current
+      const textUnchanged = !snap || now.storyText === snap.storyText
+      if (textUnchanged) { setStoryText(''); setTextPos({ x: 50, y: 58 }); setTextColor('#ffffff'); setTextFont('classic') }
+      if (!snap || now.storyPhoto === snap.storyPhoto) {
+        if (now.storyPhoto) URL.revokeObjectURL(now.storyPhoto.url)
+        setStoryPhoto(null)
+      }
+      if (!snap || now.storyVideo === snap.storyVideo) {
+        if (now.storyVideo) URL.revokeObjectURL(now.storyVideo.url)
+        setStoryVideo(null)
+      }
+      if (!snap || now.music === snap.music) { setMusic(null); setMusicPos({ x: 50, y: 72 }); setMusicScale(1) }
       setStoryError(null)
       setStoryDone(true)
-      setMode('post')
+      if (textUnchanged) setMode('post')
       void queryClient.invalidateQueries({ queryKey: ['stories'] })
     },
     onError: (err: Error) => { setStoryDone(false); setStoryError(err.message) },
     onSettled: () => { submittingRef.current = false },
   })
-  const canStory = (!!storyPhoto || storyText.trim().length > 0) && !storyMutation.isPending && !storyPreparing
+  const canStory = (!!storyPhoto || !!storyVideo || storyText.trim().length > 0) && !storyMutation.isPending && !storyPreparing
 
 
   // ---- Full-screen Story editor (Instagram-direct) ----
   async function pickStoryPhoto(f: File) {
-    if (!isImageFile(f)) { setStoryError('Stories support photos — please pick an image.'); return }
+    if (f.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(f.name)) {
+      if (f.size > 20 * 1024 * 1024) { setStoryError('Video is too large — please pick one under 20 MB.'); return }
+      setStoryError(null); setStoryDone(false)
+      const url = URL.createObjectURL(f)
+      setStoryVideo((prev) => { if (prev) URL.revokeObjectURL(prev.url); return { file: f, url } })
+      setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
+      return
+    }
+    if (!isImageFile(f)) { setStoryError('Please pick a photo or a video.'); return }
     setStoryPreparing(true)
     setStoryError(null)
     setStoryDone(false)
@@ -369,6 +467,7 @@ export default function PostComposer({
       const blob = await compressImage(f, 1600, 0.85)
       const url = URL.createObjectURL(blob)
       setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return { blob, url } })
+      setStoryVideo((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
     } catch (err) {
       setStoryError(err instanceof Error ? err.message : 'Could not open that photo. Please pick another one.')
     } finally {
@@ -377,6 +476,7 @@ export default function PostComposer({
   }
   function removeStoryPhoto() {
     setStoryPhoto((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
+    setStoryVideo((prev) => { if (prev) URL.revokeObjectURL(prev.url); return null })
     setStoryDone(false)
   }
   function closeStoryEditor() { setMode('post') }
@@ -417,13 +517,21 @@ export default function PostComposer({
   // Lock page scroll + Escape closes while the editor is open.
   useEffect(() => {
     if (mode !== 'story') return
-    const prev = document.body.style.overflow
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMode('post') }
+    document.documentElement.style.overflow = 'hidden'
+    // When the music picker is open, Escape closes only the picker
+    // (its own handler), not the whole story editor.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !showMusic) setMode('post') }
     window.addEventListener('keydown', onKey)
-    return () => { document.body.style.overflow = prev; window.removeEventListener('keydown', onKey) }
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+      window.removeEventListener('keydown', onKey)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode])
+  }, [mode, showMusic])
 
   // Guests see a teaser instead of the editor — tapping it opens the
   // "Log in to continue" prompt rather than a dead form.
@@ -465,7 +573,7 @@ export default function PostComposer({
             rows={3}
             maxLength={2000}
             placeholder="Share your vibe… use #hashtags and @mentions"
-            className="w-full resize-none bg-transparent text-[15px] outline-none placeholder:text-zinc-400"
+            className="w-full resize-none bg-transparent text-base outline-none placeholder:text-zinc-400 sm:text-[15px]"
           />
 
           {files.length > 0 && (
@@ -562,12 +670,19 @@ export default function PostComposer({
               hidden
               onChange={(e) => {
                 const picked = Array.from(e.target.files ?? [])
-                const usable = picked.filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
-                const next = [...files, ...usable].slice(0, 4)
-                setFiles(next)
                 e.target.value = ''
-                if (usable.length < picked.length) setError('Only photos and videos can be added.')
-                else if (files.length + usable.length > 4) setError('You can add up to 4 photos or videos per post.')
+                const isUsable = (f: File) =>
+                  (isImageFile(f) && f.type !== 'image/gif' && f.type !== 'image/svg+xml') ||
+                  f.type === 'video/mp4' || f.type === 'video/webm'
+                const usable = picked.filter(isUsable)
+                const sized = usable.filter((f) => f.size <= 50 * 1024 * 1024)
+                const fresh = sized.filter((f) =>
+                  !files.some((x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified))
+                const next = [...files, ...fresh].slice(0, 4)
+                setFiles(next)
+                if (sized.length < usable.length) setError('That file is over 50 MB — please pick a smaller photo or video.')
+                else if (usable.length < picked.length) setError('Only photos and MP4/WebM videos can be added (no GIFs).')
+                else if (files.length + fresh.length > 4) setError('You can add up to 4 photos or videos per post.')
                 else setError(null)
                 if (next.length > 0) { setVoice(null); setShowVoice(false) }
               }}
@@ -602,7 +717,7 @@ export default function PostComposer({
               />
             </label>
             {scheduledFor && (
-              <span className="text-xs font-medium text-brand-orange">
+              <span className="min-w-0 basis-full break-words text-xs font-medium text-brand-orange sm:basis-auto">
                 Time Capsule: {new Date(scheduledFor).toLocaleString()}
               </span>
             )}
@@ -638,12 +753,13 @@ export default function PostComposer({
                   return
                 }
                 setError(null)
+                submittedPostRef.current = { content, files, voice, scheduledFor, pollQuestion, pollOptions, music }
                 submitOnce(() => mutation.mutate())
               }}>
               {mutation.isPending ? 'Posting…' : scheduledFor ? 'Schedule' : 'Post'}
             </button>
           </div>
-          {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
+          {error && <p role="alert" className="mt-2 break-words text-sm text-red-500">{error}</p>}
         </div>
       </div>
       )}
@@ -657,10 +773,14 @@ export default function PostComposer({
           )}
           {/* 9:16 stage — the photo fills it, exactly like Instagram */}
           <div ref={stickerStageRef}
-            className="relative flex h-[min(100dvh,177.78vw)] w-[min(100vw,56.25dvh)] min-w-0 flex-col overflow-hidden bg-gradient-to-br from-violet-600 via-pink-500 to-orange-400 sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)] sm:rounded-[1.75rem]">
+            className="relative flex h-[min(100dvh,177.78vw)] w-[min(100vw,56.25dvh)] min-w-0 flex-col overflow-hidden sm:h-[min(94dvh,177.78vw)] sm:w-[min(26rem,52.88dvh)] sm:rounded-[1.75rem]" style={{ background: STORY_BG[storyBg] }}>
             {storyPhoto && (
               <img src={storyPhoto.url} alt="Your Story photo" draggable={false}
                 className="absolute inset-0 h-full w-full object-cover" />
+            )}
+            {storyVideo && (
+              <video src={storyVideo.url} autoPlay loop muted playsInline
+                className="absolute inset-0 h-full w-full object-cover" aria-label="Your Story video" />
             )}
             <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/60 to-transparent" />
@@ -675,7 +795,7 @@ export default function PostComposer({
               <input
                 ref={storyFileRef}
                 type="file"
-                accept="image/*,.heic,.heif"
+                accept="image/*,video/mp4,video/webm,video/quicktime,.heic,.heif,.mov"
                 hidden
                 onChange={(e) => {
                   const f = e.target.files?.[0]
@@ -684,7 +804,7 @@ export default function PostComposer({
                 }}
               />
               <button type="button" onClick={() => storyFileRef.current?.click()}
-                aria-label={storyPhoto ? 'Change Story photo' : 'Add a photo'}
+                aria-label={storyPhoto || storyVideo ? 'Change Story photo or video' : 'Add a photo or video'}
                 className="flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur transition active:scale-90">
                 <ImagePlus className="h-5 w-5" />
               </button>
@@ -693,8 +813,14 @@ export default function PostComposer({
                 className={`flex h-11 w-11 items-center justify-center rounded-full text-white backdrop-blur transition active:scale-90 ${music ? 'bg-brand-gradient' : 'bg-black/35'}`}>
                 <Music2 className="h-5 w-5" />
               </button>
-              {storyPhoto && (
-                <button type="button" onClick={removeStoryPhoto} aria-label="Remove photo"
+              {!storyPhoto && !storyVideo && (
+                <button type="button" onClick={() => setStoryBg((v) => (v + 1) % STORY_BG.length)} aria-label="Change background colour"
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur transition active:scale-90">
+                  <Palette className="h-5 w-5" />
+                </button>
+              )}
+              {(storyPhoto || storyVideo) && (
+                <button type="button" onClick={removeStoryPhoto} aria-label="Remove photo or video"
                   className="flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur transition active:scale-90">
                   <Trash2 className="h-5 w-5" />
                 </button>
@@ -702,12 +828,19 @@ export default function PostComposer({
             </div>
 
             {/* Empty state: pick a photo, or just write */}
-            {!storyPhoto && !storyPreparing && (
-              <button type="button" onClick={() => storyFileRef.current?.click()}
-                className="absolute left-1/2 top-[34%] z-10 flex -translate-x-1/2 flex-col items-center gap-2 rounded-3xl bg-black/30 px-6 py-5 text-white backdrop-blur transition active:scale-95">
-                <ImagePlus className="h-9 w-9" />
-                <span className="text-sm font-semibold">Add photo</span>
-              </button>
+            {!storyPhoto && !storyVideo && !storyPreparing && (
+              <div className="absolute left-1/2 top-[30%] z-10 flex -translate-x-1/2 gap-3">
+                <button type="button" onClick={() => storyFileRef.current?.click()}
+                  className="flex flex-col items-center gap-2 rounded-3xl bg-black/30 px-5 py-5 text-white backdrop-blur transition active:scale-95">
+                  <span className="flex items-center gap-1"><ImagePlus className="h-8 w-8" /><Video className="h-8 w-8" /></span>
+                  <span className="text-sm font-semibold">Photo / Video</span>
+                </button>
+                <button type="button" onClick={() => storyTextRef.current?.focus()}
+                  className="flex flex-col items-center gap-2 rounded-3xl bg-black/30 px-5 py-5 text-white backdrop-blur transition active:scale-95">
+                  <Type className="h-8 w-8" />
+                  <span className="text-sm font-semibold">Write text</span>
+                </button>
+              </div>
             )}
             {storyPreparing && (
               <p className="absolute left-1/2 top-[38%] z-10 -translate-x-1/2 rounded-full bg-black/60 px-4 py-2 text-sm font-medium text-white">
@@ -762,18 +895,21 @@ export default function PostComposer({
               }}
               onPointerCancel={() => { textDragRef.current = null }}>
               <label className="sr-only" htmlFor="composer-story-text">
-                {storyPhoto ? 'Add a caption to your photo Story' : 'Write a text Story'}
+                {storyPhoto || storyVideo ? 'Add a caption to your Story' : 'Write a text Story'}
               </label>
               <textarea
+                ref={storyTextRef}
                 id="composer-story-text"
                 value={storyText}
                 onChange={(e) => { setStoryText(e.target.value); setStoryDone(false) }}
+                onFocus={() => setTextFocused(true)}
+                onBlur={() => setTextFocused(false)}
+                style={storyTextStyle(textColor, textFont)}
                 rows={2}
                 maxLength={STORY_TEXT_MAX}
-                placeholder={storyPhoto ? 'Add text…' : 'Write your Vibe…'}
-                className="w-full resize-none bg-transparent text-center text-xl font-bold text-white outline-none [text-shadow:0_1px_8px_rgba(0,0,0,0.65)] placeholder:text-white/75"
+                placeholder={storyPhoto || storyVideo ? 'Add text…' : 'Write your Vibe…'}
+                className="w-full resize-none bg-transparent text-center text-xl outline-none placeholder:text-white/75"
               />
-              <p className="pointer-events-none text-center text-[11px] font-medium text-white/70 drop-shadow">Drag text anywhere</p>
             </div>
 
             {/* Bottom bar: sticker controls + Share Story */}
@@ -782,6 +918,28 @@ export default function PostComposer({
                 <p role="alert" className="rounded-2xl bg-red-500/90 px-3 py-2 text-center text-sm font-medium text-white">
                   {storyError}
                 </p>
+              )}
+              {(textFocused || storyText.length > 0) && (
+                <div className="space-y-1.5 rounded-3xl bg-black/45 px-2.5 py-2 backdrop-blur">
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="radiogroup" aria-label="Text font">
+                    {STORY_TEXT_FONTS.map((f) => (
+                      <button key={f.id} type="button" role="radio" aria-checked={textFont === f.id}
+                        onClick={() => setTextFont(f.id)}
+                        className={`min-h-9 shrink-0 rounded-full px-3 text-sm text-white transition active:scale-95 ${textFont === f.id ? 'bg-white/90 !text-black' : 'bg-white/15'}`}
+                        style={f.style}>
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="radiogroup" aria-label="Text colour">
+                    {STORY_TEXT_COLORS.map((c) => (
+                      <button key={c} type="button" role="radio" aria-checked={textColor === c}
+                        aria-label={`Text colour ${c}`} onClick={() => setTextColor(c)}
+                        className={`h-8 w-8 shrink-0 rounded-full border transition active:scale-90 ${textColor === c ? 'ring-2 ring-white ring-offset-2 ring-offset-black/60' : 'border-white/40'}`}
+                        style={{ background: c }} />
+                    ))}
+                  </div>
+                </div>
               )}
               {music && (
                 <div className="flex items-center gap-1 rounded-full bg-black/45 py-1 pl-2 pr-1 text-white backdrop-blur">
@@ -816,7 +974,7 @@ export default function PostComposer({
                   type="button"
                   className="btn-brand min-h-[48px] flex-1 !py-3 text-[15px]"
                   disabled={!canStory}
-                  onClick={() => submitOnce(() => storyMutation.mutate())}
+                  onClick={() => { submittedStoryRef.current = { storyText, storyPhoto, storyVideo, music }; submitOnce(() => storyMutation.mutate()) }}
                 >
                   {storyMutation.isPending ? 'Sharing…' : storyPreparing ? 'Preparing photo…' : 'Share Story'}
                 </button>

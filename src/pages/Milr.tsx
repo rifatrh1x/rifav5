@@ -44,10 +44,30 @@ type Card =
 
 type LocalMessage = MilrMessage & { card?: Card }
 
-function loadHistory(): LocalMessage[] {
+function historyKeyFor(userId: string | undefined): string {
+  // Per-account history: a shared phone must not show the previous
+  // account's Milr chat after sign-out / account switch.
+  return `${HISTORY_KEY}_${userId ?? 'guest'}`
+}
+
+function loadHistory(key: string): LocalMessage[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') as MilrMessage[]
-    return Array.isArray(parsed) ? parsed.filter((m) => m && m.text) : []
+    let raw = localStorage.getItem(key)
+    if (raw === null) {
+      // One-time migration of the old shared key, then remove it so
+      // later accounts on this device start with their own history.
+      raw = localStorage.getItem(HISTORY_KEY)
+      if (raw !== null) {
+        try {
+          localStorage.setItem(key, raw)
+          localStorage.removeItem(HISTORY_KEY)
+        } catch { /* private mode */ }
+      }
+    }
+    const parsed = JSON.parse(raw || '[]') as MilrMessage[]
+    return Array.isArray(parsed)
+      ? parsed.filter((m) => m && (m.role === 'user' || m.role === 'model') && typeof m.text === 'string' && m.text)
+      : []
   } catch {
     return []
   }
@@ -68,7 +88,9 @@ function MilrAvatar({ size = 'md' }: { size?: 'sm' | 'md' }) {
 export default function Milr() {
   const navigate = useNavigate()
   const { user, profile } = useAuth()
-  const [messages, setMessages] = useState<LocalMessage[]>(loadHistory)
+  const historyKey = historyKeyFor(user?.id)
+  const [messages, setMessages] = useState<LocalMessage[]>(() => loadHistory(historyKeyFor(undefined)))
+  const loadedHistoryKeyRef = useRef(historyKeyFor(undefined))
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [waitNote, setWaitNote] = useState('')
@@ -82,16 +104,50 @@ export default function Milr() {
   const recognitionRef = useRef<VoiceSession | null>(null)
   const pendingDoneRef = useRef(false)
   const busyRef = useRef(false)
+  // Send-in-flight + chat generation: rapid sends used stale `messages`
+  // and overwrote each other; "New" during a reply resurrected the old
+  // chat when the reply landed. Generation invalidates stale replies.
+  const sendingRef = useRef(false)
+  const generationRef = useRef(0)
+  const navTimerRef = useRef<number | null>(null)
+  const nearBottomRef = useRef(true)
+
+  // Account switch: load that account's history, invalidate any reply
+  // still in flight for the previous account.
+  useEffect(() => {
+    if (loadedHistoryKeyRef.current === historyKey) return
+    loadedHistoryKeyRef.current = historyKey
+    generationRef.current += 1
+    stopSpeaking(); setSpeaking(false)
+    setMessages(loadHistory(historyKey))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyKey])
 
   useEffect(() => {
+    if (loadedHistoryKeyRef.current !== historyKey) return
     const plain = messages.map(({ role, text }) => ({ role, text }))
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(plain.slice(-40)))
-  }, [messages])
+    try { localStorage.setItem(historyKey, JSON.stringify(plain.slice(-40))) } catch { /* private mode / quota */ }
+  }, [messages, historyKey])
 
   useEffect(() => {
     const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    // Only follow the stream when the reader is already near the
+    // bottom — don't yank them away from an earlier reply.
+    if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight
   }, [messages, sending, waitNote, streamText, voiceNote])
+
+  // Leaving the page stops listening/speaking and cancels a pending
+  // command navigation instead of yanking the user back.
+  useEffect(() => () => {
+    recognitionRef.current?.stop()
+    stopSpeaking()
+    if (navTimerRef.current) window.clearTimeout(navTimerRef.current)
+  }, [])
+
+  function navigateSoon(path: string) {
+    if (navTimerRef.current) window.clearTimeout(navTimerRef.current)
+    navTimerRef.current = window.setTimeout(() => navigate(path), 1100)
+  }
 
   function speak(text: string, lang: 'bn' | 'en') {
     speakText(text, lang, setSpeaking)
@@ -120,7 +176,11 @@ export default function Milr() {
   }
 
   async function resolvePerson(who: string): Promise<Profile[]> {
-    const clean = who.replace(/^@/, '').trim()
+    // Escape ilike wildcards (% _) and PostgREST or() separators (, ())
+    // so a name like "a_b" or "x,y" cannot match the wrong person or
+    // break the filter.
+    const clean = who.replace(/^@/, '').trim().replace(/[%_,()]/g, ' ').replace(/\s+/g, ' ').trim()
+    if (!clean) return []
     const { data: exact } = await supabase
       .from('profiles').select('*').ilike('username', clean).limit(1)
     if (exact && exact.length === 1) return exact as Profile[]
@@ -185,7 +245,7 @@ export default function Milr() {
         ? 'ঠিক আছে, ফিড আস্তে আস্তে চলছে — থামাতে বলো "থামো", বা পর্দায় হাত দিলেই থেমে যাবে 😊'
         : 'Okay, the feed will slowly keep scrolling — say "stop" or just touch the screen to stop it 😊',
         { type: 'nav', path: '/', label: bn ? 'ফিডে যাও' : 'Go to feed' })
-      setTimeout(() => navigate('/'), 1100)
+      navigateSoon('/')
       return true
     }
 
@@ -231,7 +291,7 @@ export default function Milr() {
       const label = bn ? cmd.labelBn : cmd.labelEn
       reply(bn ? `${label} খুলছি…` : `Opening ${label}…`,
         { type: 'nav', path, label: bn ? `${label} খোলো` : `Open ${label}` })
-      setTimeout(() => navigate(path), 1100)
+      navigateSoon(path)
       return true
     }
 
@@ -257,7 +317,9 @@ export default function Milr() {
       const index = base.length
       reply(bn ? `${cmd.who}-কে খুঁজছি…` : `Finding ${cmd.who}…`,
         { type: 'messageDraft', who: cmd.who, text: cmd.text, state: 'resolving' })
+      const generation = generationRef.current
       const people = (await resolvePerson(cmd.who)).filter((p) => p.id !== user.id)
+      if (generation !== generationRef.current) return true
       if (people.length === 0) {
         updateCard(index, { type: 'messageDraft', who: cmd.who, text: cmd.text, state: 'notfound' })
         setMessages((prev) => prev.map((m, i) => i === index
@@ -361,16 +423,30 @@ export default function Milr() {
 
   async function send(text: string, viaVoice = false) {
     const trimmed = text.trim()
-    if (!trimmed || sending) return
+    if (!trimmed || sendingRef.current) return
+    sendingRef.current = true
+    setSending(true)
+    const generation = generationRef.current
+    try {
+      await sendInner(trimmed, viaVoice, generation)
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
+
+  async function sendInner(trimmed: string, viaVoice: boolean, generation: number) {
     const next: LocalMessage[] = [...messages, { role: 'user', text: trimmed }]
+    nearBottomRef.current = true
     setMessages(next)
     setInput('')
+    if (inputRef.current) inputRef.current.style.height = 'auto'
     if (await handleCommand(trimmed, next, viaVoice)) return
+    if (generation !== generationRef.current) return
     if (milrDailyCount() >= MILR_DAILY_LIMIT) {
       setMessages([...next, { role: 'model', text: "I have reached today's free message limit 😴 Let's talk again tomorrow!" }])
       return
     }
-    setSending(true)
     setStreamText('')
     setWaitNote('Milr is thinking…')
     try {
@@ -389,9 +465,11 @@ export default function Milr() {
           setStreamText(full)
         },
       )
+      if (generation !== generationRef.current) return
       setMessages([...next, { role: 'model', text: reply }])
       if (viaVoice) speak(reply, commandLang(trimmed))
     } catch {
+      if (generation !== generationRef.current) return
       setMessages([
         ...next,
         {
@@ -402,7 +480,6 @@ export default function Milr() {
         },
       ])
     } finally {
-      setSending(false)
       setStreamText('')
       setWaitNote('')
       inputRef.current?.focus()
@@ -433,16 +510,18 @@ export default function Milr() {
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void send(input)
     }
   }
 
-  function copyMessage(text: string, index: number) {
-    if (navigator.clipboard) void navigator.clipboard.writeText(text)
-    setCopied(index)
-    setTimeout(() => setCopied(-1), 1500)
+  async function copyMessage(text: string, index: number) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(index)
+      setTimeout(() => setCopied(-1), 1500)
+    } catch { /* clipboard denied: no fake checkmark */ }
   }
 
   function renderCard(card: Card, index: number) {
@@ -545,7 +624,7 @@ export default function Milr() {
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col">
-      <div className="card flex min-h-[calc(100dvh-11rem)] flex-col overflow-hidden md:min-h-[calc(100dvh-8rem)]">
+      <div className="card flex h-[calc(100dvh-11rem-env(safe-area-inset-bottom))] min-h-0 flex-col overflow-hidden md:h-[calc(100dvh-8rem)]">
         <div className="flex items-center gap-3 border-b border-zinc-200/80 px-4 py-3 dark:border-zinc-800">
           <MilrAvatar />
           <div className="min-w-0 flex-1">
@@ -563,14 +642,25 @@ export default function Milr() {
           <button
             type="button"
             className="btn-ghost shrink-0 border border-zinc-300 !px-3 !py-2 text-sm dark:border-zinc-700"
-            onClick={() => setMessages([])}
+            onClick={() => {
+              generationRef.current += 1
+              if (navTimerRef.current) window.clearTimeout(navTimerRef.current)
+              recognitionRef.current?.stop()
+              stopSpeaking(); setSpeaking(false); setListening(false); setVoiceNote('')
+              setSending(false); setStreamText(''); setWaitNote('')
+              setMessages([])
+            }}
             aria-label="New chat"
           >
             <Plus className="h-4 w-4" /> New
           </button>
         </div>
 
-        <div ref={scrollRef} className="flex flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-4 sm:px-4">
+        <div ref={scrollRef} className="flex flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3.5 py-4 sm:px-4"
+          onScroll={(e) => {
+            const el = e.currentTarget
+            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+          }}>
           {shown.map((m, i) =>
             m.role === 'user' ? (
               <div key={i} className="flex flex-row-reverse items-end gap-2">
@@ -588,7 +678,7 @@ export default function Milr() {
                 <button
                   type="button"
                   className="shrink-0 p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-                  onClick={() => copyMessage(m.text, i)}
+                  onClick={() => void copyMessage(m.text, i)}
                   aria-label="Copy Milr's reply"
                 >
                   {copied === i ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
@@ -637,7 +727,8 @@ export default function Milr() {
             <button
               key={chip}
               type="button"
-              className="rounded-full border border-zinc-300 px-3 py-1.5 text-[13px] font-medium transition hover:border-[#ff6402] hover:text-[#ff6402] dark:border-zinc-700"
+              className="rounded-full border border-zinc-300 px-3 py-1.5 text-[13px] font-medium transition hover:border-[#ff6402] hover:text-[#ff6402] disabled:opacity-50 dark:border-zinc-700"
+              disabled={sending}
               onClick={() => void send(chip)}
             >
               {chip}
@@ -663,8 +754,14 @@ export default function Milr() {
             id="milr-input"
             ref={inputRef}
             rows={1}
+            maxLength={4000}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value)
+              // Grow with the text (phone + desktop) up to max-h-32.
+              e.target.style.height = 'auto'
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`
+            }}
             onKeyDown={onKeyDown}
             placeholder="Ask Milr, or say a command…"
             className="max-h-32 flex-1 resize-none rounded-[18px] border border-zinc-300 bg-white px-4 py-3 text-base outline-none transition placeholder:text-zinc-400 focus:border-[#ff6402] dark:border-zinc-700 dark:bg-zinc-900"

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bookmark as BookmarkIcon, Check, FolderPlus, Lock, Pencil, RefreshCw, Trash2, X } from 'lucide-react'
@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { POST_SELECT, type PostWithAuthor } from '../types/database'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
+import { useBlockedIds } from '../lib/moderation'
 
 interface Collection { id: string; name: string }
 
@@ -25,6 +26,10 @@ export default function Bookmarks() {
   const [renameName, setRenameName] = useState('')
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const blockedIds = useBlockedIds()
+  // Synchronous double-submit guard: isPending only flips after a
+  // re-render, so a fast double-Enter could create/rename/delete twice.
+  const busyRef = useRef(false)
 
   const {
     data: collections,
@@ -122,6 +127,8 @@ export default function Bookmarks() {
   }
 
   const createCollection = useMutation({
+    retry: false,
+    onSettled: () => { busyRef.current = false },
     mutationFn: async () => {
       const name = newName.trim()
       if (!user || !name) return null
@@ -145,6 +152,8 @@ export default function Bookmarks() {
   })
 
   const renameCollection = useMutation({
+    retry: false,
+    onSettled: () => { busyRef.current = false },
     mutationFn: async () => {
       const name = renameName.trim()
       if (!user || !active || !name) return
@@ -163,6 +172,8 @@ export default function Bookmarks() {
   })
 
   const deleteCollection = useMutation({
+    retry: false,
+    onSettled: () => { busyRef.current = false },
     mutationFn: async () => {
       if (!user || !active) return
       // bookmarks.collection_id is ON DELETE SET NULL (schema.sql), so the
@@ -206,14 +217,16 @@ export default function Bookmarks() {
 
   function onCreate(e: FormEvent) {
     e.preventDefault()
-    if (!newName.trim() || createCollection.isPending) return
+    if (!newName.trim() || busyRef.current) return
+    busyRef.current = true
     setNotice(null)
     createCollection.mutate()
   }
 
   function onRename(e: FormEvent) {
     e.preventDefault()
-    if (!renameName.trim() || renameCollection.isPending) return
+    if (!renameName.trim() || busyRef.current) return
+    busyRef.current = true
     setNotice(null)
     renameCollection.mutate()
   }
@@ -260,7 +273,7 @@ export default function Bookmarks() {
 
       {notice && (
         <p role="status" className="flex items-start gap-2 rounded-2xl bg-brand-gradient-soft px-3.5 py-2.5 text-sm">
-          <span className="min-w-0 flex-1">{notice}</span>
+          <span className="min-w-0 flex-1 break-words">{notice}</span>
           <button type="button" className="shrink-0 text-zinc-500" aria-label="Dismiss" onClick={() => setNotice(null)}>
             <X className="h-4 w-4" />
           </button>
@@ -365,10 +378,10 @@ export default function Bookmarks() {
       {active && renaming && (
         <form onSubmit={onRename} className="card space-y-2 p-3.5" aria-label={`Rename collection ${active.name}`}>
           <label className="block text-sm font-medium" htmlFor="rename-collection">Collection name</label>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               id="rename-collection"
-              className="input min-w-0 flex-1 !py-2"
+              className="input min-w-[10rem] flex-1 !py-2"
               value={renameName}
               onChange={(e) => setRenameName(e.target.value)}
               maxLength={60}
@@ -415,7 +428,7 @@ export default function Bookmarks() {
               type="button"
               className="shrink-0 rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-600 disabled:opacity-60"
               disabled={deleteCollection.isPending}
-              onClick={() => deleteCollection.mutate()}
+              onClick={() => { if (busyRef.current) return; busyRef.current = true; deleteCollection.mutate() }}
             >
               {deleteCollection.isPending ? 'Deleting…' : 'Delete collection'}
             </button>
@@ -473,10 +486,20 @@ export default function Bookmarks() {
           />
         )
       )}
-      {saved?.map(({ post, collectionId }) => (
+      {!isLoading && !isError && saved && (() => {
+        const shown = saved.filter(({ post }) => !blockedIds.has(post.author_id)).length
+        const expected = active ? counts?.[active.id] : counts?.all
+        return expected !== undefined && expected > shown ? (
+          <p className="px-1 text-xs text-zinc-500">
+            {expected - shown} saved {expected - shown === 1 ? 'post is' : 'posts are'} not shown here —
+            {' '}they may no longer be available, or beyond the 100 most recent saves.
+          </p>
+        ) : null
+      })()}
+      {saved?.filter(({ post }) => !blockedIds.has(post.author_id)).map(({ post, collectionId }) => (
         <div key={post.id} className="space-y-1.5">
           <PostCard post={post} />
-          <div className="flex items-center gap-2 px-1 text-xs text-zinc-500">
+          <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-zinc-500">
             <label className="shrink-0 font-medium" htmlFor={`collection-for-${post.id}`}>Collection</label>
             <select
               id={`collection-for-${post.id}`}

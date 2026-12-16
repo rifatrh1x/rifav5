@@ -159,7 +159,7 @@ export interface Poll {
 export interface Story {
   id: string
   author_id: string
-  media_type: 'image' | 'text'
+  media_type: 'image' | 'video' | 'text'
   media_url: string | null
   text_content: string
   background: string
@@ -175,6 +175,8 @@ export interface Story {
   music_pos_y?: number | null
   text_pos_x?: number | null
   text_pos_y?: number | null
+  text_color?: string | null
+  text_font?: string | null
   expires_at: string
   created_at: string
 }
@@ -352,7 +354,7 @@ export const POST_SELECT =
 export interface HighlightItem {
   story_id: string | null
   media_url: string | null
-  media_type: 'image' | 'text' | null
+  media_type: 'image' | 'video' | 'text' | null
   text_content: string | null
   background: string | null
   music_url: string | null
@@ -366,6 +368,8 @@ export interface HighlightItem {
   music_pos_y?: number | null
   text_pos_x?: number | null
   text_pos_y?: number | null
+  text_color?: string | null
+  text_font?: string | null
   created_at: string | null
 }
 
@@ -374,7 +378,7 @@ export interface StoryHighlight {
   owner_id: string
   title: string
   media_url: string | null
-  media_type: 'image' | 'text' | null
+  media_type: 'image' | 'video' | 'text' | null
   text_content: string | null
   background: string | null
   /** All stories in this highlight, in play order (highlights-multi.sql). */

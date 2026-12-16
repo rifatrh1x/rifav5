@@ -12,6 +12,10 @@ export interface ReportTarget {
   musicTrackId?: string
   musicTitle?: string
   musicUrl?: string
+  /** No story/highlight column in reports yet — carried in the reason
+   *  text so moderators can find the exact story that was reported. */
+  storyId?: string
+  context?: string
 }
 
 const REASONS = [
@@ -39,7 +43,9 @@ export default function ReportDialog({
   onClose: () => void
 }) {
   const { user } = useAuth()
-  const [reason, setReason] = useState<string>(REASONS[0])
+  const [reason, setReason] = useState<string>(
+    target.musicTrackId || target.musicUrl ? REASONS[0] : 'Harassment or bullying',
+  )
   const [details, setDetails] = useState('')
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
@@ -54,20 +60,31 @@ export default function ReportDialog({
     const prevHtml = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
     document.documentElement.style.overflow = 'hidden'
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      if (!busy) onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
     return () => {
       document.body.style.overflow = prevBody
       document.documentElement.style.overflow = prevHtml
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
-  }, [onClose])
+  }, [onClose, busy])
 
   async function submit() {
     if (!user || busy) return
     setBusy(true)
     setError(null)
-    const fullReason = details.trim() ? `${reason}: ${details.trim()}` : reason
+    const context = [
+      target.storyId ? `Story ID: ${target.storyId}` : null,
+      target.context ?? null,
+    ].filter(Boolean).join(' · ')
+    const fullReason = [
+      details.trim() ? `${reason}: ${details.trim()}` : reason,
+      context ? `(${context})` : null,
+    ].filter(Boolean).join(' ')
     const { error: err } = await supabase.from('reports').insert({
       reporter_id: user.id,
       reported_user_id: target.reportedUserId ?? null,
@@ -93,13 +110,13 @@ export default function ReportDialog({
   // on desktop and phone, even with the keyboard open.
   return createPortal(
     <div className="overlay-fade fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]" role="dialog" aria-modal="true" aria-label={`Report ${label}`}>
-      <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 cursor-default" onClick={onClose} />
+      <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 cursor-default" disabled={busy} onClick={onClose} />
       {/* No .card class here: it carries content-visibility:auto, which
           would re-introduce containment/clipping on the dialog itself. */}
       <div className="modal-pop relative flex max-h-full w-full min-w-0 max-w-[min(28rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white shadow-soft dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex shrink-0 items-center justify-between px-5 pt-4">
           <h2 className="flex min-w-0 items-center gap-2 font-bold"><Flag className="h-5 w-5 shrink-0 text-red-500" /> <span className="truncate">Report {label}</span></h2>
-          <button type="button" className="btn-ghost h-11 w-11 shrink-0 !p-0" aria-label="Close report dialog" onClick={onClose} autoFocus>
+          <button type="button" className="btn-ghost h-11 w-11 shrink-0 !p-0 disabled:opacity-50" aria-label="Close report dialog" disabled={busy} onClick={onClose} autoFocus>
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -141,9 +158,10 @@ export default function ReportDialog({
                 onChange={(e) => setDetails(e.target.value)}
               />
               {error && <p role="alert" className="break-words text-sm text-red-500">Could not send report — {error}</p>}
+              {!user && <p className="text-sm text-zinc-500">Log in to send a report — reports are tied to your account so moderators can follow up.</p>}
             </div>
             <div className="flex shrink-0 gap-2 border-t border-zinc-100 px-5 py-3 dark:border-zinc-800">
-              <button type="button" className="btn-ghost flex-1 text-sm" onClick={onClose}>Cancel</button>
+              <button type="button" className="btn-ghost flex-1 text-sm disabled:opacity-50" disabled={busy} onClick={onClose}>Cancel</button>
               <button type="button" className="min-h-[44px] flex-1 rounded-full bg-red-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
                 disabled={busy || !user} onClick={() => void submit()}>
                 {busy ? 'Sending…' : 'Send report'}

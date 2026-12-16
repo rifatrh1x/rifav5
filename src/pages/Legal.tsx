@@ -5,25 +5,25 @@ const UPDATED = 'December 15, 2026'
 
 function LegalShell({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
   return (
-    <div className="min-h-screen bg-brand-gradient-soft px-4 py-10">
-      <div className="card mx-auto w-full max-w-3xl p-6 sm:p-10">
+    <div className="min-h-dvh bg-brand-gradient-soft px-3 py-4 sm:px-4 sm:py-6">
+      <main className="card mx-auto w-full min-w-0 max-w-3xl break-words p-5 sm:p-8">
         <Link to="/" className="flex items-center gap-2" aria-label="Rifav home">
-          <img src="/logo.png" alt="" className="h-9 w-9 rounded-xl" />
+          <img src="/icons/icon-192.png" alt="" className="h-9 w-9 rounded-xl" />
           <span className="text-gradient text-2xl font-extrabold tracking-tight">Rifav</span>
         </Link>
-        <h1 className="mt-6 text-3xl font-extrabold">{title}</h1>
+        <h1 className="mt-6 break-words text-2xl font-extrabold sm:text-3xl">{title}</h1>
         <p className="mt-1 text-sm text-zinc-500">Last updated: {UPDATED}</p>
         <p className="mt-4 leading-relaxed">{intro}</p>
         <div className="mt-6 space-y-6">{children}</div>
         <nav className="mt-10 flex flex-wrap gap-x-5 gap-y-2 border-t border-zinc-200 pt-5 text-sm font-medium dark:border-zinc-800" aria-label="Legal">
-          <Link to="/privacy" className="text-brand-violet hover:underline">Privacy Policy</Link>
-          <Link to="/terms" className="text-brand-violet hover:underline">Terms of Service</Link>
-          <Link to="/guidelines" className="text-brand-violet hover:underline">Community Guidelines</Link>
-          <Link to="/copyright" className="text-brand-violet hover:underline">Copyright</Link>
-          <Link to="/delete-account" className="text-brand-violet hover:underline">Delete your account</Link>
-          <Link to="/login" className="text-brand-violet hover:underline">Log in</Link>
+          <Link to="/privacy" className="flex min-h-[44px] items-center text-brand-violet hover:underline">Privacy Policy</Link>
+          <Link to="/terms" className="flex min-h-[44px] items-center text-brand-violet hover:underline">Terms of Service</Link>
+          <Link to="/guidelines" className="flex min-h-[44px] items-center text-brand-violet hover:underline">Community Guidelines</Link>
+          <Link to="/copyright" className="flex min-h-[44px] items-center text-brand-violet hover:underline">Copyright</Link>
+          <Link to="/delete-account" className="flex min-h-[44px] items-center text-brand-violet hover:underline">Delete your account</Link>
+          <Link to="/login" className="flex min-h-[44px] items-center text-brand-violet hover:underline">Log in</Link>
         </nav>
-      </div>
+      </main>
     </div>
   )
 }

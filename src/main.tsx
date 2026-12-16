@@ -34,6 +34,10 @@ if ('serviceWorker' in navigator) {
       window.setInterval(() => { void reg.update().catch(() => undefined) }, 60 * 60 * 1000)
     }).catch(() => undefined)
     let refreshing = false
+    // Clear the one-shot guard once this shell has settled, so a LATER
+    // deploy in the same session can reload too (it was never cleared,
+    // so only the first deploy per session ever took over).
+    window.setTimeout(() => sessionStorage.removeItem('rifav_sw_reload'), 15_000)
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (refreshing || sessionStorage.getItem('rifav_sw_reload')) return
       refreshing = true

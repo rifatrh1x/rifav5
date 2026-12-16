@@ -50,6 +50,19 @@ export default function CallOverlay() {
     if (phase === 'idle' || phase === 'ended') setSwapped(false)
   }, [phase])
 
+  // Lock background scroll while the call screen is up.
+  useEffect(() => {
+    if (phase === 'idle') return
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+    }
+  }, [phase === 'idle'])
+
   if (phase === 'idle') return null
 
   const inCall = phase === 'in-call' || phase === 'connecting'
@@ -143,17 +156,17 @@ export default function CallOverlay() {
         </button>
       )}
 
-      <div className="relative z-10 flex flex-1 flex-col items-center justify-between px-6 pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-[max(4rem,env(safe-area-inset-top))]">
-        <div className="call-rise flex flex-col items-center text-center">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-between gap-4 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(2rem,env(safe-area-inset-top))] sm:px-6 sm:pb-[max(2.5rem,env(safe-area-inset-bottom))] sm:pt-[max(4rem,env(safe-area-inset-top))]">
+        <div className="call-rise flex min-w-0 max-w-full flex-col items-center text-center">
           {!showMainVideo && peer && (
             <span className={phase === 'incoming' || phase === 'outgoing' ? 'call-avatar-pulse block' : 'block'}>
               <Avatar profile={peer} size="xl" ring />
             </span>
           )}
-          <h2 className="mt-5 text-[2rem] font-extrabold leading-tight tracking-tight drop-shadow-lg">
+          <h2 className="mt-5 max-w-full break-words text-[2rem] font-extrabold leading-tight tracking-tight drop-shadow-lg">
             {peer?.display_name ?? 'Rifav call'}
           </h2>
-          {peer && <p className="mt-0.5 text-sm font-medium text-white/70">@{peer.username}</p>}
+          {peer && <p className="mt-0.5 max-w-full truncate text-sm font-medium text-white/70">@{peer.username}</p>}
           <p
             className="mt-3 inline-flex items-center gap-2 rounded-full bg-black/35 px-3.5 py-1.5 text-sm font-semibold tabular-nums backdrop-blur"
             aria-live="polite"
@@ -188,7 +201,7 @@ export default function CallOverlay() {
         )}
 
         {phase === 'incoming' ? (
-          <div className="call-rise flex items-end gap-20 pb-2">
+          <div className="call-rise flex items-end gap-14 pb-2 min-[380px]:gap-20">
             <div className="flex flex-col items-center gap-2.5">
               <button
                 type="button"
@@ -215,7 +228,7 @@ export default function CallOverlay() {
         ) : phase === 'ended' ? (
           <p className="text-sm text-white/70">Returning to Rifav…</p>
         ) : (
-          <div className="call-rise flex items-end justify-center gap-3 rounded-[2rem] bg-black/30 px-4 py-3 backdrop-blur-xl ring-1 ring-white/10 sm:gap-5 sm:px-6">
+          <div className="call-rise flex max-w-full flex-wrap items-end justify-center gap-2 rounded-[2rem] bg-black/30 px-3 py-3 backdrop-blur-xl ring-1 ring-white/10 min-[380px]:gap-3 min-[380px]:px-4 sm:gap-5 sm:px-6">
             <ControlButton
               label={muted ? 'Unmute' : 'Mute'}
               active={muted}

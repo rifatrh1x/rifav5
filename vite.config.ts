@@ -9,7 +9,6 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: false, // registered manually in src/main.tsx with update-reload
-      includeAssets: ['favicon.png', 'logo.png', 'icons/icon-192.png', 'icons/apple-touch-icon.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'],
       manifest: false, // we ship a hand-written public/manifest.webmanifest
       workbox: {
         // Adds Web Push handlers (push + notificationclick) to the generated worker.
@@ -29,6 +28,10 @@ export default defineConfig({
         // /api/ must pass through to the network/server untouched.
         navigateFallbackDenylist: [/^\/api\//, /\/[^/?]+\.[^/]+$/],
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
+        // logo.png is only the og:/share image now (in-app uses the 192
+        // icon); the 512/maskable/apple icons are fetched by the browser
+        // at install time. Precaching them cost ~200KB on first load.
+        globIgnores: ['logo.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png', 'google*.html'],
         runtimeCaching: [
           {
             // Music previews / voice notes: repeat plays come from cache

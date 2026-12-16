@@ -12,10 +12,11 @@ import { useAuth } from '../context/AuthContext'
 export function InvitePage() {
   const { user, profile } = useAuth()
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState<string | null>(null)
 
   if (!user || !profile) {
     return (
-      <div className="card mx-auto w-full max-w-md p-8 text-center">
+      <div className="card mx-auto mt-[8dvh] w-full max-w-md p-6 text-center sm:p-8">
         <UserPlus className="mx-auto h-10 w-10 text-brand-pink" />
         <p className="mt-2 font-semibold">Log in to get your invite link</p>
         <p className="mt-1 text-sm text-zinc-500">Your personal link appears here once you are signed in.</p>
@@ -24,16 +25,20 @@ export function InvitePage() {
     )
   }
 
-  const link = `${window.location.origin}/join?ref=${profile.username}`
+  const link = `${window.location.origin}/join?ref=${encodeURIComponent(profile.username)}`
   const shareText = `Join me on Rifav — a friendly new social app! Sign up with my link: ${link}`
 
   async function copyLink() {
+    setCopyError(null)
     try {
       await navigator.clipboard.writeText(link)
       setCopied(true)
-      setTimeout(() => setCopied(false), 2500)
+      window.setTimeout(() => setCopied(false), 2500)
     } catch {
+      // Clipboard API is blocked in some in-app browsers: fall back to a
+      // selectable prompt instead of failing silently.
       setCopied(false)
+      setCopyError('Copy was blocked by this browser — long-press the link above to copy it manually.')
     }
   }
 
@@ -56,9 +61,10 @@ export function InvitePage() {
             {copied ? <><Check className="h-4 w-4" /> Copied</> : <><Copy className="h-4 w-4" /> Copy</>}
           </button>
         </div>
+        {copyError && <p role="alert" className="text-sm text-red-500">{copyError}</p>}
         <div className="flex flex-wrap gap-2">
           <a
-            className="btn-ghost !px-4 !py-2 text-sm"
+            className="btn-ghost border border-zinc-300 !px-4 !py-2 text-sm dark:border-zinc-700"
             href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
             target="_blank"
             rel="noreferrer"
@@ -84,6 +90,18 @@ export function InvitePage() {
           )}
         </div>
       </section>
+      <section className="card space-y-3 p-5" aria-label="How inviting works">
+        <h2 className="font-semibold">How it works</h2>
+        <ol className="space-y-2.5 text-sm text-zinc-500">
+          <li><strong className="text-zinc-700 dark:text-zinc-200">1. Share your link</strong> — send it to friends anywhere, or post it where your people are.</li>
+          <li><strong className="text-zinc-700 dark:text-zinc-200">2. They sign up</strong> — opening your link remembers you as their inviter.</li>
+          <li><strong className="text-zinc-700 dark:text-zinc-200">3. You find each other</strong> — you appear first in their follow suggestions, so connecting takes one tap.</li>
+        </ol>
+        <p className="text-sm text-zinc-500">
+          Rifav grows friend by friend — every invite makes the feed, groups and calls
+          better for everyone already here.
+        </p>
+      </section>
     </div>
   )
 }
@@ -100,12 +118,15 @@ export function JoinPage() {
 
   useEffect(() => {
     const ref = searchParams.get('ref')?.trim().toLowerCase()
-    if (ref) localStorage.setItem('rifav-inviter', ref)
+    try {
+      if (ref && /^[a-z0-9_.]{3,24}$/.test(ref)) localStorage.setItem('rifav-inviter', ref)
+      else if (ref) localStorage.removeItem('rifav-inviter')
+    } catch { /* private mode */ }
     if (!loading) navigate(user ? '/' : '/signup', { replace: true })
   }, [searchParams, navigate, user, loading])
 
   return (
-    <div className="card mx-auto w-full max-w-md p-8 text-center" aria-label="Joining Rifav">
+    <div className="card mx-auto mt-[12dvh] w-full max-w-md p-6 text-center" aria-label="Joining Rifav">
       <p className="font-semibold">Taking you to Rifav…</p>
     </div>
   )

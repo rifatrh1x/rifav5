@@ -63,7 +63,7 @@ export function ChatListSkeleton() {
 export function ProfileHeaderSkeleton() {
   return (
     <div className="card overflow-hidden" aria-hidden>
-      <div className="skeleton h-36 w-full !rounded-none sm:h-44" />
+      <div className="skeleton h-28 w-full !rounded-none sm:h-36" />
       <div className="space-y-3 p-4 sm:p-5">
         <div className="skeleton -mt-16 h-24 w-24 !rounded-full ring-4 ring-white dark:ring-zinc-900" />
         <div className="skeleton h-5 w-1/3" />

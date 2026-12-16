@@ -12,7 +12,7 @@ import { supabase } from './supabase'
  * after a tap still refetch (and re-batch) the same way.
  */
 
-type Resolver<T> = (value: T) => void
+type Resolver<T> = { resolve: (value: T) => void; reject: (err: unknown) => void }
 
 interface Batch<T> {
   ids: Set<string>
@@ -35,9 +35,9 @@ function load<T>(
   }
   const b = batch
   b.ids.add(id)
-  const promise = new Promise<T>((resolve) => {
+  const promise = new Promise<T>((resolve, reject) => {
     const list = b.resolvers.get(id) ?? []
-    list.push(resolve)
+    list.push({ resolve, reject })
     b.resolvers.set(id, list)
   })
   if (!b.scheduled) {
@@ -50,11 +50,14 @@ function load<T>(
         .then((results) => {
           for (const [postId, resolvers] of b.resolvers) {
             const value = results.has(postId) ? (results.get(postId) as T) : fallback
-            resolvers.forEach((r) => r(value))
+            resolvers.forEach((r) => r.resolve(value))
           }
         })
-        .catch(() => {
-          for (const resolvers of b.resolvers.values()) resolvers.forEach((r) => r(fallback))
+        .catch((err: unknown) => {
+          // Reject (not fallback): a failed load must not look like
+          // "not liked / not bookmarked" — React Query retries, and
+          // PostCard guards taps while the state is unknown.
+          for (const resolvers of b.resolvers.values()) resolvers.forEach((r) => r.reject(err))
         })
     }, 0)
   }
@@ -63,24 +66,27 @@ function load<T>(
 
 export function loadMyLike(userId: string, postId: string): Promise<boolean> {
   return load(`like:${userId}`, postId, false, async (ids) => {
-    const { data } = await supabase.from('likes').select('post_id')
+    const { data, error } = await supabase.from('likes').select('post_id')
       .eq('user_id', userId).in('post_id', ids)
+    if (error) throw error
     return new Map((data ?? []).map((r) => [r.post_id as string, true]))
   })
 }
 
 export function loadMyReaction(userId: string, postId: string): Promise<string | null> {
   return load(`reaction:${userId}`, postId, null, async (ids) => {
-    const { data } = await supabase.from('reactions').select('post_id, emoji')
+    const { data, error } = await supabase.from('reactions').select('post_id, emoji')
       .eq('user_id', userId).in('post_id', ids)
+    if (error) throw error
     return new Map((data ?? []).map((r) => [r.post_id as string, r.emoji as string]))
   })
 }
 
 export function loadMyBookmark(userId: string, postId: string): Promise<boolean> {
   return load(`bookmark:${userId}`, postId, false, async (ids) => {
-    const { data } = await supabase.from('bookmarks').select('post_id')
+    const { data, error } = await supabase.from('bookmarks').select('post_id')
       .eq('user_id', userId).in('post_id', ids)
+    if (error) throw error
     return new Map((data ?? []).map((r) => [r.post_id as string, true]))
   })
 }
@@ -88,8 +94,9 @@ export function loadMyBookmark(userId: string, postId: string): Promise<boolean>
 /** My repost row id for an original post id (null = not reposted). */
 export function loadMyRepost(userId: string, originalPostId: string): Promise<string | null> {
   return load(`repost:${userId}`, originalPostId, null, async (ids) => {
-    const { data } = await supabase.from('posts').select('id, original_post_id')
+    const { data, error } = await supabase.from('posts').select('id, original_post_id')
       .eq('author_id', userId).eq('kind', 'repost').in('original_post_id', ids)
+    if (error) throw error
     return new Map((data ?? []).map((r) => [r.original_post_id as string, r.id as string]))
   })
 }

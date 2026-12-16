@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import type { Profile, Report, ReportStatus } from '../types/database'
 import Avatar from '../components/Avatar'
+import { sanitizeSearchQuery } from '../lib/text'
 import VerifiedBadge from '../components/VerifiedBadge'
 
 interface ReportRow extends Report {
@@ -40,8 +41,8 @@ export default function Admin() {
 
   const isAdmin = !!profile?.is_admin
 
-  const userQuery = userSearch.trim()
-  const { data: userMatches, isLoading: usersLoading } = useQuery({
+  const userQuery = sanitizeSearchQuery(userSearch)
+  const { data: userMatches, isLoading: usersLoading, isError: usersError, refetch: refetchUsers } = useQuery({
     queryKey: ['admin-users', userQuery],
     enabled: isAdmin && userQuery.length >= 2,
     queryFn: async () => {
@@ -68,7 +69,7 @@ export default function Admin() {
     onError: (err: Error) => setError(err.message),
   })
 
-  const { data: reports, isLoading } = useQuery({
+  const { data: reports, isLoading, isError: reportsError, refetch: refetchReports } = useQuery({
     queryKey: ['admin-reports', filter],
     enabled: isAdmin,
     queryFn: async () => {
@@ -127,9 +128,17 @@ export default function Admin() {
     onError: (err: Error) => setError(err.message),
   })
 
-  if (profile && !isAdmin) {
+  if (!profile) {
     return (
-      <div className="card mx-auto max-w-2xl p-8 text-center">
+      <div className="card mx-auto max-w-2xl space-y-3 p-6 text-center" role="status">
+        <div className="skeleton mx-auto h-10 w-10 !rounded-full" aria-hidden />
+        <p className="font-semibold">Loading moderation…</p>
+      </div>
+    )
+  }
+  if (!isAdmin) {
+    return (
+      <div className="card mx-auto max-w-2xl p-6 text-center">
         <ShieldAlert className="mx-auto h-10 w-10 text-zinc-400" />
         <p className="mt-3 text-lg font-semibold">Admins only</p>
         <p className="mt-1 text-sm text-zinc-500">
@@ -173,15 +182,18 @@ export default function Admin() {
           </div>
         </div>
         {userQuery.length >= 2 && usersLoading && <div className="skeleton h-14 w-full" aria-hidden />}
-        {userQuery.length >= 2 && !usersLoading && userMatches?.length === 0 && (
-          <p className="text-sm text-zinc-500">No users match “{userQuery}”.</p>
+        {userQuery.length >= 2 && usersError && (
+          <p className="text-sm text-red-500" role="alert">User search couldn't load. <button type="button" className="font-semibold underline" onClick={() => void refetchUsers()}>Try again</button></p>
+        )}
+        {userQuery.length >= 2 && !usersLoading && !usersError && userMatches?.length === 0 && (
+          <p className="break-words text-sm text-zinc-500">No users match “{userQuery}”.</p>
         )}
         {userMatches && userMatches.length > 0 && (
           <ul className="divide-y divide-zinc-200/70 dark:divide-zinc-800">
             {userMatches.map((person) => (
-              <li key={person.id} className="flex items-center gap-3 py-3">
+              <li key={person.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
                 <Avatar profile={person} size="sm" />
-                <span className="min-w-0 flex-1">
+                <span className="min-w-[8rem] flex-1">
                   <span className="flex items-center gap-1 truncate text-sm font-semibold">
                     {person.display_name}
                     <VerifiedBadge profile={person} className="h-4 w-4" />
@@ -225,8 +237,14 @@ export default function Admin() {
 
       {error && <p role="alert" className="rounded-2xl bg-red-100 px-4 py-2 text-sm text-red-700 dark:bg-red-900/40 dark:text-red-200">{error}</p>}
       {isLoading && <div className="skeleton h-28 w-full" aria-hidden />}
-      {reports?.length === 0 && (
-        <div className="card p-8 text-center">
+      {reportsError && !isLoading && (
+        <div className="card p-6 text-center" role="alert">
+          <p className="font-semibold">Reports couldn't load.</p>
+          <button type="button" className="btn-brand mt-3 !px-4 !py-2 text-sm" onClick={() => void refetchReports()}>Try again</button>
+        </div>
+      )}
+      {!reportsError && reports?.length === 0 && (
+        <div className="card p-6 text-center">
           <p className="font-semibold">All clear 🎉</p>
           <p className="mt-1 text-sm text-zinc-500">No {filter === 'all' ? '' : `${filter} `}reports to review.</p>
         </div>
@@ -253,7 +271,7 @@ export default function Admin() {
               )}
             </div>
 
-            <p className="rounded-2xl bg-zinc-100 p-3 text-sm dark:bg-zinc-800">
+            <p className="break-words rounded-2xl bg-zinc-100 p-3 text-sm dark:bg-zinc-800">
               <strong>Reason:</strong> {report.reason}
             </p>
 
@@ -281,21 +299,24 @@ export default function Admin() {
             {(report.music_title || report.music_url) && (
               <div className="rounded-2xl border border-zinc-200 p-3 text-sm dark:border-zinc-800">
                 <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">Reported song</p>
-                <p className="font-semibold">{report.music_title ?? 'Unknown song'}</p>
+                <p className="break-words font-semibold">{report.music_title ?? 'Unknown song'}</p>
                 {report.music_url && <audio controls preload="none" src={report.music_url} className="mt-2 w-full" />}
               </div>
             )}
             {report.group && (
-              <p className="text-sm">Reported group: <strong>{report.group.name}</strong></p>
+              <p className="break-words text-sm">Reported group: <strong>{report.group.name}</strong></p>
             )}
 
             <div className="flex flex-wrap gap-2">
               {(report.post_id || report.comment_id || report.music_track_id || report.music_url) && report.status !== 'actioned' && (
                 <button
                   type="button"
-                  className="rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-600 disabled:opacity-50"
+                  className="min-h-[44px] rounded-full bg-red-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-600 disabled:opacity-50"
                   disabled={deleteContent.isPending}
-                  onClick={() => deleteContent.mutate(report)}
+                  onClick={() => {
+                    const what = report.post_id ? 'this post' : report.music_track_id || report.music_url ? 'this song everywhere it is used' : 'this comment'
+                    if (window.confirm(`Delete ${what}? This cannot be undone.`)) deleteContent.mutate(report)
+                  }}
                 >
                   <span className="flex items-center gap-1.5"><Trash2 className="h-4 w-4" /> Delete {report.post_id ? 'post' : report.music_track_id || report.music_url ? 'song everywhere' : 'comment'}</span>
                 </button>
@@ -304,6 +325,7 @@ export default function Admin() {
                 <button
                   type="button"
                   className="btn-ghost border border-zinc-300 !px-4 text-sm dark:border-zinc-700"
+                  disabled={setStatus.isPending}
                   onClick={() => setStatus.mutate({ id: report.id, status: 'reviewed' })}
                 >
                   <CheckCircle2 className="h-4 w-4" /> Mark reviewed
@@ -313,6 +335,7 @@ export default function Admin() {
                 <button
                   type="button"
                   className="btn-ghost border border-zinc-300 !px-4 text-sm dark:border-zinc-700"
+                  disabled={setStatus.isPending}
                   onClick={() => setStatus.mutate({ id: report.id, status: 'dismissed' })}
                 >
                   <XCircle className="h-4 w-4" /> Dismiss report

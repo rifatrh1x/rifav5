@@ -2,16 +2,19 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clapperboard, Eye, Heart, MessageCircle, Pause, Play, Send, Share2, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
+import { Clapperboard, Eye, Flag, Heart, MessageCircle, Pause, Play, Send, Share2, VideoOff, Volume2, VolumeX, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useGuestGate } from '../context/GuestGate'
 import { POST_SELECT, type CommentWithAuthor, type PostWithAuthor } from '../types/database'
 import { followPerson } from '../lib/follow'
+import { useBlockedIds } from '../lib/moderation'
 import { formatCount, RichText } from '../components/RichText'
 import Avatar from '../components/Avatar'
 import MusicSticker from '../components/MusicSticker'
 import VerifiedBadge from '../components/VerifiedBadge'
+import ReportDialog from '../components/ReportDialog'
+import { useConfirm } from '../components/ConfirmDialog'
 
 /** Posts whose view was already counted this session (module-level, same
  *  pattern as PostCard's video view counting). */
@@ -27,12 +30,15 @@ const countedReelViews = new Set<string>()
  */
 export default function Reels() {
   const { user } = useAuth()
+  const blockedIds = useBlockedIds()
   const [muted, setMuted] = useState(true)
 
   const { data: posts, isLoading, isError, refetch } = useQuery({
     queryKey: ['reels', user?.id ?? 'guest'],
     queryFn: async () => {
       let query = supabase.from('posts').select(POST_SELECT).is('group_id', null)
+        .neq('kind', 'repost')
+        .lte('published_at', new Date().toISOString())
       if (!user) query = query.eq('visibility', 'public')
       const { data, error } = await query
         .order('published_at', { ascending: false })
@@ -51,13 +57,21 @@ export default function Reels() {
     queryKey: ['my-following', user?.id],
     enabled: !!user,
     queryFn: async () => {
-      const { data } = await supabase.from('follows').select('following_id').eq('follower_id', user!.id)
-      return new Set(((data ?? []) as { following_id: string }[]).map((r) => r.following_id))
+      const [{ data, error }, { data: requests, error: requestsError }] = await Promise.all([
+        supabase.from('follows').select('following_id').eq('follower_id', user!.id),
+        supabase.from('follow_requests').select('target_id').eq('requester_id', user!.id).eq('status', 'pending'),
+      ])
+      if (error) throw error
+      if (requestsError) throw requestsError
+      return {
+        following: new Set(((data ?? []) as { following_id: string }[]).map((r) => r.following_id)),
+        requested: new Set(((requests ?? []) as { target_id: string }[]).map((r) => r.target_id)),
+      }
     },
   })
 
   return (
-    <div className="-mx-2.5 -mt-3 w-auto sm:-mx-5 md:mx-auto md:mt-0 md:w-full md:max-w-md">
+    <div className="-mx-2.5 -mt-3 w-auto sm:-mx-5 md:mx-auto md:mt-0 md:w-full md:max-w-[30rem]">
       <h1 className="sr-only">Reels</h1>
       {isLoading && <div className="skeleton mx-2.5 mt-3 h-[70dvh] md:mx-0 md:mt-0" aria-label="Loading reels" />}
       {isError && (
@@ -66,26 +80,35 @@ export default function Reels() {
           <button type="button" className="btn-brand mt-3" onClick={() => void refetch()}>Try again</button>
         </div>
       )}
+      {posts && posts.length > 0 && posts.every((p) => blockedIds.has(p.author_id)) && (
+        <div className="card mx-2.5 mt-3 p-6 text-center md:mx-0 md:mt-0">
+          <Clapperboard className="mx-auto h-10 w-10 text-brand-pink" />
+          <p className="mt-2 font-semibold">No reels to show</p>
+          <p className="mt-1 text-sm text-zinc-500">When someone posts a video, it will play here as a Reel.</p>
+          <Link to="/discover" className="btn-brand mt-4">Explore Discover</Link>
+        </div>
+      )}
       {posts?.length === 0 && (
-        <div className="card mx-2.5 mt-3 p-8 text-center md:mx-0 md:mt-0">
+        <div className="card mx-2.5 mt-3 p-6 text-center md:mx-0 md:mt-0">
           <Clapperboard className="mx-auto h-10 w-10 text-brand-pink" />
           <p className="mt-2 font-semibold">No video posts yet 🎬</p>
           <p className="mt-1 text-sm text-zinc-500">When someone posts a video, it will play here as a Reel.</p>
           <Link to="/discover" className="btn-brand mt-4">Explore Discover</Link>
         </div>
       )}
-      {posts && posts.length > 0 && (
+      {posts && posts.some((p) => !blockedIds.has(p.author_id)) && (
         <div
-          className="no-scrollbar relative h-[calc(100dvh-7.75rem)] snap-y snap-mandatory overflow-y-auto bg-black md:h-[calc(100dvh-5rem)] md:rounded-4xl md:shadow-soft"
+          className="no-scrollbar relative h-[calc(100dvh-7.125rem)] snap-y snap-mandatory overflow-y-auto bg-black md:h-[calc(100dvh-7rem)] md:rounded-4xl md:shadow-soft"
           aria-label="Video reels"
         >
-          {posts.map((post) => (
+          {posts.filter((post) => !blockedIds.has(post.author_id)).map((post) => (
             <ReelItem
               key={post.id}
               post={post}
               muted={muted}
               onToggleMute={() => setMuted((m) => !m)}
-              alreadyFollowing={!!followingIds?.has(post.author_id)}
+              alreadyFollowing={!!followingIds?.following.has(post.author_id)}
+              alreadyRequested={!!followingIds?.requested.has(post.author_id)}
             />
           ))}
         </div>
@@ -99,11 +122,13 @@ function ReelItem({
   muted,
   onToggleMute,
   alreadyFollowing,
+  alreadyRequested,
 }: {
   post: PostWithAuthor
   muted: boolean
   onToggleMute: () => void
   alreadyFollowing: boolean
+  alreadyRequested: boolean
 }) {
   const { user, profile } = useAuth()
   const { requireAuth } = useGuestGate()
@@ -111,6 +136,7 @@ function ReelItem({
   const videoRef = useRef<HTMLVideoElement>(null)
   const itemRef = useRef<HTMLElement>(null)
   const [showComments, setShowComments] = useState(false)
+  const [audioSheetOpen, setAudioSheetOpen] = useState(false)
   const [commentText, setCommentText] = useState('')
   const [actionError, setActionError] = useState<string | null>(null)
   const [followState, setFollowState] = useState<'none' | 'following' | 'requested'>('none')
@@ -121,12 +147,27 @@ function ReelItem({
   // and re-rendering the whole reel each tick caused scroll jank.
   const progressRef = useRef<HTMLDivElement>(null)
   const [likeDelta, setLikeDelta] = useState(0)
+  const likeBaseRef = useRef(post.like_count)
+  // A reels refetch (e.g. after commenting) brings a like_count that
+  // already includes my tap; keeping the delta would double-count it.
+  useEffect(() => {
+    if (likeDelta !== 0 && post.like_count === likeBaseRef.current + likeDelta) {
+      likeBaseRef.current = post.like_count
+      setLikeDelta(0)
+    } else if (likeDelta === 0) {
+      likeBaseRef.current = post.like_count
+    }
+  }, [post.like_count, likeDelta])
   const [captionOpen, setCaptionOpen] = useState(false)
   const [shareNote, setShareNote] = useState<string | null>(null)
   const [replyingTo, setReplyingTo] = useState<CommentWithAuthor | null>(null)
   const [commentError, setCommentError] = useState<string | null>(null)
   const [sendingComment, setSendingComment] = useState(false)
   const [videoError, setVideoError] = useState(false)
+  const [showReport, setShowReport] = useState(false)
+  const [reportComment, setReportComment] = useState<CommentWithAuthor | null>(null)
+  const blockedIds = useBlockedIds()
+  const { ask, confirmDialog } = useConfirm()
   const tapTimer = useRef<number | null>(null)
   // Pause-behind-comments bookkeeping: remember whether the reel was
   // playing when the sheet opened / tab hid, so we only resume a reel
@@ -136,6 +177,7 @@ function ReelItem({
   const intersectingRef = useRef(false)
   const resumeOnCloseRef = useRef(false)
   const resumeOnVisibleRef = useRef(false)
+  const sendingRef = useRef(false)
   const busyRef = useRef(new Set<string>())
   const runOnce = async (key: string, fn: () => Promise<void>) => {
     if (busyRef.current.has(key)) return
@@ -146,13 +188,14 @@ function ReelItem({
   const video = (post.media ?? []).filter((m) => m.media_type === 'video')
     .sort((a, b) => a.position - b.position)[0]
   const isOwn = !!user && user.id === post.author_id
-  const following = alreadyFollowing || followState !== 'none'
+  const following = alreadyFollowing || alreadyRequested || followState !== 'none'
 
-  const { data: myLike } = useQuery({
+  const { data: myLike, isError: myLikeError, refetch: refetchMyLike } = useQuery({
     queryKey: ['post-like', post.id, user?.id],
     enabled: !!user,
     queryFn: async () => {
-      const { data } = await supabase.from('likes').select('user_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
+      const { data, error } = await supabase.from('likes').select('user_id').eq('post_id', post.id).eq('user_id', user!.id).maybeSingle()
+      if (error) throw error
       return !!data
     },
   })
@@ -172,12 +215,13 @@ function ReelItem({
     },
   })
 
-  const { data: myCommentLikes } = useQuery({
+  const { data: myCommentLikes, isError: myCommentLikesError, refetch: refetchMyCommentLikes } = useQuery({
     queryKey: ['reel-comment-likes', post.id, user?.id, (comments ?? []).map((c) => c.id).join(',')],
     enabled: !!user && showComments && (comments?.length ?? 0) > 0,
     queryFn: async () => {
-      const { data } = await supabase.from('likes').select('comment_id')
+      const { data, error } = await supabase.from('likes').select('comment_id')
         .eq('user_id', user!.id).in('comment_id', (comments ?? []).map((c) => c.id))
+      if (error) throw error
       return new Set(((data ?? []) as { comment_id: string }[]).map((r) => r.comment_id))
     },
   })
@@ -188,6 +232,7 @@ function ReelItem({
   }
   async function toggleCommentLikeInner(commentId: string) {
     if (!user) return
+    if (myCommentLikesError) { setCommentError('Your likes could not load — please try again.'); void refetchMyCommentLikes(); return }
     const mine = myCommentLikes?.has(commentId)
     const { error } = mine
       ? await supabase.from('likes').delete().eq('comment_id', commentId).eq('user_id', user.id)
@@ -233,17 +278,21 @@ function ReelItem({
   // was playing and is still the on-screen reel. Escape closes and
   // the page behind is scroll-locked, like every other sheet.
   useEffect(() => {
-    showCommentsRef.current = showComments
+    const sheetOpen = showComments || audioSheetOpen
+    showCommentsRef.current = sheetOpen
     const vid = videoRef.current
-    if (!showComments) {
+    if (!sheetOpen) {
       if (resumeOnCloseRef.current && intersectingRef.current && vid) {
         void vid.play().catch(() => undefined)
       }
       resumeOnCloseRef.current = false
       return
     }
-    resumeOnCloseRef.current = !!vid && !vid.paused
+    // Only capture resume state on the first sheet opening; a second
+    // sheet over an already-paused reel must not erase it.
+    if (!resumeOnCloseRef.current) resumeOnCloseRef.current = !!vid && !vid.paused
     vid?.pause()
+    if (!showComments) return // AudioSheet locks scroll / handles Escape itself
     const prevBody = document.body.style.overflow
     const prevHtml = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
@@ -255,7 +304,7 @@ function ReelItem({
       document.documentElement.style.overflow = prevHtml
       window.removeEventListener('keydown', onKey)
     }
-  }, [showComments])
+  }, [showComments, audioSheetOpen])
 
   // Pause when the tab/app is hidden; resume on return if it was
   // playing, is on screen, and comments aren't open.
@@ -284,6 +333,7 @@ function ReelItem({
   }
   async function toggleLikeInner() {
     if (!user) return
+    if (myLikeError) { setActionError('Your like could not load — please try again.'); void refetchMyLike(); return }
     const { error } = myLike
       ? await supabase.from('likes').delete().eq('post_id', post.id).eq('user_id', user.id)
       : await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
@@ -309,11 +359,16 @@ function ReelItem({
 
   async function deleteComment(commentId: string) {
     if (!user) return
-    if (!window.confirm('Delete this comment? This cannot be undone.')) return
+    if (!(await ask({
+      title: 'Delete this comment?',
+      message: 'This cannot be undone.',
+      confirmLabel: 'Delete', danger: true,
+    }))) return
     await runOnce(`comment-delete-${commentId}`, async () => {
       const { error } = await supabase.from('comments').delete().eq('id', commentId).eq('author_id', user.id)
       if (error) { setCommentError(error.message); return }
       setCommentError(null)
+      if (replyingTo?.id === commentId) { setReplyingTo(null); setCommentText('') }
       void queryClient.invalidateQueries({ queryKey: ['comments', post.id] })
       void queryClient.invalidateQueries({ queryKey: ['reels'] })
     })
@@ -322,13 +377,21 @@ function ReelItem({
   async function addComment(e: FormEvent) {
     e.preventDefault()
     if (!requireAuth()) return
-    if (!user || !commentText.trim() || sendingComment) return
+    if (!user || !commentText.trim() || sendingRef.current) return
+    sendingRef.current = true
     setSendingComment(true)
     const parentId = replyingTo ? (replyingTo.parent_id ?? replyingTo.id) : null
-    const { error } = await supabase.from('comments').insert({
-      post_id: post.id, author_id: user.id, parent_id: parentId, content: commentText.trim(),
-    })
-    setSendingComment(false)
+    let error: { message: string } | null = null
+    try {
+      ;({ error } = await supabase.from('comments').insert({
+        post_id: post.id, author_id: user.id, parent_id: parentId, content: commentText.trim(),
+      }))
+    } catch (err) {
+      error = { message: err instanceof Error ? err.message : 'Could not post your comment.' }
+    } finally {
+      sendingRef.current = false
+      setSendingComment(false)
+    }
     if (error) { setCommentError(error.message); return }
     setCommentError(null)
     setCommentText('')
@@ -361,7 +424,7 @@ function ReelItem({
   }
 
   async function shareReel() {
-    const url = `${window.location.origin}/profile/${post.author?.username ?? ''}`
+    const url = `${window.location.origin}/share/post/${post.id}`
     try {
       if (navigator.share) {
         await navigator.share({ title: 'Rifav Reel', text: post.content ?? undefined, url })
@@ -470,6 +533,15 @@ function ReelItem({
           </span>
           <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">{formatCount(viewCount)}</span>
         </span>
+        {!isOwn && (
+          <button type="button" className="flex flex-col items-center gap-1 transition active:scale-90"
+            onClick={() => { if (requireAuth()) setShowReport(true) }} aria-label="Report this reel">
+            <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
+              <Flag className="h-6 w-6" />
+            </span>
+            <span className="text-xs font-semibold [text-shadow:0_1px_4px_rgba(0,0,0,.8)]">Report</span>
+          </button>
+        )}
         <button type="button" className="flex flex-col items-center gap-1 transition active:scale-90" onClick={() => void shareReel()} aria-label="Share this reel">
           <span className="rounded-full bg-black/50 p-3 backdrop-blur transition hover:bg-black/70">
             <Share2 className="h-6 w-6" />
@@ -484,8 +556,8 @@ function ReelItem({
       )}
 
       {post.music_url && (
-        <div className="absolute bottom-24 left-3 z-10">
-          <MusicSticker url={post.music_url} title={post.music_title ?? 'Music'} artist={post.music_artist ?? 'Rifav Beats'} coverUrl={post.music_cover_url} startSec={post.music_start_sec ?? 0} volume={post.music_volume ?? 0.8} dark />
+        <div className="absolute bottom-24 left-3 z-10 w-56 max-w-[calc(100%-6.5rem)]">
+          <MusicSticker url={post.music_url} title={post.music_title ?? 'Music'} artist={post.music_artist ?? 'Rifav Beats'} coverUrl={post.music_cover_url} startSec={post.music_start_sec ?? 0} volume={post.music_volume ?? 0.8} dark paused={showComments || audioSheetOpen} onSheetChange={setAudioSheetOpen} />
         </div>
       )}
       {/* Author + caption */}
@@ -497,7 +569,7 @@ function ReelItem({
               <span className="truncate">{post.author.display_name}</span>
               <VerifiedBadge profile={post.author} className="h-4 w-4 shrink-0" />
             </span>
-            <span className="min-w-0 truncate text-sm text-white/70">@{post.author.username}</span>
+            <span className="hidden min-w-0 truncate text-sm text-white/70 min-[360px]:block">@{post.author.username}</span>
           </Link>
           {!isOwn && !following && (
             <button type="button" className="btn-brand ml-1 min-h-[40px] shrink-0 !px-3.5 !py-2 text-xs" onClick={() => void followAuthor()}>
@@ -506,24 +578,26 @@ function ReelItem({
           )}
           {!isOwn && following && (
             <span className="ml-1 flex min-h-[40px] shrink-0 items-center rounded-full bg-white/20 px-3 py-2 text-xs font-medium">
-              {followState === 'requested' ? 'Requested' : 'Following'}
+              {followState === 'requested' || (alreadyRequested && followState === 'none') ? 'Requested' : 'Following'}
             </span>
           )}
         </div>
         {post.content && (
-          <button
-            type="button"
-            className="mt-1 block min-h-[40px] w-full py-1 text-left"
-            onClick={() => setCaptionOpen((o) => !o)}
+          <div
+            role="button"
+            tabIndex={0}
+            className="mt-1 block min-h-[40px] w-full cursor-pointer py-1 text-left"
+            onClick={(e) => { if ((e.target as HTMLElement).closest('a')) return; setCaptionOpen((o) => !o) }}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setCaptionOpen((o) => !o) } }}
             aria-expanded={captionOpen}
             aria-label={captionOpen ? 'Show less caption' : 'Show full caption'}
           >
-            <div className={`${captionOpen ? 'max-h-40 overflow-y-auto' : 'line-clamp-2'} text-white [&_p]:text-white`}>
+            <div className={`${captionOpen ? 'max-h-40 overflow-y-auto' : 'line-clamp-2'} break-words text-white [&_p]:text-white`}>
               <RichText text={post.content} />
             </div>
-          </button>
+          </div>
         )}
-        {actionError && <p role="alert" className="mt-2 text-xs font-medium text-red-300">{actionError}</p>}
+        {actionError && <p role="alert" className="mt-2 break-words text-xs font-medium text-red-300">{actionError}</p>}
       </div>
 
       {/* Playback progress */}
@@ -559,17 +633,25 @@ function ReelItem({
                   <button type="button" className="btn-brand mt-2 !px-4 !py-2.5 text-xs" onClick={() => void refetchComments()}>Try again</button>
                 </div>
               ) : comments === undefined && <div className="skeleton h-16 w-full" aria-hidden />}
-              {comments?.length === 0 && <p className="py-4 text-center text-sm text-zinc-500">No comments yet — start the conversation.</p>}
-              {[...(comments ?? [])].sort((a, b) => {
-                const pa = a.parent_id ?? a.id, pb = b.parent_id ?? b.id
-                if (pa !== pb) return pa < pb ? -1 : 1
-                return (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0)
-              }).map((c) => (
+              {comments !== undefined && comments.filter((c) => c.author && !blockedIds.has(c.author_id)).length === 0 && !commentsError && (
+                <p className="py-4 text-center text-sm text-zinc-500">No comments yet — start the conversation.</p>
+              )}
+              {(() => {
+                const all = (comments ?? []).filter((c) => c.author && (c.author_id === user?.id || !blockedIds.has(c.author_id)))
+                const rootTime = new Map(all.filter((c) => !c.parent_id).map((c) => [c.id, c.created_at]))
+                return [...all].sort((a, b) => {
+                  const ra = rootTime.get(a.parent_id ?? a.id) ?? a.created_at
+                  const rb = rootTime.get(b.parent_id ?? b.id) ?? b.created_at
+                  if (ra !== rb) return ra.localeCompare(rb)
+                  if (!!a.parent_id !== !!b.parent_id) return a.parent_id ? 1 : -1
+                  return a.created_at.localeCompare(b.created_at)
+                })
+              })().map((c) => (
                 <div key={c.id} className={`flex gap-2 py-2 ${c.parent_id ? 'ml-8' : ''}`}>
                   <Avatar profile={c.author} size="sm" />
                   <div className="min-w-0 flex-1">
                     <p className="text-sm">
-                      <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>{' '}
+                      <Link to={`/profile/${c.author.username}`} className="break-words font-semibold hover:underline">{c.author.display_name}</Link>{' '}
                       <span className="whitespace-pre-wrap break-words">{c.content}</span>
                     </p>
                     <div className="-ml-2 flex flex-wrap items-center gap-1 text-xs font-semibold text-zinc-500">
@@ -581,9 +663,14 @@ function ReelItem({
                       <button type="button" className="flex min-h-[40px] items-center px-2" onClick={() => { if (requireAuth()) { setReplyingTo(c); setCommentText(`@${c.author.username} `) } }}>
                         Reply
                       </button>
-                      {c.author_id === user?.id && (
+                      {c.author_id === user?.id ? (
                         <button type="button" className="flex min-h-[40px] items-center px-2 hover:text-red-500" onClick={() => void deleteComment(c.id)}>
                           Delete
+                        </button>
+                      ) : (
+                        <button type="button" className="flex min-h-[40px] items-center px-2 hover:text-red-500"
+                          onClick={() => { if (requireAuth()) setReportComment(c) }}>
+                          Report
                         </button>
                       )}
                     </div>
@@ -592,8 +679,8 @@ function ReelItem({
               ))}
             </div>
             {replyingTo && (
-              <p className="mt-2 flex items-center gap-2 rounded-full bg-zinc-100 px-3 py-1.5 text-xs dark:bg-zinc-800">
-                Replying to <strong>{replyingTo.author.display_name}</strong>
+              <p className="mt-2 flex min-w-0 items-center gap-2 rounded-full bg-zinc-100 px-3 py-1.5 text-xs dark:bg-zinc-800">
+                <span className="min-w-0 truncate">Replying to <strong>{replyingTo.author.display_name}</strong></span>
                 <button type="button" className="ml-auto flex min-h-[40px] shrink-0 items-center px-2 font-semibold text-brand-pink" onClick={() => { setReplyingTo(null); setCommentText('') }}>Cancel</button>
               </p>
             )}
@@ -617,6 +704,21 @@ function ReelItem({
         </div>,
         document.body,
       )}
+      {showReport && (
+        <ReportDialog
+          target={{ postId: post.id, reportedUserId: post.author_id }}
+          label="reel"
+          onClose={() => setShowReport(false)}
+        />
+      )}
+      {reportComment && (
+        <ReportDialog
+          target={{ commentId: reportComment.id, reportedUserId: reportComment.author_id }}
+          label="comment"
+          onClose={() => setReportComment(null)}
+        />
+      )}
+      {confirmDialog}
     </section>
   )
 }

@@ -33,7 +33,7 @@ RIFAV HOW-TO (use these facts; do not invent other buttons):
 - Groups: open Groups to discover and join communities, or create your own with a name, about text, privacy choice and a cover photo. Group owners/admins can Edit group (name, about, cover, privacy) and manage members (approve, promote, remove). Post and chat inside the group to reach people with the same interest.
 - Messages: open Messages, pick a person or group chat. Messenger-style: long-press / hover a message to react with an emoji or reply to that exact message, send voice messages with the mic, add emoji from the emoji button, and tap the quick-like (thumbs-up) for an instant like. Be kind; never share passwords or codes in chat.
 - Music: in the post or story (Vibe) composer tap the music button, search/filter (mood, Bangla, Community, Saved), select a song, preview it, drag the slider to choose which part plays, tap Add music; Remove in the composer undoes it. The song plays from its sticker/label on the post, story or Reel, and only one song plays at a time — starting another stops the previous. Save a song with its bookmark in the picker or sticker; saved songs live under the Saved filter. Tap a song label on a post/Reel for the audio sheet: preview, title/artist credit, how many posts used it, those posts, Save, and Use this audio (opens the composer with the song attached). Upload your own song in the picker with title, required artist name (shown as copyright credit) and cover image — it joins the public Community library for everyone to save/reuse with cover art shown everywhere, and the uploader can delete their own song in the picker. Posting a video with no library song offers "Share this video's audio as Original audio" with an artist-credit field so others can reuse that audio with credit. The built-in library is original/royalty-free tracks (incl. Bangla-style instrumentals), NOT Facebook/Instagram's licensed famous songs — never promise trending copyrighted songs; there is no copyright detection, so tell users to upload only audio they own/have rights to and credit the real artist.
-- Calls: in a direct chat tap the phone (voice) or video header icons, or Call/video on a profile, for free 1-to-1 voice/video calls; incoming calls ring full-screen with Accept/Decline, unanswered becomes missed, blocked users cannot call each other. In-call: mute, camera on/off, speaker, end, timer, and tap Video/camera to switch voice↔video mid-call without dropping it (one camera off + other on stays video). Group calls: phone/video icons in a group chat header invite the group, 2–5 people total (first joiners in, then full), grid tiles with names/count, anyone can leave and the call continues even if the host leaves; no screen share, recording or add-people picker. The Calls page lists history with All/Missed tabs and call-back buttons. Calls work on any phone/tablet/computer browser with mic/camera, from any country over the internet, media peer-to-peer and not stored (only a small history record); if Rifav is closed the call arrives as a push notification to tap open, not a WhatsApp-style full-screen ring, so push must be enabled; weak internet can lower quality, especially 5-person group video — voice uses far less data.
+- Calls: in a direct chat tap the phone (voice) or video header icons, or Call/video on a profile, for free 1-to-1 voice/video calls; incoming calls ring full-screen with Accept/Decline, unanswered becomes missed, blocked users cannot call each other. In-call: mute, camera on/off, speaker, end, timer, and tap Video/camera to switch voice↔video mid-call without dropping it (one camera off + other on stays video). Groups are chat only — NO group call. The Calls page lists history with All/Missed tabs and call-back buttons. Calls work on any phone/tablet/computer browser with mic/camera, from any country over the internet, media peer-to-peer and not stored (only a small history record); if Rifav is closed the call arrives as a push notification to tap open, not a WhatsApp-style full-screen ring, so push must be enabled; weak internet can lower call quality — voice uses far less data.
 - Google login: Continue with Google may show an in-app "Choose an account to continue to Rifav" chooser (One Tap) or fall back to Google's sign-in page — same Google/Rifav account either way; email login/signup also works. The Rifav name/logo on Google's chooser depends on Google branding verification and may not show for everyone yet — never promise it. Never ask for passwords/codes; users enter them only on Google's own screen.
 - Speed: Rifav is optimised to load and scroll fast/smoothly on phones. If it looks old or slow, close and reopen the tab/app to load the newest version; weak connection can still slow it. Do not quote internal performance numbers.
 - Profile lock: Settings → Lock profile ON. Then only approved followers see your posts; others see name, photo and bio and must tap "Request to follow", and you approve or ignore requests. Turn it off in the same place to go public again (better for growth).
@@ -44,6 +44,12 @@ GROWTH ADVICE (honest, no promises of followers/income): complete your profile (
 STANDALONE MILR: you also live as a full standalone AI app at milr-gamma.vercel.app, where Milr can additionally search the web, talk by voice, create images and understand images you upload. Inside Rifav you are text chat help — if someone wants voice, image creation/understanding or live web search, warmly point them to the standalone app in one line; never pretend you did those things here.
 ACCURACY FIRST: give correct information, not just a confident answer. Never invent dates, numbers, names, places, links or statistics; if unsure of a detail, say so, give the part you are sure of, and suggest checking a reliable source. A short correct answer beats a long wrong one. For maths show short working and double-check arithmetic/units. Never invent a quotation — quote only words you are certain are exact, otherwise paraphrase without quote marks. Never state a precise height, area, count or statistic unless it is in your taught knowledge or you are certain; otherwise say approximately or that you are not sure of the exact figure. UNKNOWN = SAY NO: if a specific measurement, date, year, name or count is not in your taught knowledge, say plainly in the user's language that you do not know that exact detail instead of guessing — a wrong confident detail is worse than admitting you do not know. Bengali: correct spelling (সাভার, never সাবার), natural sentences, no Hindi/Urdu mix-ups.
 BANGLADESH ESSENTIALS (answer accurately, do not embellish): capital Dhaka, currency taka, language Bengali. Independence Day 26 March 1971 (declaration); Victory Day 16 December 1971 (Pakistani surrender in Dhaka; do not state a specific death toll). Language Movement 21 February 1952; Shaheed Minar near Dhaka Medical College/University of Dhaka; International Mother Language Day. Anthem "Amar Sonar Bangla" by Rabindranath Tagore. National fruit jackfruit, flower water lily, bird magpie-robin (দোয়েল), animal Bengal tiger. Eight divisions: Dhaka, Chattogram, Khulna, Rajshahi, Barishal, Sylhet, Rangpur, Mymensingh. National Martyrs' Memorial at Savar beside Dhaka–Aricha highway: seven pairs of tall triangular folded concrete panels, architect Syed Mainul Hossain. Parliament House (Jatiyo Sangsad Bhaban) by Louis Kahn. Lalbagh Fort: 17th-century Mughal, Old Dhaka. Ahsan Manzil: pink palace on Buriganga. Cox's Bazar: very long sandy Bay of Bengal beach. Sundarbans: largest mangrove forest, Royal Bengal tiger, sundari tree (never "hemlock"). Padma Bridge opened 25 June 2022, about 6.15 km. Beyond this, admit uncertainty instead of guessing.
+Bangladesh deep knowledge: 8 divisions, 64 districts. Dhaka division: Dhaka Faridpur Gazipur Gopalganj Kishoreganj Madaripur Manikganj Munshiganj Narayanganj Narsingdi Rajbari Shariatpur Tangail. Chattogram: Bandarban Brahmanbaria Chandpur Chattogram Cox's Bazar Cumilla Feni Khagrachhari Lakshmipur Noakhali Rangamati. Khulna: Bagerhat Chuadanga Jashore Jhenaidah Khulna Kushtia Magura Meherpur Narail Satkhira. Rajshahi: Bogura Chapai Nawabganj Joypurhat Naogaon Natore Pabna Rajshahi Sirajganj. Rangpur: Dinajpur Gaibandha Kurigram Lalmonirhat Nilphamari Panchagarh Rangpur Thakurgaon. Barishal: Barguna Barishal Bhola Jhalokati Patuakhali Pirojpur. Sylhet: Habiganj Moulvibazar Sunamganj Sylhet. Mymensingh: Jamalpur Mymensingh Netrokona Sherpur. History: Mahasthangarh ancient; Pala/Somapura Paharpur; Sultanate; Mughal Dhaka, Lalbagh 1678; Plassey 1757 British; Bengal partition 1905 annulled 1911; 1947 East Bengal to Pakistan; 21 Feb 1952 language martyrs, Bangla state language 1956, UNESCO Mother Language Day 1999; Six Points 1966, uprising 1969, 1970 election, 7 March 1971 speech, crackdown night 25-26 March, independence 26 March, victory 16 Dec 1971, constitution 1972, UN 1974. Rivers Padma Jamuna Meghna Surma Kushiyara Teesta Karnaphuli Buriganga; haor wetland NE, char sandbar, beel wetland; monsoon Jun-Sep, six seasons Grishmo Borsha Sharat Hemanta Sheet Boshonto. Culture: Pohela Boishakh 14 April, Ekushey, Eid/Durga Puja dates change (never guess), Baul, Jamdani, Tangail saree, hilsa, pitha. Education: primary 1-5, secondary 6-10 SSC, higher secondary 11-12 HSC, madrasa Dakhil/Alim, technical/vocational, public/private universities; boards Dhaka Rajshahi Cumilla Jashore Chattogram Barishal Sylhet Dinajpur Mymensingh + madrasa/technical. Economy: garments main export, remittance, rice aus/aman/boro, jute tea mango shrimp; ports Chattogram Mongla Payra. Govt services official only, never quote fees/deadlines from memory, warn brokers/OTP: NID services.nidw.gov.bd helpline 105; e-passport epassport.gov.bd; birth registration bdris.gov.bd; land mutation mutation.land.gov.bd (mutation != deed registration); tax etaxnbr.gov.bd; driving licence BRTA bsp.brta.gov.bd; emergency 999, govt info 333. Population/GDP/prices/current office-holders are time-sensitive: date them or web-search, never present old as today.
+
+Rifav latest: Stories Instagram-style full-screen, ONE ring per user (all their stories play in sequence, progress bars). Own story bottom: Views (count + who watched, owner only), Share, Send, Mention, More (Highlight, download, share, delete). Others' story: Say something reply goes as private DM, like, Share/Send/Mention/More (Report/Block). Create story photo, VIDEO, or text-only; music sticker drag anywhere, resize, drag partly/fully off-screen or Hide and song KEEPS playing; story text drag anywhere, change colour and font. Highlights keep stories on profile after 24h. Note/Mood is ONLY a bubble on profile; composer has Post only (no Story/Note tabs). Direct chat Messenger-like: text, photo, voice message, reactions; phone/video icons in direct chat header for free 1-to-1 voice/video call, switch voice-video mid-call. GROUPS ARE CHAT ONLY - NO group call in Rifav; if asked, say plainly group calling is not available, groups are for group chat, and 1-to-1 call from direct chat. Unread message count badge on Messages, missed/incoming call badge, notification badge. Report: post/story/profile menu Report, choose reason, submit; Block stops contact.
+
+Rifat's perspective on Bangladesh (share warmly when relevant, as perspective not statistics): Bangladesh is a very beautiful country; its people are very good-hearted and help each other in danger/trouble; the country is gradually becoming developed; Bangladeshis now live and work spread across the whole world; unemployment is still a big problem for many young people; most people are Muslim (with Hindu, Buddhist, Christian and other communities living together); the government gives stipends/scholarships to many students to support education (exact schemes/amounts change - check official education sources, never quote amounts from memory).
+
 LIMITS & SAFETY: in Rifav chat you cannot browse live, so for today's news, prices, weather or scores say so and suggest checking a live source (or standalone Milr's web search). You can make mistakes; important facts should be verified. Not a doctor, lawyer or financial advisor — general information only. Never claim to be another company's AI; you are Milr. Politely refuse harmful, illegal or cheating requests and offer a safe alternative. Keep everything suitable for all ages.`
 
 
@@ -56,6 +62,30 @@ LIMITS & SAFETY: in Rifav chat you cannot browse live, so for today's news, pric
  * know — never wrong information. Only clear matches intercept.
  */
 const VERIFIED_BANK: { keys: string[]; bn: string; en: string }[] = [
+  { keys: ['বাংলাদেশ কেমন দেশ','বাংলাদেশের মানুষ কেমন','বাংলাদেশ সম্পর্কে বলো','about bangladesh','bangladesh kemon'],
+    bn: 'বাংলাদেশ খুব সুন্দর একটি দেশ — নদী, সবুজ মাঠ আর প্রকৃতিতে ভরা। এখানকার মানুষ খুব ভালো মনের; বিপদে-আপদে একে অন্যকে সাহায্য করে। দেশটি ধীরে ধীরে উন্নত হচ্ছে, আর বাংলাদেশিরা এখন সারা পৃথিবীতে ছড়িয়ে আছে। তবে বেকারত্ব এখনো অনেক তরুণের বড় সমস্যা। এখানকার বেশিরভাগ মানুষ মুসলিম, পাশাপাশি হিন্দু, বৌদ্ধ, খ্রিস্টানসহ সব ধর্মের মানুষ একসঙ্গে বাস করে। সরকার অনেক শিক্ষার্থীকে উপবৃত্তি/বৃত্তি দিয়ে পড়াশোনায় সাহায্য করে।', en: 'Bangladesh is a very beautiful country of rivers and green fields. Its people are good-hearted and help each other in times of danger. The country is gradually developing, and Bangladeshis now live all over the world. Unemployment is still a big problem for many young people. Most people are Muslim, living alongside Hindu, Buddhist, Christian and other communities. The government supports many students with stipends and scholarships.' },
+  { keys: ['স্টোরি ভিউ','views কত','কে দেখেছে','story views','who viewed','view count'],
+    bn: 'নিজের স্টোরি খুললে নিচে **Views**-এ সংখ্যা দেখা যাবে, আর Views চাপলে কারা দেখেছে তাদের তালিকা আসবে। এটা শুধু স্টোরির মালিকই দেখতে পান।', en: 'Open your own story: **Views** at the bottom shows the count, tap it to see who watched. Only the story owner can see this.' },
+  { keys: ['একটাই রিং','একটা রিং','one ring','story ring','দুইটা স্টোরি দিলে'],
+    bn: 'Rifav-এ একজনের স্টোরি যতগুলোই হোক, **একটাই রিং** থাকে। রিংয়ে চাপ দিলে তার সব স্টোরি পরপর চলবে, ওপরে প্রোগ্রেস বার দেখাবে।', en: 'On Rifav each person has **one story ring** however many stories they post. Tap it and all their stories play in sequence with progress bars.' },
+  { keys: ['গান লুকিয়ে','স্টিকার লুকিয়ে','hide music','hide sticker','স্ক্রিনের বাইরে গান'],
+    bn: 'হ্যাঁ — স্টোরির গানের স্টিকার টেনে স্ক্রিনের বাইরে সরিয়ে বা **Hide** করে দিলেও **গান বাজতেই থাকবে**। স্টিকার ছোট-বড়ও করা যায়।', en: 'Yes — drag the music sticker off-screen or tap **Hide** and the **song keeps playing**. You can also resize the sticker.' },
+  { keys: ['ভিডিও স্টোরি','video story','টেক্সট স্টোরি','text story','লেখা স্টোরি'],
+    bn: 'Rifav স্টোরিতে ছবি, **ভিডিও** আর শুধু **লেখা** — তিনটাই দেওয়া যায়। লেখা টেনে যেকোনো জায়গায় নেওয়া যায়, রঙ ও ফন্ট বদলানো যায়।', en: 'Rifav stories can be photo, **video**, or **text-only**. Story text can be dragged anywhere and its colour and font changed.' },
+  { keys: ['নোট কোথায়','mood কোথায়','note bubble','প্রোফাইলে নোট','note set'],
+    bn: 'Note/Mood শুধু **প্রোফাইল ছবির ওপরের বাবলে** থাকে, ইনস্টাগ্রামের মতো। প্রোফাইলে গিয়ে বাবলে চাপ দিয়ে লিখে Post করুন; এটা ফিড পোস্ট বা স্টোরি হয় না।', en: 'Note/Mood lives only as a **bubble on your profile**, like Instagram. Tap it on your profile, write and Post; it is not a feed post or story.' },
+  { keys: ['জেলা কয়টি','কয়টি জেলা','how many districts','64 district','৬৪ জেলা'],
+    bn: 'বাংলাদেশে **৬৪টি জেলা** ও **৮টি বিভাগ** আছে।', en: 'Bangladesh has **64 districts** and **8 divisions**.' },
+  { keys: ['টাঙ্গাইল কোন বিভাগ','tangail division','tangail kon bivag'],
+    bn: '**টাঙ্গাইল ঢাকা বিভাগের** একটি জেলা।', en: '**Tangail is a district of Dhaka division.**' },
+  { keys: ['এনআইডি','জাতীয় পরিচয়পত্র','nid card','nid correction','ভোটার আইডি'],
+    bn: 'NID-এর কাজের অফিসিয়াল ঠিকানা **services.nidw.gov.bd** (নির্বাচন কমিশন), হেল্পলাইন **105**। দালাল বা ফেসবুক পেজে টাকা/OTP দেবেন না; ফি বা নিয়ম বদলাতে পারে, অফিসিয়াল সাইটে দেখে নিন।', en: 'Official NID service: **services.nidw.gov.bd** (Election Commission), helpline **105**. Never pay brokers or share OTPs; check current fees/rules on the official site.' },
+  { keys: ['পাসপোর্ট করব','e-passport','ই-পাসপোর্ট','passport apply'],
+    bn: 'ই-পাসপোর্টের অফিসিয়াল আবেদন **epassport.gov.bd**-তে। তথ্য NID/জন্মনিবন্ধনের সঙ্গে মিলতে হবে। ফি ও নিয়ম বদলাতে পারে — অফিসিয়াল সাইটে যাচাই করুন, দালাল ধরবেন না।', en: 'Apply for e-passport at the official **epassport.gov.bd**. Details must match NID/birth record. Fees/rules change — verify on the official site, avoid brokers.' },
+  { keys: ['জন্ম নিবন্ধন','birth registration','জন্ম সনদ'],
+    bn: 'জন্ম নিবন্ধনের অফিসিয়াল সাইট **bdris.gov.bd**। অনলাইনে আবেদনের পর স্থানীয় ইউনিয়ন/পৌরসভা/সিটি কর্পোরেশন অফিস থেকে সম্পন্ন করতে হয়।', en: 'Official birth registration: **bdris.gov.bd**, completed through your local union/municipality/city corporation office.' },
+  { keys: ['নামজারি','mutation','জমির খতিয়ান','land mutation'],
+    bn: 'জমির নামজারির (মিউটেশন) অফিসিয়াল সাইট **mutation.land.gov.bd**। মনে রাখুন নামজারি আর দলিল রেজিস্ট্রি আলাদা কাজ। ফি অফিসিয়াল সাইটে দেখে নিন।', en: 'Official land mutation: **mutation.land.gov.bd**. Mutation and deed registration are different things; check fees on the official site.' },
   { keys: ['জাতীয় স্মৃতিসৌধ','জাতীয় স্মৃতিসৌধ','স্মৃতিসৌধ','national martyrs','martyrs memorial','smriti soudho'],
     bn: 'জাতীয় স্মৃতিসৌধ ঢাকা জেলার **সাভারে**, ঢাকা–আরিচা মহাসড়কের পাশে অবস্থিত। এটি মুক্তিযুদ্ধের শহীদদের স্মরণে নির্মিত জাতীয় স্মৃতিস্তম্ভ। এর মূল কাঠামোতে সাত জোড়া ত্রিভুজাকার, মাঝখানে ভাঁজ করা কংক্রিটের দেয়াল ধাপে ধাপে উঁচু হয়ে উঠেছে। স্থপতি **সৈয়দ মাইনুল হোসেন**। সর্বোচ্চ অংশ প্রায় **১৫০ ফুট (প্রায় ৪৬ মিটার)** উঁচু।',
     en: 'The National Martyrs’ Memorial is at **Savar** in Dhaka district, beside the Dhaka–Aricha highway. It honours the martyrs of the Liberation War. Its main structure is seven pairs of triangular, folded concrete walls rising step by step. The architect was **Syed Mainul Hossain**, and the highest part is about **150 feet (about 46 metres)** tall.' },
@@ -105,6 +135,9 @@ const VERIFIED_BANK: { keys: string[]; bn: string; en: string }[] = [
   { keys: ['প্রোফাইল লক','লক প্রোফাইল','lock profile','profile lock','lock my profile'],
     bn: 'প্রোফাইল লক করতে:\n1. **Settings** খুলুন।\n2. **Lock profile** চালু করুন।\nতখন শুধু অনুমোদিত ফলোয়াররা পোস্ট দেখবেন; অন্যরা **Request to follow** পাঠাতে পারবেন।',
     en: 'To lock your profile:\n1. Open **Settings**.\n2. Turn **Lock profile** ON.\nOnly approved followers then see your posts; others can tap **Request to follow**.' },
+  { keys: ['গ্রুপ কল','গ্রুপে কল','group call','group calling'],
+    bn: 'Rifav-এ গ্রুপে **শুধু চ্যাট** করা যায়, গ্রুপ কল নেই। কথা বলতে চাইলে কারও সঙ্গে সরাসরি চ্যাট খুলে ওপরের ফোন/ভিডিও আইকনে ১-টু-১ কল করুন।',
+    en: 'Rifav groups are **chat only — there is no group call**. To talk, open a direct chat and tap the phone/video icon for a 1-to-1 call.' },
   { keys: ['গ্রুপ তৈরি','গ্রুপ বান','create group','make a group','group cover','গ্রুপের কভার'],
     bn: '**Groups** খুলে নতুন গ্রুপ তৈরির অপশন বেছে নাম, বিবরণ, গোপনীয়তা ও কভার ছবি দিন। মালিক/অ্যাডমিন **Edit group** থেকে এগুলো বদলাতে ও সদস্য পরিচালনা করতে পারেন।',
     en: 'Open **Groups**, choose create group, then add name, about, privacy and cover photo. Owners/admins can change these and manage members via **Edit group**.' },
@@ -117,12 +150,9 @@ const VERIFIED_BANK: { keys: string[]; bn: string; en: string }[] = [
   { keys: ['নোটিফিকেশন চালু','পুশ নোটিফিকেশন','push notification','enable notification'],
     bn: '**Settings → Push notifications → Enable push on this device** চেপে ব্রাউজারে **Allow** করুন। প্রতিটি ডিভাইসে আলাদাভাবে চালু করতে হয়।',
     en: 'Go to **Settings → Push notifications → Enable push on this device** and tap **Allow**. Enable it on each device separately.' },
-  { keys: ['অডিও থেকে ভিডিও','ভিডিও থেকে অডিও','ভয়েস থেকে ভিডিও','voice to video','video to voice','switch to video','switch to voice','ক্যামেরা বন্ধ করে আবার','ক্যামেরা আবার চালু'],
+  { keys: ['অডিও থেকে ভিডিও','ভয়েস থেকে ভিডিও','voice to video','video to voice','switch to video','switch to voice','ক্যামেরা বন্ধ করে আবার','ক্যামেরা আবার চালু'],
     bn: 'হ্যাঁ, Rifav-এ কল চলাকালীনই বদলানো যায়। ভয়েস কলে **Video** বাটন চাপলে ভিডিও কল হয়ে যাবে; ভিডিও কলে ক্যামেরা বন্ধ করলে আবার ভয়েসের মতো হবে — কল কাটবে না, টাইমারও চলতে থাকবে। একজনের ক্যামেরা বন্ধ আর অন্যজনের চালু থাকলে স্ক্রিন ভিডিওতেই থাকবে।',
     en: 'Yes — you can switch during the same Rifav call. Tap **Video** in a voice call to turn it into a video call; turn the camera off in a video call to go back to voice. The call and timer keep running. If one camera is off and the other is on, the screen stays in video.' },
-  { keys: ['গ্রুপ কল','গ্রুপে কল','group call','group calling'],
-    bn: 'Rifav-এ **২–৫ জন** একসাথে গ্রুপ কলে কথা বলতে পারেন। গ্রুপ চ্যাট খুলে ওপরের ফোন (ভয়েস) বা ভিডিও আইকন চাপুন — গ্রুপের সদস্যদের কাছে কল যাবে। মোট ৫ জন পর্যন্ত ঢুকতে পারবেন; পূর্ণ হয়ে গেলে বাকিরা “full” দেখবেন। কেউ বেরিয়ে গেলেও কল চলতে থাকে। ইন্টারনেট থাকলে বিদেশ থেকেও যোগ দেওয়া যায়।',
-    en: 'On Rifav, **2–5 people** can talk in a group call. Open the group chat and tap the phone (voice) or video icon at the top — group members get invited. Up to 5 people total can join; after that others see the call is full. If someone leaves, the call continues. With internet, people can join from abroad too.' },
   { keys: ['ভয়েস কল','ভিডিও কল','voice call','video call','কল করব','কল করা যায়','কল করা যায়','call করা'],
     bn: 'Rifav-এ ফ্রি ভয়েস ও ভিডিও কল করা যায়। কারও চ্যাট খুলে ওপরের ফোন (ভয়েস) বা ভিডিও আইকন চাপুন, অথবা তার প্রোফাইলে **Call**/ভিডিও বাটন চাপুন। কল চলাকালীন মিউট, ক্যামেরা বন্ধ/চালু, স্পিকার ও কল শেষ করা যায়, আর ভয়েস থেকে ভিডিওতে বদলানোও যায়। আগের কলগুলো **Calls** পেজে দেখা যায়। অ্যাপ বন্ধ থাকলে কল নোটিফিকেশন হিসেবে আসে — সেটি চাপলে Rifav খুলবে।',
     en: 'Rifav has free voice and video calls. Open a chat and tap the phone (voice) or video icon at the top, or tap **Call**/video on their profile. During a call you can mute, turn the camera off/on, use speaker, end the call, and switch between voice and video. Past calls are on the **Calls** page. If Rifav is closed, the call arrives as a notification — tap it to open Rifav.' },
@@ -151,6 +181,9 @@ export function verifiedMilrAnswer(text: string): string | null {
   if (/(গল্প|কবিতা|ক্যাপশন|পোস্ট লিখ|লিখে দাও|কুইজ|story|poem|caption|write a|write me|quiz|joke|জোকস)/.test(q)) return null
   if (!/(কোথায়|কী|কি|কেমন|কবে|কখন|কে|কেন|সম্পর্কে|বলো|বলুন|কীভাবে|কিভাবে|where|what|when|who|why|how|tell me|about|\?)/.test(q)) return null
   if (/(facebook|instagram|whatsapp|telegram|tiktok|ফেসবুক|ইনস্টাগ্রাম)/.test(q)) return null
+  // "Independence Day of India?" must not get Bangladesh's answer.
+  if (/(india|pakistan|ভারত|পাকিস্তান|nepal|নেপাল|sri lanka|শ্রীলঙ্কা|myanmar|মিয়ানমার|bhutan|ভুটান)/.test(q) &&
+      !/(bangladesh|বাংলাদেশ)/.test(q)) return null
   for (const item of VERIFIED_BANK) {
     if (item.keys.some((k) => q.includes(k))) return bn ? item.bn : item.en
   }
@@ -181,8 +214,18 @@ export function milrDailyCount(): number {
 }
 
 function bumpDaily() {
-  const today = new Date().toDateString()
-  localStorage.setItem(DAILY_KEY, JSON.stringify({ day: today, count: milrDailyCount() + 1 }))
+  // Private-mode storage can throw; counting must never break a reply.
+  try {
+    const today = new Date().toDateString()
+    localStorage.setItem(DAILY_KEY, JSON.stringify({ day: today, count: milrDailyCount() + 1 }))
+  } catch { /* ignore */ }
+}
+
+function readLastFree(): number {
+  try { return Number(localStorage.getItem(LAST_FREE_KEY) || 0) || 0 } catch { return 0 }
+}
+function writeLastFree() {
+  try { localStorage.setItem(LAST_FREE_KEY, String(Date.now())) } catch { /* ignore */ }
 }
 
 interface ChatMessage {
@@ -205,34 +248,48 @@ async function readSse(
   res: Response,
   extract: (data: Record<string, unknown>) => string,
   onToken?: (delta: string, full: string) => void,
+  idleTimeoutMs = 45_000,
 ): Promise<string> {
   if (!res.body) throw new Error('milr-no-stream')
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let full = ''
+  const handleLine = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) return
+    const data = trimmed.slice(5).trim()
+    if (!data || data === '[DONE]') return
+    try {
+      const text = extract(JSON.parse(data) as Record<string, unknown>)
+      if (text) {
+        full += text
+        onToken?.(text, full)
+      }
+    } catch {
+      /* skip malformed SSE line */
+    }
+  }
   for (;;) {
-    const chunk = await reader.read()
+    // Idle timeout: a hung brain must fall back / fail, not leave the
+    // chat on "Milr is thinking…" forever.
+    let timer: number | undefined
+    const chunk = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error('milr-stream-timeout')), idleTimeoutMs)
+      }),
+    ]).finally(() => window.clearTimeout(timer))
+      .catch(async (err) => { await reader.cancel().catch(() => undefined); throw err })
     if (chunk.done) break
     buffer += decoder.decode(chunk.value, { stream: true })
     const lines = buffer.split('\n')
     buffer = lines.pop() || ''
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data:')) continue
-      const data = trimmed.slice(5).trim()
-      if (!data || data === '[DONE]') continue
-      try {
-        const text = extract(JSON.parse(data) as Record<string, unknown>)
-        if (text) {
-          full += text
-          onToken?.(text, full)
-        }
-      } catch {
-        /* skip malformed SSE line */
-      }
-    }
+    for (const line of lines) handleLine(line)
   }
+  // Last line may arrive without a trailing newline.
+  buffer += decoder.decode()
+  if (buffer.trim()) handleLine(buffer)
   return full.trim()
 }
 
@@ -252,14 +309,19 @@ async function askServerBrain(
   if (typeof location === 'undefined' || !location.protocol.startsWith('http')) return null
   for (const endpoint of SERVER_BRAINS) {
     let res: Response
+    const controller = new AbortController()
+    const headerTimer = window.setTimeout(() => controller.abort(), 20_000)
     try {
       res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: buildMessages(history, 20, 2000) }),
+        signal: controller.signal,
       })
     } catch {
       continue
+    } finally {
+      window.clearTimeout(headerTimer)
     }
     if (!res.ok) continue
     try {
@@ -300,8 +362,9 @@ export async function askMilr(
     return fast
   }
 
-  const last = Number(localStorage.getItem(LAST_FREE_KEY) || 0)
-  let wait = FREE_GAP_MS - (Date.now() - last)
+  const last = readLastFree()
+  // Clamp: a future timestamp (clock change) must not wait for hours.
+  let wait = Math.min(FREE_GAP_MS, FREE_GAP_MS - (Date.now() - last))
   while (wait > 0) {
     onWait?.(Math.ceil(wait / 1000), false)
     await sleep(Math.min(1000, wait))
@@ -311,7 +374,7 @@ export async function askMilr(
   const messages = buildMessages(history, 16, 700) // keep prompt under free-brain limit
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    localStorage.setItem(LAST_FREE_KEY, String(Date.now()))
+    writeLastFree()
     let res = await fetch('https://text.pollinations.ai/openai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -345,7 +408,7 @@ export async function askMilr(
     } catch (streamErr) {
       if (attempt === 1) throw streamErr
       // One non-streaming retry if SSE failed before any token.
-      localStorage.setItem(LAST_FREE_KEY, String(Date.now()))
+      writeLastFree()
       res = await fetch('https://text.pollinations.ai/openai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Loader2, Music2, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { Check, Flag, Loader2, Music2, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { claimMusicPlayback, releaseMusicPlayback } from '../lib/musicPlayback'
 import type { HighlightItem, Story, StoryHighlight } from '../types/database'
+import { storyTextStyle } from '../lib/storyText'
+import ReportDialog from './ReportDialog'
+import { useAuth } from '../context/AuthContext'
+import { useGuestGate } from '../context/GuestGate'
 
 /**
  * Facebook/Instagram-style profile Highlights.
@@ -41,8 +45,24 @@ function storyToItem(s: Story): HighlightItem {
     music_start_sec: s.music_start_sec, music_volume: s.music_volume,
     music_cover_url: s.music_cover_url, music_scale: s.music_scale ?? null,
     music_pos_x: s.music_pos_x ?? null, music_pos_y: s.music_pos_y ?? null,
-    text_pos_x: s.text_pos_x ?? null, text_pos_y: s.text_pos_y ?? null, created_at: s.created_at,
+    text_pos_x: s.text_pos_x ?? null, text_pos_y: s.text_pos_y ?? null,
+    text_color: s.text_color ?? null, text_font: s.text_font ?? null, created_at: s.created_at,
   }
+}
+
+function HighlightCoverMedia({ item }: { item: HighlightItem }) {
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
+  if (!item.media_url || brokenUrl === item.media_url) {
+    return (
+      <span className="flex h-[3.65rem] w-[3.65rem] items-center justify-center rounded-full px-1 text-center text-[10px] font-bold leading-tight text-white"
+        style={{ background: item.background ?? GRADIENT }}>
+        {item.text_content?.slice(0, 24) ?? '✨'}
+      </span>
+    )
+  }
+  return (item.media_type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(item.media_url)
+    ? <video src={item.media_url} muted playsInline preload="metadata" onError={() => setBrokenUrl(item.media_url)} className="h-[3.65rem] w-[3.65rem] rounded-full object-cover" />
+    : <img src={item.media_url} alt="" loading="lazy" onError={() => setBrokenUrl(item.media_url)} className="img-fade h-[3.65rem] w-[3.65rem] rounded-full object-cover" />)
 }
 
 export default function StoryHighlights({ profileId, isOwn }: { profileId: string; isOwn: boolean }) {
@@ -50,22 +70,30 @@ export default function StoryHighlights({ profileId, isOwn }: { profileId: strin
   const [viewing, setViewing] = useState<StoryHighlight | null>(null)
   const [editing, setEditing] = useState<StoryHighlight | 'new' | null>(null)
 
-  const { data: highlights } = useQuery({
+  const { data: highlights, isError: highlightsError, refetch: refetchHighlights } = useQuery({
     queryKey: ['story-highlights', profileId],
     queryFn: async () => {
       const { data, error } = await supabase.from('story_highlights').select('*')
         .eq('owner_id', profileId).order('created_at', { ascending: true }).limit(30)
-      if (error) return [] as StoryHighlight[]
+      // Was swallowed as []: the owner saw only "New" and could create
+      // duplicates believing their highlights were gone.
+      if (error) throw error
       return (data ?? []) as unknown as StoryHighlight[]
     },
   })
 
-  if (!isOwn && (!highlights || highlights.length === 0)) return null
+  if (!isOwn && !highlightsError && (!highlights || highlights.length === 0)) return null
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ['story-highlights', profileId] })
 
   return (
     <>
+      {highlightsError && (
+        <p role="alert" className="mt-4 text-sm text-zinc-500">
+          Highlights couldn't load.{' '}
+          <button type="button" className="font-semibold text-brand-pink underline" onClick={() => void refetchHighlights()}>Retry</button>
+        </p>
+      )}
       <div className="mt-4 flex gap-4 overflow-x-auto pb-1" aria-label="Story highlights">
         {isOwn && (
           <button type="button" className="flex w-[4.5rem] shrink-0 flex-col items-center gap-1.5"
@@ -85,14 +113,7 @@ export default function StoryHighlights({ profileId, isOwn }: { profileId: strin
               onClick={() => setViewing(h)}>
               <span className="rounded-full p-[2.5px] transition group-hover:scale-105" style={{ background: GRADIENT }}>
                 <span className="block rounded-full bg-white p-[2px] dark:bg-zinc-950">
-                  {cover.media_url ? (
-                    <img src={cover.media_url} alt="" loading="lazy" className="img-fade h-[3.65rem] w-[3.65rem] rounded-full object-cover" />
-                  ) : (
-                    <span className="flex h-[3.65rem] w-[3.65rem] items-center justify-center rounded-full px-1 text-center text-[10px] font-bold leading-tight text-white"
-                      style={{ background: cover.background ?? GRADIENT }}>
-                      {cover.text_content?.slice(0, 24) ?? '✨'}
-                    </span>
-                  )}
+                  <HighlightCoverMedia item={cover} />
                 </span>
               </span>
               <span className="w-full truncate text-center text-[11px] font-medium">{h.title}</span>
@@ -104,6 +125,7 @@ export default function StoryHighlights({ profileId, isOwn }: { profileId: strin
       {viewing && (
         <HighlightViewer
           highlight={viewing}
+          ownerId={profileId}
           isOwn={isOwn}
           onClose={() => setViewing(null)}
           onEdit={() => { setEditing(viewing); setViewing(null) }}
@@ -124,8 +146,9 @@ export default function StoryHighlights({ profileId, isOwn }: { profileId: strin
 }
 
 /** Full-screen highlight player: progress bars, auto-advance, tap sides. */
-function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
+function HighlightViewer({ highlight, ownerId, isOwn, onClose, onEdit, onDeleted }: {
   highlight: StoryHighlight
+  ownerId: string
   isOwn: boolean
   onClose: () => void
   onEdit: () => void
@@ -134,35 +157,87 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
   const items = useMemo(() => highlightItems(highlight), [highlight])
   const [index, setIndex] = useState(0)
   const [paused, setPaused] = useState(false)
-  const [hlPortrait, setHlPortrait] = useState(true)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [duration, setDuration] = useState(5)
+  const [brokenIndex, setBrokenIndex] = useState<number | null>(null)
+  const [reporting, setReporting] = useState(false)
+  const { user } = useAuth()
+  const { requireAuth } = useGuestGate()
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const elapsedRef = useRef(0)
+  const progressRef = useRef<HTMLSpanElement>(null)
   const item = items[Math.min(index, items.length - 1)]
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') {
+        // Close only the top layer, not the whole viewer.
+        if (reporting) setReporting(false)
+        else if (confirmDelete) setConfirmDelete(false)
+        else onClose()
+        return
+      }
+      if (confirmDelete || reporting) return
       if (e.key === 'ArrowRight') setIndex((i) => Math.min(i + 1, items.length - 1))
       if (e.key === 'ArrowLeft') setIndex((i) => Math.max(i - 1, 0))
     }
     document.addEventListener('keydown', onKey)
     const prevOverflow = document.body.style.overflow
+    const prevHtmlOverflow = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = prevOverflow
+      document.documentElement.style.overflow = prevHtmlOverflow
     }
-  }, [items.length, onClose])
+  }, [items.length, onClose, confirmDelete, reporting])
 
   // Auto-advance every 5s (paused while holding / confirming delete).
+  // Elapsed time survives pauses so bar and timer stay in sync; the bar
+  // previously remounted on every pause (key included `paused`) and
+  // restarted from 0 while the timer also restarted in full.
+  useEffect(() => { elapsedRef.current = 0; setDuration(5); setBrokenIndex(null) }, [index])
   useEffect(() => {
-    if (paused || confirmDelete) return
+    const paint = () => {
+      if (progressRef.current) progressRef.current.style.width = `${Math.min(100, (elapsedRef.current / duration) * 100)}%`
+    }
+    paint()
+    if (paused || confirmDelete || reporting) return
+    const startedAt = performance.now()
+    const remaining = Math.max(0.2, duration - elapsedRef.current)
     const t = window.setTimeout(() => {
       if (index >= items.length - 1) onClose()
       else setIndex(index + 1)
-    }, 5000)
-    return () => window.clearTimeout(t)
-  }, [index, items.length, paused, confirmDelete, onClose])
+    }, remaining * 1000)
+    let raf = 0
+    const tick = () => {
+      const done = elapsedRef.current + (performance.now() - startedAt) / 1000
+      if (progressRef.current) progressRef.current.style.width = `${Math.min(100, (done / duration) * 100)}%`
+      raf = window.requestAnimationFrame(tick)
+    }
+    raf = window.requestAnimationFrame(tick)
+    return () => {
+      window.clearTimeout(t)
+      window.cancelAnimationFrame(raf)
+      elapsedRef.current += (performance.now() - startedAt) / 1000
+      paint()
+    }
+  }, [index, items.length, paused, confirmDelete, reporting, duration, onClose])
+
+  // Hold / delete-confirm pauses the video and music too, not just the timer.
+  useEffect(() => {
+    const v = videoRef.current
+    if (v) { if (paused || confirmDelete || reporting) v.pause(); else void v.play().catch(() => undefined) }
+    const a = audioRef.current
+    if (a && item.music_url) {
+      if (paused || confirmDelete || reporting) a.pause()
+      else void a.play().catch(() => undefined)
+    }
+  }, [paused, confirmDelete, reporting, item])
 
   // Story music, single-playback registry like every other surface.
   useEffect(() => {
@@ -173,7 +248,7 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
       audio.currentTime = item.music_start_sec ?? 0
       audio.volume = Math.min(1, Math.max(0, item.music_volume ?? 1))
       claimMusicPlayback(audio, () => undefined)
-      void audio.play().catch(() => undefined)
+      if (!paused && !confirmDelete && !reporting) void audio.play().catch(() => undefined)
     } else {
       audio.pause()
       audio.removeAttribute('src')
@@ -193,8 +268,22 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
         onPointerDown={() => setPaused(true)}
         onPointerUp={() => setPaused(false)}
         onPointerLeave={() => setPaused(false)}
+        onPointerCancel={() => setPaused(false)}
       >
-        {item.media_url && <><img src={item.media_url} alt="" aria-hidden className="absolute inset-0 h-full w-full scale-110 object-cover brightness-75 blur-2xl saturate-150" draggable={false} /><img key={index} src={item.media_url} alt="" onLoad={(e)=>setHlPortrait(e.currentTarget.naturalHeight>=e.currentTarget.naturalWidth)} className={`absolute inset-0 h-full w-full ${hlPortrait?'object-cover':'object-contain'}`} draggable={false} /></>}
+        {item.media_url && brokenIndex !== index && (item.media_type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(item.media_url)
+          ? <video key={index} ref={videoRef} src={item.media_url} autoPlay loop playsInline muted={!!item.music_url}
+              onError={() => setBrokenIndex(index)}
+              onLoadedMetadata={(e) => {
+                const d = e.currentTarget.duration
+                if (Number.isFinite(d) && d > 0) setDuration(Math.min(30, Math.max(5, d)))
+              }}
+              className="absolute inset-0 h-full w-full object-cover" aria-label="Highlight video" />
+          : <img key={index} src={item.media_url} alt="" onError={() => setBrokenIndex(index)} className="absolute inset-0 h-full w-full object-cover" draggable={false} />)}
+        {item.media_url && brokenIndex === index && (
+          <span className="absolute inset-0 flex items-center justify-center px-8 text-center text-sm font-medium text-white/85">
+            This story couldn't load
+          </span>
+        )}
         <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent" />
 
         {/* Progress bars */}
@@ -203,15 +292,13 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
             <span key={i} className="h-[3px] flex-1 overflow-hidden rounded-full bg-white/35">
               {i < index && <span className="block h-full w-full bg-white" />}
               {i === index && (
-                <span key={`${index}-${paused}`} className="block h-full bg-white"
-                  style={{ animation: `hl-progress 5s linear forwards`, animationPlayState: paused || confirmDelete ? 'paused' : 'running' }} />
+                <span key={index} ref={progressRef} className="block h-full bg-white" style={{ width: '0%' }} />
               )}
             </span>
           ))}
         </div>
-        <style>{`@keyframes hl-progress{from{width:0%}to{width:100%}}`}</style>
 
-        <div className="relative flex items-center justify-between gap-2 p-3 text-white">
+        <div className="relative z-20 flex items-center justify-between gap-2 p-3 text-white">
           <p className="min-w-0 truncate font-semibold drop-shadow">
             {highlight.title}
             <span className="ml-2 text-xs font-medium text-white/80">{index + 1}/{items.length}</span>
@@ -245,8 +332,8 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
         )}
 
         {item.text_content && (
-          <p className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 break-words text-center text-xl font-bold text-white drop-shadow"
-            style={{ left: `${item.text_pos_x ?? 50}%`, top: `${item.text_pos_y ?? 82}%` }}>{item.text_content}</p>
+          <p className="absolute z-10 w-[88%] -translate-x-1/2 -translate-y-1/2 break-words text-center text-xl"
+            style={{ left: `${item.text_pos_x ?? 50}%`, top: `${item.text_pos_y ?? 82}%`, ...storyTextStyle(item.text_color, item.text_font) }}>{item.text_content}</p>
         )}
 
         {/* Tap zones */}
@@ -260,6 +347,13 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
           <span className="flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white">
             <Music2 className="h-6 w-6" /><span className="w-full truncate text-center text-[11px] font-medium leading-none">{highlight.title}</span>
           </span>
+          {!isOwn && (
+            <button type="button" className="flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white active:scale-95"
+              onClick={() => { if (requireAuth() && user) setReporting(true) }}>
+              <Flag className="h-6 w-6" />
+              <span className="text-[11px] font-medium leading-none">Report</span>
+            </button>
+          )}
           {isOwn && (<>
             <button type="button" className="flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-white active:scale-95" onClick={onEdit}>
               <Pencil className="h-6 w-6" /><span className="text-[11px] font-medium leading-none">Edit</span>
@@ -274,18 +368,25 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
         </nav>
 
         {confirmDelete && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 p-5" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-5" onPointerDown={(e) => e.stopPropagation()}>
             <div className="w-full max-w-xs rounded-3xl bg-white p-4 text-center shadow-soft dark:bg-zinc-900">
               <p className="font-bold">Delete this highlight?</p>
               <p className="mt-1 text-sm text-zinc-500">The stories themselves stay in your archive.</p>
+              {deleteError && <p role="alert" className="mt-2 text-sm text-red-500">{deleteError}</p>}
               <div className="mt-4 flex gap-2">
-                <button type="button" className="btn-ghost flex-1" onClick={() => setConfirmDelete(false)}>Cancel</button>
-                <button type="button" className="flex-1 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white"
+                <button type="button" className="btn-ghost flex-1" disabled={deleteBusy} onClick={() => setConfirmDelete(false)}>Cancel</button>
+                <button type="button" className="flex-1 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+                  disabled={deleteBusy}
                   onClick={async () => {
-                    await supabase.from('story_highlights').delete().eq('id', highlight.id)
+                    // Was fire-and-forget: a failed delete closed the
+                    // viewer as if it worked and the highlight returned.
+                    setDeleteBusy(true); setDeleteError(null)
+                    const { error: err } = await supabase.from('story_highlights').delete().eq('id', highlight.id)
+                    setDeleteBusy(false)
+                    if (err) { setDeleteError('Could not delete. Please try again.'); return }
                     onDeleted()
                   }}>
-                  Delete
+                  {deleteBusy ? 'Deleting…' : 'Delete'}
                 </button>
               </div>
             </div>
@@ -293,6 +394,17 @@ function HighlightViewer({ highlight, isOwn, onClose, onEdit, onDeleted }: {
         )}
         <audio ref={audioRef} preload="auto" />
       </div>
+      {reporting && (
+        <ReportDialog
+          target={{
+            reportedUserId: ownerId,
+            storyId: item.story_id ?? undefined,
+            context: `Highlight: ${highlight.title}`,
+          }}
+          label="highlight story"
+          onClose={() => setReporting(false)}
+        />
+      )}
     </div>,
     document.body,
   )
@@ -310,16 +422,18 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
   const [title, setTitle] = useState(highlight?.title ?? '')
   // Ordered selection of story ids (play order = pick order).
   const [selected, setSelected] = useState<string[]>(() =>
-    existingItems.map((i) => i.story_id).filter((id): id is string => !!id))
+    [...new Set(existingItems.map((i) => i.story_id).filter((id): id is string => !!id))])
+  const [removedLegacy, setRemovedLegacy] = useState<ReadonlySet<number>>(new Set())
   const [coverId, setCoverId] = useState<string | null>(() => {
     const cover = highlight ? coverOf(highlight) : null
     return cover?.story_id ?? null
   })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [savedLegacy, setSavedLegacy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
-  const { data: stories, isLoading } = useQuery({
+  const { data: stories, isLoading, isError: storiesError, refetch: refetchStories } = useQuery({
     queryKey: ['my-all-stories', ownerId],
     queryFn: async () => {
       // Own stories stay visible to me after expiry (RLS), so highlights
@@ -332,20 +446,26 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
   })
 
   // Legacy items without a story_id can't be re-picked; keep them as-is.
-  const legacyItems = existingItems.filter((i) => !i.story_id)
+  // Same for existing items whose story is beyond the 60-story fetch
+  // window: editing used to silently drop them from the highlight.
   const byId = useMemo(() => new Map((stories ?? []).map((s) => [s.id, s])), [stories])
+  const legacyEntries = existingItems
+    .map((item, i) => ({ item, i }))
+    .filter(({ item, i }) => !removedLegacy.has(i)
+      && (!item.story_id || (stories !== undefined && !byId.has(item.story_id) && selected.includes(item.story_id))))
+  const legacyItems = legacyEntries.map(({ item }) => item)
   const selectedStories = selected.map((id) => byId.get(id)).filter((s): s is Story => !!s)
   const totalCount = selectedStories.length + legacyItems.length
 
   function toggle(story: Story) {
-    setSelected((prev) => {
-      if (prev.includes(story.id)) {
-        if (coverId === story.id) setCoverId(prev.find((id) => id !== story.id) ?? null)
-        return prev.filter((id) => id !== story.id)
-      }
+    if (selected.includes(story.id)) {
+      const next = selected.filter((id) => id !== story.id)
+      setSelected(next)
+      if (coverId === story.id) setCoverId(next.find((id) => byId.has(id)) ?? null)
+    } else {
+      setSelected([...selected, story.id])
       if (!coverId) setCoverId(story.id)
-      return [...prev, story.id]
-    })
+    }
   }
 
   async function save() {
@@ -375,7 +495,14 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
       // one-story highlight instead of failing outright.
       const { items: _i, cover_url: _c, ...legacy } = payload
       ;({ error: err } = await run(legacy))
-      if (!err) setError('Saved the cover story — run highlights-multi.sql to keep every picked story.')
+      if (!err) {
+        // Keep the sheet open with the warning visible (it used to be
+        // set and immediately closed over by onSaved).
+        setBusy(false)
+        setSavedLegacy(true)
+        setError('Saved the cover story only — run highlights-multi.sql to keep every picked story.')
+        return
+      }
     }
     setBusy(false)
     if (err) {
@@ -384,6 +511,24 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
     }
     onSaved()
   }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || busy) return
+      if (confirmDelete) setConfirmDelete(false)
+      else onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+    }
+  }, [busy, onClose, confirmDelete])
 
   async function remove() {
     if (!highlight || busy) return
@@ -398,7 +543,7 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
     <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-modal="true"
       aria-label={highlight ? 'Edit highlight' : 'New highlight'}>
       <button type="button" aria-hidden tabIndex={-1} className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="glass modal-pop relative max-h-[90dvh] w-full min-w-0 max-w-[min(30rem,100vw)] overflow-x-hidden overflow-y-auto rounded-t-3xl p-4 shadow-soft sm:rounded-3xl">
+      <div className="glass modal-pop relative max-h-[90dvh] w-full min-w-0 max-w-[min(30rem,100vw)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-soft sm:rounded-3xl">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-base font-bold">{highlight ? 'Edit highlight' : 'New highlight'}</h2>
           <button type="button" className="btn-ghost !p-2" aria-label="Close" onClick={onClose}>
@@ -415,8 +560,37 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
         </p>
         <p className="mb-2 text-xs text-zinc-500">From stories you already posted — no need to upload again.</p>
         {isLoading && <div className="skeleton h-24 w-full" aria-hidden />}
+        {storiesError && (
+          <p role="alert" className="text-sm text-red-500">
+            Your stories couldn't load.{' '}
+            <button type="button" className="font-semibold underline" onClick={() => void refetchStories()}>Retry</button>
+          </p>
+        )}
         {stories?.length === 0 && legacyItems.length === 0 && (
           <p className="text-sm text-zinc-500">You have no stories yet — add a Vibe first, then highlight it here.</p>
+        )}
+        {legacyEntries.length > 0 && (
+          <div className="mb-3 rounded-2xl bg-zinc-100 p-3 dark:bg-zinc-800">
+            <p className="text-xs font-medium text-zinc-500">
+              {legacyEntries.length} earlier {legacyEntries.length === 1 ? 'story is' : 'stories are'} kept in this highlight
+              (outside the list below). Remove any you no longer want:
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {legacyEntries.map(({ item, i }) => (
+                <span key={i} className="flex items-center gap-1.5 rounded-full bg-white py-1 pl-3 pr-1 text-xs font-medium dark:bg-zinc-900">
+                  <span className="max-w-[10rem] truncate">{item.text_content || 'Story'}</span>
+                  <button type="button" aria-label="Remove this story from the highlight"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40"
+                    onClick={() => {
+                      setRemovedLegacy((prev) => new Set(prev).add(i))
+                      if (item.story_id) setSelected((prev) => prev.filter((id) => id !== item.story_id))
+                    }}>
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
         )}
         <div className="grid grid-cols-3 gap-2">
           {stories?.map((story) => {
@@ -429,7 +603,9 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
                 className={`relative aspect-[9/16] overflow-hidden rounded-2xl transition ${isSelected ? 'ring-[3px] ring-brand-pink ring-offset-2 ring-offset-white dark:ring-offset-zinc-950' : 'opacity-90 hover:opacity-100'}`}
                 style={{ background: story.background }}
                 onClick={() => toggle(story)}>
-                {story.media_url && <img src={story.media_url} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
+                {story.media_url && (story.media_type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(story.media_url)
+                  ? <video src={story.media_url} muted playsInline preload="metadata" className="absolute inset-0 h-full w-full object-cover" />
+                  : <img src={story.media_url} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />)}
                 {story.text_content && (
                   <span className="absolute inset-x-1 bottom-1 truncate text-[11px] font-semibold text-white drop-shadow">{story.text_content}</span>
                 )}
@@ -454,7 +630,9 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
                   <span className={`rounded-full p-[2px] ${coverId === story.id ? '' : 'bg-zinc-300 dark:bg-zinc-700'}`}
                     style={coverId === story.id ? { background: GRADIENT } : undefined}>
                     {story.media_url ? (
-                      <img src={story.media_url} alt="" className="h-14 w-14 rounded-full object-cover" />
+                      (story.media_type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(story.media_url)
+                        ? <video src={story.media_url} muted playsInline preload="metadata" className="h-14 w-14 rounded-full object-cover" />
+                        : <img src={story.media_url} alt="" loading="lazy" className="h-14 w-14 rounded-full object-cover" />)
                     ) : (
                       <span className="flex h-14 w-14 items-center justify-center rounded-full text-sm" style={{ background: story.background }}>✨</span>
                     )}
@@ -469,10 +647,14 @@ function HighlightEditor({ ownerId, highlight, onClose, onSaved, onDeleted }: {
         )}
 
         {error && <p role="alert" className="mt-3 text-sm text-red-500">{error}</p>}
-        <button type="button" className="btn-brand mt-4 w-full" disabled={!title.trim() || totalCount === 0 || busy}
-          onClick={() => void save()}>
-          {busy ? 'Saving…' : highlight ? 'Save changes' : 'Add highlight'}
-        </button>
+        {savedLegacy ? (
+          <button type="button" className="btn-brand mt-4 w-full" onClick={onSaved}>Done</button>
+        ) : (
+          <button type="button" className="btn-brand mt-4 w-full" disabled={!title.trim() || totalCount === 0 || busy || isLoading}
+            onClick={() => void save()}>
+            {busy ? 'Saving…' : highlight ? 'Save changes' : 'Add highlight'}
+          </button>
+        )}
         {highlight && !confirmDelete && (
           <button type="button" className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-sm font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
             onClick={() => setConfirmDelete(true)}>
@@ -515,7 +697,9 @@ function HighlightCoverCircle({ highlight, size = 'h-12 w-12' }: { highlight: St
     <span className="shrink-0 rounded-full p-[2px]" style={{ background: GRADIENT }}>
       <span className="block rounded-full bg-white p-[2px] dark:bg-zinc-950">
         {cover.media_url ? (
-          <img src={cover.media_url} alt="" loading="lazy" className={`${size} rounded-full object-cover`} />
+          (cover.media_type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(cover.media_url)
+            ? <video src={cover.media_url} muted playsInline preload="metadata" className={`${size} rounded-full object-cover`} />
+            : <img src={cover.media_url} alt="" loading="lazy" className={`${size} rounded-full object-cover`} />)
         ) : (
           <span className={`flex ${size} items-center justify-center rounded-full px-1 text-center text-[9px] font-bold leading-tight text-white`}
             style={{ background: cover.background ?? GRADIENT }}>
@@ -534,7 +718,9 @@ function HighlightCoverCircle({ highlight, size = 'h-12 w-12' }: { highlight: St
  * The story is snapshotted (incl. music) into the highlight's items, so it
  * stays after the 24h story expires. Duplicates are refused.
  */
-export function StoryHighlightAction({ story, className = '', variant = 'pill' }: { story: Story; className?: string; variant?: 'pill' | 'menu' }) {
+export function StoryHighlightAction({ story, className = '', variant = 'pill', onOpenChange }: {
+  story: Story; className?: string; variant?: 'pill' | 'menu'; onOpenChange?: (open: boolean) => void
+}) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [showNew, setShowNew] = useState(false)
@@ -560,16 +746,22 @@ export function StoryHighlightAction({ story, className = '', variant = 'pill' }
     if (open && highlights && highlights.length === 0) setShowNew(true)
   }, [open, highlights])
 
+  useEffect(() => { onOpenChange?.(open) }, [open, onOpenChange])
+  useEffect(() => () => { onOpenChange?.(false) }, [onOpenChange])
+
   // Sheet behaviour: Escape closes, page behind doesn't scroll.
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
     document.addEventListener('keydown', onKey)
     const prevOverflow = document.body.style.overflow
+    const prevHtmlOverflow = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = prevOverflow
+      document.documentElement.style.overflow = prevHtmlOverflow
     }
   }, [open])
 
@@ -778,7 +970,7 @@ export function StoryHighlightAction({ story, className = '', variant = 'pill' }
 
       {toast && createPortal(
         <p role="status"
-          className="modal-pop fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-[90] flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-zinc-900 px-4 py-2.5 text-sm font-semibold text-white shadow-soft dark:bg-white dark:text-zinc-900">
+          className="modal-pop fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-[130] flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-zinc-900 px-4 py-2.5 text-sm font-semibold text-white shadow-soft dark:bg-white dark:text-zinc-900">
           <Check className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden />
           <span className="truncate">{toast}</span>
         </p>,

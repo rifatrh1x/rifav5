@@ -21,12 +21,12 @@ export default function EmptyState({
   bare?: boolean
 }) {
   return (
-    <div className={bare ? 'p-8 text-center' : 'card p-8 text-center'}>
+    <div className={bare ? 'px-5 py-7 text-center sm:p-8' : 'card px-5 py-7 text-center sm:p-8'}>
       <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-brand-gradient-soft">
         <Icon className="h-7 w-7 text-brand-pink" aria-hidden />
       </div>
-      <p className="text-lg font-semibold">{title}</p>
-      {subtitle && <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500">{subtitle}</p>}
+      <p className="break-words text-lg font-semibold">{title}</p>
+      {subtitle && <p className="mx-auto mt-1 max-w-sm break-words text-sm text-zinc-500">{subtitle}</p>}
       {action && <div className="mt-4 flex justify-center">{action}</div>}
     </div>
   )

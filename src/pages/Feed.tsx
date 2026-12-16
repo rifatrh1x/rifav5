@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronsDown, Plus, Send, Sparkles, Square, X } from 'lucide-react'
+import { ChevronsDown, Plus, Send, Sparkles, Square, TrendingUp, UserPlus, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import {
   getAutoScrollState, startAutoScroll, stopAutoScroll,
@@ -20,6 +20,7 @@ const PostComposer = lazy(() => import('../components/PostComposer'))
 import StoryViewer from '../components/StoryViewer'
 import PostCard, { PostCardSkeleton } from '../components/PostCard'
 import EmptyState from '../components/EmptyState'
+import { useBlockedIds } from '../lib/moderation'
 
 const PAGE_SIZE = 10
 
@@ -38,7 +39,7 @@ function AutoScrollToggle() {
 
   return (
     <div data-autoscroll-pill className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-1">
-      <p className="min-w-0 truncate text-[13px] font-medium text-zinc-500">
+      <p className="min-w-0 flex-1 text-[13px] font-medium leading-snug text-zinc-500">
         {askForce
           ? 'Reduced motion is on — start anyway?'
           : <><span className="sm:hidden">Hands-free reading</span><span className="hidden sm:inline">Hands-free reading, slow and steady</span></>}
@@ -86,6 +87,7 @@ function AutoScrollToggle() {
 
 function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   const { user, profile } = useAuth()
+  const blockedIds = useBlockedIds()
   const { requireAuth } = useGuestGate()
   const [viewing, setViewing] = useState<StoryWithAuthor[] | null>(null)
   const { data: stories, isLoading: storiesLoading, isError: storiesError, refetch: refetchStories } = useQuery({
@@ -107,6 +109,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
   const groups: { author: Profile; items: StoryWithAuthor[] }[] = []
   for (const story of stories ?? []) {
     if (!story.author) continue
+    if (story.author_id !== user?.id && blockedIds.has(story.author_id)) continue
     let g = groups.find((x) => x.author.id === story.author_id)
     if (!g) { g = { author: story.author, items: [] }; groups.push(g) }
     g.items.push(story)
@@ -159,7 +162,7 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
           </button>
         ))}
         {!storiesLoading && !storiesError && others.length === 0 && !myGroup && (
-          <p className="self-center text-sm text-zinc-500">No Vibes yet today — be the first to share one!</p>
+          <p className="min-w-0 self-center text-sm leading-snug text-zinc-500">No Vibes yet today — be the first to share one!</p>
         )}
       </div>
 
@@ -172,24 +175,27 @@ function VibesStrip({ onAddVibe }: { onAddVibe: () => void }) {
 
 function DailyPromptCard() {
   const { user } = useAuth()
+  const blockedIds = useBlockedIds()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const [answer, setAnswer] = useState('')
-  const { data: prompt } = useQuery({
+  const { data: prompt, isError: promptError, refetch: refetchPrompt } = useQuery({
     queryKey: ['daily-prompt'],
     queryFn: async () => {
-      const { data } = await supabase.from('daily_prompts').select('*')
+      const { data, error } = await supabase.from('daily_prompts').select('*')
         .eq('prompt_date', new Date().toISOString().slice(0, 10)).maybeSingle()
+      if (error) throw error
       return data
     },
   })
-  const { data: answers } = useQuery({
+  const { data: answers, isError: answersError } = useQuery({
     queryKey: ['prompt-answers', prompt?.id],
     enabled: !!prompt,
     queryFn: async () => {
-      const { data } = await supabase.from('prompt_answers')
+      const { data, error } = await supabase.from('prompt_answers')
         .select('*, author:profiles!prompt_answers_user_id_fkey(*)')
         .eq('prompt_id', prompt!.id).order('created_at', { ascending: false }).limit(10)
+      if (error) throw error
       return (data ?? []) as unknown as { id: string; content: string; author: Profile }[]
     },
   })
@@ -202,25 +208,34 @@ function DailyPromptCard() {
     },
     onSuccess: () => { setAnswer(''); void queryClient.invalidateQueries({ queryKey: ['prompt-answers'] }) },
   })
-  if (!prompt) return null
+  if (!prompt) {
+    if (!promptError) return null
+    return (
+      <section className="card px-3.5 py-3 text-sm text-zinc-500" aria-label="Daily prompt">
+        Today's prompt couldn't load.{' '}
+        <button type="button" className="font-semibold text-brand-pink hover:underline" onClick={() => void refetchPrompt()}>Retry</button>
+      </section>
+    )
+  }
   return (
     <section className="card bg-brand-gradient-soft px-3.5 py-3" aria-label="Daily prompt">
       <p className="flex items-center gap-2 font-semibold"><Sparkles className="h-5 w-5 text-brand-pink" /> Daily Prompt</p>
-      <p className="mt-1 text-lg font-medium">{prompt.question}</p>
-      <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (!requireAuth()) return; mutation.mutate() }}>
+      <p className="mt-1 break-words text-lg font-medium">{prompt.question}</p>
+      <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (!requireAuth() || mutation.isPending || !answer.trim()) return; mutation.mutate() }}>
         <label className="sr-only" htmlFor="prompt-answer">Your answer</label>
         <input id="prompt-answer" className="input min-w-0 flex-1" placeholder="Share your answer…"
-          value={answer} onChange={(e) => setAnswer(e.target.value)} maxLength={500} />
+          value={answer} onChange={(e) => setAnswer(e.target.value)} maxLength={500} disabled={mutation.isPending} />
         <button type="submit" className="btn-brand shrink-0 !p-2.5" aria-label="Post answer" disabled={!answer.trim() || mutation.isPending}>
           <Send className="h-4 w-4" />
         </button>
       </form>
       {mutation.isError && <p role="alert" className="mt-2 text-sm text-red-500">Couldn't post your answer — please try again.</p>}
+      {answersError && <p className="mt-2 text-sm text-zinc-500">Answers couldn't load right now.</p>}
       <ul className="mt-3 space-y-2">
-        {(answers ?? []).filter((a) => a.author).map((a) => (
+        {(answers ?? []).filter((a) => a.author && !blockedIds.has(a.author.id)).map((a) => (
           <li key={a.id} className="flex items-start gap-2 text-sm">
             <Avatar profile={a.author} size="sm" />
-            <p className="min-w-0 break-words"><span className="font-semibold">{a.author.display_name}</span> {a.content}</p>
+            <p className="min-w-0 break-words"><span className="break-words font-semibold">{a.author.display_name}</span> {a.content}</p>
           </li>
         ))}
       </ul>
@@ -230,28 +245,32 @@ function DailyPromptCard() {
 
 function Suggestions() {
   const { user } = useAuth()
+  const blockedIds = useBlockedIds()
   const { requireAuth } = useGuestGate()
   const queryClient = useQueryClient()
   const [followError, setFollowError] = useState<string | null>(null)
   const [followingIds, setFollowingIds] = useState<ReadonlySet<string>>(new Set())
   const followingRef = useRef(new Set<string>())
-  const { data: people } = useQuery({
+  const { data: people, isLoading: peopleLoading } = useQuery({
     queryKey: ['suggestions', user?.id],
     enabled: !!user,
     queryFn: async () => {
-      const [{ data: following }, { data: requested }] = await Promise.all([
+      const [{ data: following, error: followingError }, { data: requested, error: requestedError }] = await Promise.all([
         supabase.from('follows').select('following_id').eq('follower_id', user!.id),
         supabase.from('follow_requests').select('target_id').eq('requester_id', user!.id).eq('status', 'pending'),
       ])
+      if (followingError) throw followingError
+      if (requestedError) throw requestedError
       const exclude = new Set([
         user!.id,
         ...(following ?? []).map((f) => f.following_id as string),
         ...(requested ?? []).map((r) => r.target_id as string),
       ])
-      const { data } = await supabase.from('profiles').select('*')
+      const { data, error } = await supabase.from('profiles').select('*')
         .order('followers_count', { ascending: false }).limit(12)
+      if (error) throw error
       return ((data ?? []) as unknown as Profile[])
-        .filter((p) => !exclude.has(p.id))
+        .filter((p) => !exclude.has(p.id) && !blockedIds.has(p.id))
         .sort(bySuggestionRank)
         .slice(0, 5)
     },
@@ -266,11 +285,36 @@ function Suggestions() {
     setFollowError(null)
     void queryClient.invalidateQueries({ queryKey: ['suggestions'] })
     void queryClient.invalidateQueries({ queryKey: ['new-user-suggestions'] })
+    void queryClient.invalidateQueries({ queryKey: ['followed-ids'] })
+    void queryClient.invalidateQueries({ queryKey: ['feed'] })
     } finally { followingRef.current.delete(person.id); setFollowingIds(new Set(followingRef.current)) }
   }
-  if (!people?.length) return null
+  if (peopleLoading) {
+    return <div className="skeleton sticky top-[4.25rem] hidden h-64 w-72 shrink-0 xl:block" aria-hidden />
+  }
+  if (!people?.length) {
+    // Guests and users with nobody left to suggest used to get a blank
+    // ~300px column here on xl screens; fill it with useful shortcuts.
+    return (
+      <aside className="sticky top-[4.25rem] hidden w-72 shrink-0 space-y-3 xl:block" aria-label="Explore Rifav">
+        <section className="card bg-brand-gradient-soft p-4">
+          <h2 className="flex items-center gap-1.5 font-semibold"><Sparkles className="h-4 w-4 text-[#ff6402]" /> Ask Milr</h2>
+          <p className="mt-1 text-sm text-zinc-500">Rifav's own AI — ask anything, or say it and Milr does it.</p>
+          <Link to="/milr" className="btn-brand mt-3 !px-4 !py-2 text-sm">Chat with Milr</Link>
+        </section>
+        <nav className="card p-2" aria-label="Shortcuts">
+          <Link to="/trending" className="flex items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-zinc-600 transition hover:bg-zinc-200/60 dark:text-zinc-300 dark:hover:bg-zinc-800">
+            <TrendingUp className="h-5 w-5 text-brand-pink" /> Trending hashtags
+          </Link>
+          <Link to="/invite" className="flex items-center gap-2.5 rounded-2xl px-3 py-2.5 text-sm font-medium text-zinc-600 transition hover:bg-zinc-200/60 dark:text-zinc-300 dark:hover:bg-zinc-800">
+            <UserPlus className="h-5 w-5 text-brand-orange" /> Invite friends
+          </Link>
+        </nav>
+      </aside>
+    )
+  }
   return (
-    <aside className="card sticky top-4 hidden w-72 shrink-0 p-4 xl:block" aria-label="Suggested people">
+    <aside className="card sticky top-[4.25rem] hidden w-72 shrink-0 p-4 xl:block" aria-label="Suggested people">
       <h2 className="mb-3 font-semibold">Suggested for you</h2>
       {followError && <p role="alert" className="mb-2 text-xs text-red-500">{followError}</p>}
       <ul className="space-y-3">
@@ -279,7 +323,7 @@ function Suggestions() {
             <Link to={`/profile/${person.username}`} className="flex min-w-0 flex-1 items-center gap-2">
               <Avatar profile={person} size="sm" />
               <span className="min-w-0">
-                <span className="flex items-center gap-1 truncate text-sm font-semibold">{person.display_name}<VerifiedBadge profile={person} className="h-3.5 w-3.5" /></span>
+                <span className="flex min-w-0 items-center gap-1 text-sm font-semibold"><span className="truncate">{person.display_name}</span><VerifiedBadge profile={person} className="h-3.5 w-3.5 shrink-0" /></span>
                 <span className="block truncate text-xs text-zinc-500">@{person.username}</span>
               </span>
             </Link>
@@ -303,6 +347,7 @@ function Suggestions() {
  */
 function NewUserSuggestions() {
   const { user } = useAuth()
+  const blockedIds = useBlockedIds()
   const queryClient = useQueryClient()
   const [dismissed, setDismissed] = useState(() => sessionStorage.getItem('rifav-suggestions-dismissed') === '1')
   const [followError, setFollowError] = useState<string | null>(null)
@@ -332,10 +377,10 @@ function NewUserSuggestions() {
       const inviterProfile = (inviterRes.data as unknown as Profile | null) ?? null
       if (inviterProfile) exclude.add(inviterProfile.id)
       const people = ((candidates ?? []) as unknown as Profile[])
-        .filter((p) => !exclude.has(p.id))
+        .filter((p) => !exclude.has(p.id) && !blockedIds.has(p.id))
         .sort(bySuggestionRank)
         .slice(0, 5)
-      return { people, inviterProfile: inviterProfile && inviterProfile.id !== user!.id ? inviterProfile : null }
+      return { people, inviterProfile: inviterProfile && inviterProfile.id !== user!.id && !blockedIds.has(inviterProfile.id) ? inviterProfile : null }
     },
   })
 
@@ -402,15 +447,20 @@ function NewUserSuggestions() {
 
 export default function Feed() {
   const { user } = useAuth()
+  const blockedIds = useBlockedIds()
   const sentinelRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
   const [composerMode, setComposerMode] = useState<ComposerMode>('post')
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
 
   // Profile's "+" story button lands here as /?story=1.
   const wantsStory = searchParams.get('story') === '1'
   useEffect(() => {
-    if (wantsStory) openStoryComposer()
+    if (!wantsStory) return
+    openStoryComposer()
+    const next = new URLSearchParams(searchParams)
+    next.delete('story')
+    setSearchParams(next, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantsStory])
 
@@ -466,6 +516,7 @@ export default function Feed() {
       // attached below. Trade-off: reposting an old post does not bump it
       // back into followers' feeds; it only adds attribution + count.
       let query = supabase.from('posts').select(POST_SELECT).is('group_id', null).neq('kind', 'repost')
+        .lte('published_at', new Date().toISOString())
       if (user) {
         query = query.in('author_id', followedIds ?? [user.id])
       } else {
@@ -523,7 +574,12 @@ export default function Feed() {
     return () => observer.disconnect()
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, feed.isError, fetchNextPage])
 
-  const posts = (feed.data?.pages.flat() ?? []).filter((p) => p.id !== sharedPost?.id)
+  const seenPostIds = new Set<string>()
+  const posts = (feed.data?.pages.flat() ?? []).filter((p) => {
+    if (p.id === sharedPost?.id || seenPostIds.has(p.id) || blockedIds.has(p.author_id)) return false
+    seenPostIds.add(p.id)
+    return true
+  })
 
   return (
     <div className="flex items-start gap-4">
@@ -548,7 +604,13 @@ export default function Feed() {
             )}
           </div>
         )}
-        {sharedPost && (
+        {sharedPost && blockedIds.has(sharedPost.author_id) && sharedPost.author_id !== user?.id && (
+          <div className="card p-6 text-center">
+            <p className="font-medium">This shared post isn't available.</p>
+            <p className="mt-1 text-sm text-zinc-500">Posts from people you blocked stay hidden.</p>
+          </div>
+        )}
+        {sharedPost && !(blockedIds.has(sharedPost.author_id) && sharedPost.author_id !== user?.id) && (
           <div>
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Shared post</p>
             <PostCard post={sharedPost} />
@@ -568,10 +630,10 @@ export default function Feed() {
         {feed.isError && posts.length === 0 && (
           <div className="card p-6 text-center">
             <p className="font-medium">We couldn't load your feed.</p>
-            <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
+            <button type="button" className="btn-brand mt-3" disabled={feed.isFetching} onClick={() => void feed.refetch()}>{feed.isFetching ? 'Trying again…' : 'Try again'}</button>
           </div>
         )}
-        {feed.isSuccess && posts.length === 0 && (
+        {feed.isSuccess && posts.length === 0 && !(sharedPost && !blockedIds.has(sharedPost.author_id)) && (
           <EmptyState
             icon={Sparkles}
             title="Your feed is quiet… for now"
@@ -588,13 +650,13 @@ export default function Feed() {
           <div className="card p-5 text-center" role="alert">
             <p className="font-medium">Couldn't load more posts.</p>
             <p className="mt-1 text-sm text-zinc-500">Check your connection, then try again.</p>
-            <button type="button" className="btn-brand mt-3" onClick={() => void feed.fetchNextPage()}>Retry</button>
+            <button type="button" className="btn-brand mt-3" disabled={feed.isFetchingNextPage} onClick={() => void feed.fetchNextPage()}>{feed.isFetchingNextPage ? 'Trying again…' : 'Retry'}</button>
           </div>
         )}
         {posts.length > 0 && feed.isError && !feed.isFetchNextPageError && (
           <div className="card p-5 text-center" role="alert">
             <p className="font-medium">Couldn't refresh your feed.</p>
-            <button type="button" className="btn-brand mt-3" onClick={() => void feed.refetch()}>Try again</button>
+            <button type="button" className="btn-brand mt-3" disabled={feed.isFetching} onClick={() => void feed.refetch()}>{feed.isFetching ? 'Trying again…' : 'Try again'}</button>
           </div>
         )}
         {feed.isSuccess && !feed.hasNextPage && posts.length > 0 && !feed.isFetchNextPageError && (

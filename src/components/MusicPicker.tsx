@@ -43,6 +43,7 @@ export default function MusicPicker({ value, onChange, onClose }: {
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const songFileRef = useRef<HTMLInputElement>(null)
   const coverFileRef = useRef<HTMLInputElement>(null)
 
@@ -76,13 +77,15 @@ export default function MusicPicker({ value, onChange, onClose }: {
     audioRef.current?.pause()
     const a = new Audio(url)
     a.volume = 0.8
-    a.onended = () => setPlaying(null)
-    a.onerror = () => { setPlaying(null); setPreviewError('That song could not play — check your connection and try again.') }
+    // Identity guards: a late error/end from the previous preview must
+    // not clear the song that replaced it.
+    a.onended = () => { if (audioRef.current === a) setPlaying(null) }
+    a.onerror = () => { if (audioRef.current === a) { setPlaying(null); setPreviewError('That song could not play — check your connection and try again.') } }
     setPreviewError(null)
-    claimMusicPlayback(a, () => setPlaying(null))
-    void a.play().catch(() => { setPlaying(null); setPreviewError('That song could not play — check your connection and try again.') })
+    claimMusicPlayback(a, () => { if (audioRef.current === a) setPlaying(null) })
     audioRef.current = a
     setPlaying(id)
+    void a.play().catch(() => { if (audioRef.current === a) { setPlaying(null); setPreviewError('That song could not play — check your connection and try again.') } })
   }
 
   const savedTracks: MusicTrack[] = saved.map((s) => ({
@@ -101,16 +104,21 @@ export default function MusicPicker({ value, onChange, onClose }: {
     : MUSIC_LIBRARY
   const tracks = library.filter((t) =>
     (mood === 'All' || mood === 'Saved' || mood === 'Community' || t.mood === mood) &&
-    (t.title + ' ' + t.artist + ' ' + t.mood).toLowerCase().includes(query.toLowerCase()))
+    (t.title + ' ' + t.artist + ' ' + t.mood).toLowerCase().includes(query.trim().toLowerCase()))
 
   async function removeOwnSong(t: CommunityTrack) {
     setDeletingId(t.trackId)
+    setDeleteError(null)
     try {
       await deleteTrack(t.trackId)
       void queryClient.invalidateQueries({ queryKey: ['music-tracks'] })
       if (value?.url === t.url) onChange(null)
       setConfirmDeleteId(null)
-    } catch { /* keep row; user can retry */ } finally { setDeletingId(null) }
+    } catch {
+      // Was silent: the song stayed with no explanation.
+      setDeleteError(`Could not delete “${t.title}”. Please try again.`)
+      setConfirmDeleteId(null)
+    } finally { setDeletingId(null) }
   }
 
   function select(t: MusicTrack, close = false) {
@@ -121,8 +129,11 @@ export default function MusicPicker({ value, onChange, onClose }: {
   async function publish() {
     if (!requireAuth() || !user) return
     if (!songFile) { setUploadError('Choose the song file first (MP3 or M4A).'); return }
+    if (!/\.(mp3|m4a|wav)$/i.test(songFile.name)) { setUploadError('Please choose an MP3, M4A or WAV song file.'); return }
+    if (songFile.size > 25 * 1024 * 1024) { setUploadError('That song file is over 25 MB — please choose a smaller file.'); return }
     if (!songTitle.trim()) { setUploadError('Write the song title.'); return }
     if (!songArtist.trim()) { setUploadError('Write the artist name — this is the copyright credit everyone will see.'); return }
+    if (!coverFile) { setUploadError('Add a cover image — it is shown everywhere your song is used.'); return }
     setPublishing(true)
     setUploadError(null)
     try {
@@ -135,6 +146,8 @@ export default function MusicPicker({ value, onChange, onClose }: {
         coverUrl: track.coverUrl, startSec: 0, volume: 0.8,
       })
       setShowUpload(false)
+      setSongFile(null); setCoverFile(null); setCoverPreview(null)
+      setSongTitle(''); setSongArtist(''); setUploadError(null)
       setMood('Community')
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Upload failed. Please try again.')
@@ -201,11 +214,18 @@ export default function MusicPicker({ value, onChange, onClose }: {
                   </span>
                 </button>
                 {mine && (confirmDeleteId === community!.trackId ? (
-                  <button type="button" disabled={deletingId === community!.trackId}
-                    onClick={() => void removeOwnSong(community!)}
-                    className="min-h-[40px] shrink-0 rounded-full bg-red-500 px-3 py-2 text-xs font-bold text-white disabled:opacity-60">
-                    {deletingId === community!.trackId ? '…' : 'Delete?'}
-                  </button>
+                  <span className="flex shrink-0 items-center gap-1">
+                    <button type="button" disabled={deletingId === community!.trackId}
+                      onClick={() => void removeOwnSong(community!)}
+                      className="min-h-[40px] rounded-full bg-red-500 px-3 py-2 text-xs font-bold text-white disabled:opacity-60">
+                      {deletingId === community!.trackId ? '…' : 'Delete?'}
+                    </button>
+                    <button type="button" disabled={deletingId === community!.trackId}
+                      onClick={() => setConfirmDeleteId(null)} aria-label="Cancel delete"
+                      className="flex h-10 w-10 items-center justify-center rounded-full text-zinc-400">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </span>
                 ) : (
                   <button type="button" onClick={() => setConfirmDeleteId(community!.trackId)}
                     aria-label={`Delete your song ${t.title}`}
@@ -227,6 +247,7 @@ export default function MusicPicker({ value, onChange, onClose }: {
             )
           })}
           {previewError && <p role="alert" className="px-1 pb-2 text-sm text-red-500">{previewError}</p>}
+          {deleteError && <p role="alert" className="px-1 pb-2 text-sm text-red-500">{deleteError}</p>}
           {communityError && (mood === 'Community' || mood === 'All') && (
             <div className="px-1 pb-2 text-sm">
               <p className="font-medium text-red-500">Community songs couldn't load.</p>
@@ -303,7 +324,7 @@ export default function MusicPicker({ value, onChange, onClose }: {
                 {publishing ? 'Publishing…' : 'Publish song'}
               </button>
               <button type="button" className="btn-ghost border border-zinc-300 text-sm dark:border-zinc-700"
-                onClick={() => setShowUpload(false)}>Cancel</button>
+                disabled={publishing} onClick={() => setShowUpload(false)}>Cancel</button>
             </div>
           </div>
         )}

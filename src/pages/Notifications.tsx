@@ -72,8 +72,14 @@ export default function Notifications() {
     if (!user) return
     const channel = supabase.channel(`notifications-${user.id}`)
       .on('postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${user.id}` },
-        () => { void queryClient.invalidateQueries({ queryKey: ['notifications'] }) })
+        { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${user.id}` },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+          void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] })
+        })
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'follow_requests', filter: `target_id=eq.${user.id}` },
+        () => { void queryClient.invalidateQueries({ queryKey: ['follow-requests'] }) })
       .subscribe()
     return () => { void supabase.removeChannel(channel) }
   }, [user, queryClient])
@@ -133,8 +139,13 @@ export default function Notifications() {
         .eq('requester_id', requesterId).eq('target_id', user.id)
       if (reqErr) { setActionError(reqErr.message); return }
     }
+    // The follow_request notification has done its job — mark it read
+    // so the badge does not keep counting an answered request.
+    await supabase.from('notifications').update({ is_read: true })
+      .eq('user_id', user.id).eq('actor_id', requesterId).eq('type', 'follow_request').eq('is_read', false)
     void queryClient.invalidateQueries({ queryKey: ['follow-requests'] })
     void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    void queryClient.invalidateQueries({ queryKey: ['unread-notifications'] })
   }
 
   function hrefFor(n: NotificationWithActor): string {
@@ -144,15 +155,16 @@ export default function Notifications() {
     if ((n.type === 'follow' || n.type === 'follow_request' || n.type === 'mention') && n.actor) return `/profile/${n.actor.username}`
     if (n.type === 'call') return '/calls'
     if (n.group_id) return '/groups'
+    if (n.actor) return `/profile/${n.actor.username}`
     return '/discover'
   }
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-3">
-      <div className="flex items-center justify-between">
-        <h1 className="flex items-center gap-2 text-2xl font-extrabold"><Bell className="h-6 w-6 text-brand-pink" /> Notifications</h1>
-        <button type="button" className="btn-ghost text-sm" disabled={markingAll} onClick={() => void markAllRead()}>
-          <CheckCheck className="h-4 w-4" /> Mark all read
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <h1 className="flex min-w-0 items-center gap-2 text-2xl font-extrabold"><Bell className="h-6 w-6 shrink-0 text-brand-pink" /> <span className="truncate">Notifications</span></h1>
+        <button type="button" className="btn-ghost shrink-0 !px-3 text-sm" disabled={markingAll || !notifications?.some((n) => !n.is_read)} onClick={() => void markAllRead()}>
+          <CheckCheck className="h-4 w-4 shrink-0" /> {markingAll ? 'Marking…' : 'Mark all read'}
         </button>
       </div>
 
@@ -171,9 +183,9 @@ export default function Notifications() {
           <h2 className="mb-3 font-semibold">Follow requests</h2>
           <ul className="space-y-3">
             {requests.map((r) => r.requester && (
-              <li key={r.requester_id} className="flex items-center gap-3">
+              <li key={r.requester_id} className="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <Avatar profile={r.requester} size="sm" />
-                <span className="min-w-0 flex-1 truncate text-sm">
+                <span className="min-w-[8rem] flex-1 truncate text-sm">
                   <strong>{r.requester.display_name}</strong><VerifiedBadge profile={r.requester} className="ml-1 h-3.5 w-3.5" /> wants to follow you
                 </span>
                 <button type="button" className="btn-brand !px-3 !py-1.5 text-xs" disabled={answering.has(r.requester_id)} onClick={() => void answerRequest(r.requester_id, true)}>Accept</button>
@@ -204,7 +216,7 @@ export default function Notifications() {
           <li key={n.id}>
             <Link to={hrefFor(n)} onClick={() => markRead(n)} className={`flex items-center gap-3 px-3.5 py-3 transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${n.is_read ? '' : 'bg-brand-gradient-soft'}`}>
               <Avatar profile={n.actor} size="sm" />
-              <span className="min-w-0 flex-1 text-sm">
+              <span className="min-w-0 flex-1 break-words text-sm">
                 {TEXT[n.type]?.(n.actor?.display_name ?? 'Someone') ?? 'New activity on Rifav'}
               </span>
               <span className="shrink-0 text-xs text-zinc-400">{timeAgo(n.created_at)}</span>

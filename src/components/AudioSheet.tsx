@@ -66,7 +66,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
   const { data, isLoading, isError: usesError, refetch: refetchUses } = useQuery({
     queryKey: ['audio-uses', track.url],
     queryFn: async () => {
-      const [{ data: posts, error }, { count }] = await Promise.all([
+      const [{ data: posts, error }, { count, error: countError }] = await Promise.all([
         supabase.from('posts').select(POST_SELECT)
           .eq('music_url', track.url).neq('kind', 'repost')
           .order('created_at', { ascending: false }).limit(30),
@@ -74,7 +74,10 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
           .eq('music_url', track.url).neq('kind', 'repost'),
       ])
       if (error) throw error
-      return { posts: (posts ?? []) as unknown as PostWithAuthor[], count: count ?? 0 }
+      // Was ignored: a failed count showed "0 posts used this audio"
+      // directly above the list of posts using it.
+      if (countError) throw countError
+      return { posts: (posts ?? []) as unknown as PostWithAuthor[], count: count ?? posts?.length ?? 0 }
     },
   })
 
@@ -90,9 +93,11 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
     ? [...data.posts].sort((a, b) => a.created_at.localeCompare(b.created_at))[0].author
     : null
   const credit = registered
-    ? (registered.source === 'video'
-        ? `${registered.artist} · Original audio by @${registered.ownerUsername}`
-        : `${registered.artist} · Uploaded by @${registered.ownerUsername}`)
+    ? (registered.ownerUsername
+        ? (registered.source === 'video'
+            ? `${registered.artist} · Original audio by @${registered.ownerUsername}`
+            : `${registered.artist} · Uploaded by @${registered.ownerUsername}`)
+        : registered.artist)
     : isOriginal
       ? (track.artist.startsWith('@') ? `Original audio by ${track.artist}` : firstAuthor ? `Original audio by @${firstAuthor.username}` : 'Original audio')
       : track.artist
@@ -100,10 +105,12 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
   function useThisAudio() {
     if (!requireAuth()) return
     audioRef.current?.pause()
-    sessionStorage.setItem('rifav-use-music', JSON.stringify({
-      url: track.url, title: registered?.title ?? track.title,
-      artist: registered?.artist ?? track.artist, coverUrl, startSec: 0, volume: 0.8,
-    }))
+    try {
+      sessionStorage.setItem('rifav-use-music', JSON.stringify({
+        url: track.url, title: registered?.title ?? track.title,
+        artist: registered?.artist ?? track.artist, coverUrl, startSec: 0, volume: 0.8,
+      }))
+    } catch { /* private mode: the event below still reaches a mounted composer */ }
     onClose()
     navigate('/')
     // If the composer is already mounted (same page), tell it directly.
@@ -170,7 +177,7 @@ export default function AudioSheet({ track, onClose }: { track: MusicRef; onClos
           {data?.posts.map((post) => {
             const media = post.media?.[0]
             return (
-              <Link key={post.id} to={`/profile/${post.author.username}`} onClick={onClose}
+              <Link key={post.id} to={`/?post=${post.id}`} onClick={onClose} aria-label={`Open ${post.author.display_name}'s post using this audio`}
                 className="flex min-h-[56px] items-center gap-3 rounded-2xl bg-zinc-100 p-2.5 dark:bg-zinc-800">
                 {media?.media_type === 'image'
                   ? <img src={media.url} alt="" loading="lazy" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }} className="h-12 w-12 shrink-0 rounded-xl bg-zinc-200 object-cover dark:bg-zinc-700" />

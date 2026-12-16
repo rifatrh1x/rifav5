@@ -21,18 +21,20 @@ export function startPresence(userId: string) {
   if (channel && currentUserId === userId) return
   stopPresence()
   currentUserId = userId
-  channel = supabase.channel('rifav-presence', {
+  const mine = supabase.channel('rifav-presence', {
     config: { presence: { key: userId } },
   })
-  channel
+  channel = mine
+  mine
     .on('presence', { event: 'sync' }, () => {
-      if (!channel) return
-      online = new Set(Object.keys(channel.presenceState()))
+      // Ignore events from a channel replaced by a newer sign-in.
+      if (channel !== mine) return
+      online = new Set(Object.keys(mine.presenceState()))
       emit()
     })
     .subscribe((status) => {
-      if (status === 'SUBSCRIBED' && channel) {
-        void channel.track({ user_id: userId, online_at: new Date().toISOString() })
+      if (status === 'SUBSCRIBED' && channel === mine) {
+        void mine.track({ user_id: userId, online_at: new Date().toISOString() })
       }
     })
 }

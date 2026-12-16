@@ -7,7 +7,6 @@ import {
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useCall } from '../context/CallContext'
-import { useGroupCall } from '../context/GroupCallContext'
 import { formatCallDuration, peerFromProfile } from '../lib/calls'
 import type { CallRow, Profile } from '../types/database'
 import Avatar from '../components/Avatar'
@@ -28,7 +27,7 @@ function formatWhen(iso: string): string {
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
   if (d.toDateString() === yesterday.toDateString()) return `Yesterday, ${time}`
-  if (now.getTime() - d.getTime() < 7 * 86400_000) {
+  if (now.getTime() - d.getTime() >= 0 && now.getTime() - d.getTime() < 7 * 86400_000) {
     return `${d.toLocaleDateString(undefined, { weekday: 'long' })}, ${time}`
   }
   return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, ${time}`
@@ -38,15 +37,13 @@ function formatWhen(iso: string): string {
 export default function Calls() {
   const { user } = useAuth()
   const { startCall, phase } = useCall()
-  const { phase: groupPhase } = useGroupCall()
   const [filter, setFilter] = useState<'all' | 'missed'>('all')
   const queryClient = useQueryClient()
-  // Opening Calls clears the missed-call badge.
-  useEffect(() => {
+  const markCallsSeen = () => {
     if (!user) return
-    localStorage.setItem(`rifav-calls-seen-${user.id}`, new Date().toISOString())
+    try { localStorage.setItem(`rifav-calls-seen-${user.id}`, new Date().toISOString()) } catch { /* private mode */ }
     void queryClient.invalidateQueries({ queryKey: ['missed-calls'] })
-  }, [user?.id, queryClient])
+  }
 
   const { data: calls, isLoading, isError, refetch } = useQuery({
     queryKey: ['calls', user?.id],
@@ -62,6 +59,17 @@ export default function Calls() {
       return (data ?? []) as unknown as CallWithPeers[]
     },
   })
+
+  // Opening Calls (once history loaded) clears the missed-call badge;
+  // keep it cleared while viewing so a call missed on this page does
+  // not re-badge the nav after leaving. A failed load keeps the badge.
+  useEffect(() => {
+    if (!user || isLoading || isError) return
+    markCallsSeen()
+    const timer = window.setInterval(markCallsSeen, 15_000)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, isLoading, isError, calls?.length])
 
   if (!user) return null
 
@@ -90,7 +98,7 @@ export default function Calls() {
               role="tab"
               aria-selected={filter === f}
               onClick={() => setFilter(f)}
-              className={`rounded-full px-4 py-1.5 text-sm font-semibold capitalize transition ${
+              className={`min-h-[44px] rounded-full px-4 py-1.5 text-sm font-semibold capitalize transition ${
                 filter === f
                   ? 'bg-brand-gradient text-white'
                   : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'
@@ -178,7 +186,7 @@ export default function Calls() {
                   className="btn-ghost shrink-0 !p-2.5 text-brand-pink"
                   aria-label={`Voice call ${peerProfile.display_name}`}
                   title="Voice call"
-                  disabled={phase !== 'idle' || groupPhase !== 'idle'}
+                  disabled={phase !== 'idle'}
                   onClick={() => void startCall(peerFromProfile(peerProfile), 'voice')}
                 >
                   <Phone className="h-5 w-5" />
@@ -188,7 +196,7 @@ export default function Calls() {
                   className="btn-ghost shrink-0 !p-2.5 text-brand-pink"
                   aria-label={`Video call ${peerProfile.display_name}`}
                   title="Video call"
-                  disabled={phase !== 'idle' || groupPhase !== 'idle'}
+                  disabled={phase !== 'idle'}
                   onClick={() => void startCall(peerFromProfile(peerProfile), 'video')}
                 >
                   <Video className="h-5 w-5" />

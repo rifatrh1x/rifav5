@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import GoogleSignIn from '../components/GoogleSignIn'
+import { safeReturnPath } from '../lib/text'
 
 const INTERESTS = ['Music', 'Travel', 'Food', 'Sports', 'Tech', 'Art', 'Books', 'Gaming', 'Fashion', 'Nature', 'Movies', 'Fitness']
 
@@ -10,7 +11,7 @@ export default function Signup() {
   const location = useLocation()
   // Guests who were prompted to sign up mid-browse come back to where they were.
   const rawFrom = (location.state as { from?: string } | null)?.from
-  const from = rawFrom && rawFrom.startsWith('/') && rawFrom !== '/login' && rawFrom !== '/signup' ? rawFrom : '/'
+  const from = safeReturnPath(rawFrom)
   const [step, setStep] = useState(1)
   const [displayName, setDisplayName] = useState('')
   const [username, setUsername] = useState('')
@@ -23,14 +24,22 @@ export default function Signup() {
   const [ageConfirmed, setAgeConfirmed] = useState(false)
   const [usernameState, setUsernameState] = useState<'idle' | 'checking' | 'free' | 'taken'>('idle')
 
+  const usernameCheckSeq = useRef(0)
   async function checkUsername(raw: string): Promise<boolean> {
     const clean = raw.trim().toLowerCase()
-    if (!/^[a-z0-9_.]{3,24}$/.test(clean)) { setUsernameState('idle'); return false }
+    const seq = ++usernameCheckSeq.current
+    if (!/^[a-z0-9_.]{3,24}$/.test(clean) || /^[._]|[._]$|\.\./.test(clean)) {
+      setUsernameState('idle')
+      return false
+    }
     setUsernameState('checking')
     const { data, error: checkErr } = await supabase
       .from('profiles').select('id').eq('username', clean).maybeSingle()
-    if (checkErr) { setUsernameState('idle'); return true } // DB unique constraint is the backstop
-    setUsernameState(data ? 'taken' : 'free')
+    if (checkErr) {
+      if (usernameCheckSeq.current === seq) setUsernameState('idle')
+      return true // DB unique constraint is the backstop
+    }
+    if (usernameCheckSeq.current === seq) setUsernameState(data ? 'taken' : 'free')
     return !data
   }
 
@@ -40,12 +49,14 @@ export default function Signup() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
+    if (busy) return
     setError(null)
     const cleanUsername = username.trim().toLowerCase()
-    if (!/^[a-z0-9_.]{3,24}$/.test(cleanUsername)) {
-      setError('Username must be 3–24 characters: lowercase letters, numbers, dots or underscores.')
+    if (!/^[a-z0-9_.]{3,24}$/.test(cleanUsername) || /^[._]|[._]$|\.\./.test(cleanUsername)) {
+      setError('Username must be 3–24 characters: lowercase letters, numbers, dots or underscores, and cannot start or end with a dot/underscore.')
       return
     }
+    if (displayName.trim().length > 60) { setError('Display name must be 60 characters or less.'); return }
     if (password.length < 6) { setError('Password must be at least 6 characters.'); return }
     if (!ageConfirmed) { setError('👆 Just tick "I\'m 13 or older" above, then tap Create again.'); return }
     setBusy(true)
@@ -57,7 +68,7 @@ export default function Signup() {
       return
     }
     const { data, error: err } = await supabase.auth.signUp({
-      email,
+      email: email.trim(),
       password,
       options: {
         emailRedirectTo: window.location.origin,
@@ -76,14 +87,18 @@ export default function Signup() {
       return
     }
     setBusy(false)
+    if (data.user && (data.user.identities?.length ?? 0) === 0) {
+      setError('That email already has a Rifav account. Log in instead, or use “Forgot password” on the login page.')
+      return
+    }
     setNotice('Account created! Check your email to verify your address, then log in.')
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-brand-gradient-soft px-4 py-10">
-      <div className="card w-full max-w-md p-8">
+    <main className="flex min-h-dvh items-center justify-center bg-brand-gradient-soft px-3 py-4 sm:px-4 sm:py-6">
+      <div className="card w-full min-w-0 max-w-md p-5 sm:p-8">
         <div className="mb-6 text-center">
-          <img src="/logo.png" alt="Rifav logo" className="mx-auto h-14 w-14 rounded-2xl" />
+          <img src="/icons/icon-192.png" alt="Rifav logo" className="mx-auto h-14 w-14 rounded-2xl" />
           <h1 className="text-gradient mt-3 text-3xl font-extrabold">Join Rifav</h1>
           <p className="mt-1 text-sm text-zinc-500">Free forever. Your people, your vibe.</p>
         </div>
@@ -91,7 +106,13 @@ export default function Signup() {
         {step === 1 && (
           <div>
             <GoogleSignIn redirectTo={from} onError={setError} onSuccess={() => navigate(from, { replace: true })} />
-            <p className="mt-2 text-center text-xs text-zinc-400">Fastest way in — one tap, no password.</p>
+            <p className="mt-2 text-center text-xs text-zinc-500 dark:text-zinc-400">Fastest way in — one tap, no password.</p>
+            <p className="mt-2 text-center text-xs text-zinc-500 dark:text-zinc-400">
+              By continuing with Google you confirm you're 13+ and agree to Rifav's{' '}
+              <Link to="/terms" className="font-medium text-brand-violet hover:underline">Terms</Link>,{' '}
+              <Link to="/privacy" className="font-medium text-brand-violet hover:underline">Privacy Policy</Link> and{' '}
+              <Link to="/guidelines" className="font-medium text-brand-violet hover:underline">Community Guidelines</Link>.
+            </p>
             {error && <p role="alert" className="mt-2 text-center text-sm text-red-500">{error}</p>}
             <div className="my-5 flex items-center gap-3 text-xs text-zinc-400"><span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" />or sign up with email<span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" /></div>
             <p className="mb-3 text-sm font-medium">Pick a few interests (you can skip this):</p>
@@ -102,7 +123,7 @@ export default function Signup() {
                   type="button"
                   aria-pressed={interests.includes(name)}
                   onClick={() => toggleInterest(name)}
-                  className={`rounded-full px-4 py-2 text-sm font-medium transition ${
+                  className={`min-h-[44px] rounded-full px-4 py-2 text-sm font-medium transition ${
                     interests.includes(name)
                       ? 'bg-brand-gradient text-white'
                       : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
@@ -128,7 +149,7 @@ export default function Signup() {
             <div>
               <label className="mb-1 block text-sm font-medium" htmlFor="su-name">Display name</label>
               <input id="su-name" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)}
-                autoComplete="name" placeholder="Your name" />
+                autoComplete="name" placeholder="Your name" maxLength={60} />
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium" htmlFor="su-username">Username</label>
@@ -163,7 +184,7 @@ export default function Signup() {
             <button type="button" className="w-full text-sm text-zinc-500 hover:underline" onClick={() => setStep(1)}>
               ← Back to interests
             </button>
-            <p className="text-center text-xs text-zinc-400">
+            <p className="text-center text-xs text-zinc-500 dark:text-zinc-400">
               By signing up you confirm you're 13+ and agree to Rifav's{' '}
               <Link to="/terms" className="font-medium text-brand-violet hover:underline">Terms of Service</Link>,{' '}
               <Link to="/privacy" className="font-medium text-brand-violet hover:underline">Privacy Policy</Link> and{' '}
@@ -172,6 +193,6 @@ export default function Signup() {
           </form>
         )}
       </div>
-    </div>
+    </main>
   )
 }

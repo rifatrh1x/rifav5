@@ -69,7 +69,11 @@ const THEME_KEY = 'rifav-chat-themes'
 
 function readMap(key: string): Record<string, string> {
   try {
-    return JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, string>
+    const parsed = JSON.parse(localStorage.getItem(key) ?? '{}') as unknown
+    // Corrupt/legacy values (string, array, number) must not crash the
+    // nickname/theme save path when written back into.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, string>
   } catch {
     return {}
   }

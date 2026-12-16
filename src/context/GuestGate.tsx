@@ -80,9 +80,10 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
 
   const requireAuth = useCallback(() => {
     if (user) return true
+    if (loading) return false // session still resolving — don't prompt yet
     show('action')
     return false
-  }, [user, show])
+  }, [user, loading, show])
 
   const promptLogin = useCallback(() => {
     if (!user) show('reminder')
@@ -107,9 +108,19 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    // Capture + stopPropagation: Escape closes only this prompt, not
+    // the sheet underneath it.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+      window.removeEventListener('keydown', onKey, true)
+    }
   }, [open, close])
 
   // Never leave the prompt hanging over the auth pages or after a login.
@@ -130,7 +141,7 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
       {children}
       {open && isGuest && !onAuthPage && createPortal(
         <div
-          className="overlay-fade fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
+          className="overlay-fade fixed inset-0 z-[115] flex items-end justify-center bg-black/50 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
           role="dialog"
           aria-modal="true"
           aria-label="Log in to Rifav"
@@ -141,13 +152,13 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
           <div className="modal-pop relative w-full max-w-sm rounded-3xl border border-zinc-200/80 bg-white p-6 text-center shadow-soft dark:border-zinc-800 dark:bg-zinc-900">
             <button
               type="button"
-              className="btn-ghost absolute right-2 top-2 !px-2"
+              className="btn-ghost absolute right-2 top-2 h-11 w-11 !p-0"
               onClick={close}
               aria-label="Continue browsing without an account"
             >
               <X className="h-5 w-5" />
             </button>
-            <img src="/logo.png" alt="" className="mx-auto h-14 w-14 rounded-2xl" />
+            <img src="/icons/icon-192.png" alt="" className="mx-auto h-14 w-14 rounded-2xl" />
             <h2 className="mt-3 text-xl font-extrabold">
               {reason === 'reminder' ? 'Enjoying Rifav?' : 'Log in to continue'}
             </h2>
@@ -169,7 +180,7 @@ export function GuestGateProvider({ children }: { children: ReactNode }) {
               </button>
               <button
                 type="button"
-                className="text-sm font-medium text-zinc-500 hover:underline"
+                className="min-h-[44px] px-3 text-sm font-medium text-zinc-500 hover:underline"
                 onClick={close}
               >
                 Continue browsing

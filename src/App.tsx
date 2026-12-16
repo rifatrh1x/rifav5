@@ -4,9 +4,8 @@ import { useAuth } from './context/AuthContext'
 import { GuestGateProvider } from './context/GuestGate'
 import { CallProvider } from './context/CallContext'
 import CallOverlay from './components/CallOverlay'
-import { GroupCallProvider } from './context/GroupCallContext'
-import GroupCallOverlay from './components/GroupCallOverlay'
 import Layout from './components/Layout'
+import { safeReturnPath } from './lib/text'
 import AutoScrollPill from './components/AutoScrollPill'
 import { PageSkeleton } from './components/Skeletons'
 
@@ -57,7 +56,7 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { failed: boo
   render() {
     if (!this.state.failed) return this.props.children
     return (
-      <div className="card mx-auto mt-8 max-w-md p-8 text-center">
+      <div className="card mx-auto mt-4 max-w-md p-6 sm:p-8 text-center">
         <p className="text-lg font-extrabold">This page could not load</p>
         <p className="mt-1 text-sm text-zinc-500">A new version of Rifav may have just arrived. Reload to get it.</p>
         <button type="button" className="btn-brand mt-5 w-full"
@@ -108,7 +107,7 @@ function Splash() {
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center bg-white dark:bg-zinc-950" role="status" aria-label="Loading Rifav">
       <div className="splash-in flex flex-col items-center">
-        <img src="/logo.png" alt="" className="h-[72px] w-[72px] rounded-[22px] shadow-soft" />
+        <img src="/icons/icon-192.png" alt="" className="h-[72px] w-[72px] rounded-[22px] shadow-soft" />
         <p className="wordmark mt-4 text-3xl leading-none">Rifav</p>
         <div className="mt-6 h-1 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800" aria-hidden>
           <div className="splash-bar h-full w-1/3 rounded-full bg-gradient-to-r from-[#ff6402] to-[#f43f5e]" />
@@ -146,8 +145,8 @@ function LoginGatePanel() {
   const navigate = useNavigate()
   const from = location.pathname + location.search
   return (
-    <div className="card mx-auto max-w-md p-8 text-center">
-      <img src="/logo.png" alt="" className="mx-auto h-14 w-14 rounded-2xl" />
+    <div className="card mx-auto mt-[6dvh] max-w-md p-6 text-center sm:p-8">
+      <img src="/icons/icon-192.png" alt="" className="mx-auto h-14 w-14 rounded-2xl" />
       <h1 className="mt-3 text-xl font-extrabold">Log in to see this page</h1>
       <p className="mt-1 text-sm text-zinc-500">
         Messages, notifications, bookmarks and settings live inside your account.
@@ -197,17 +196,58 @@ function GuestOnly({ children }: { children: ReactNode }) {
   if (loading) return <Splash />
   if (user) {
     const from = (location.state as { from?: string } | null)?.from
-    const target = from && from !== '/login' && from !== '/signup' ? from : '/'
-    return <Navigate to={target} replace />
+    return <Navigate to={safeReturnPath(from)} replace />
   }
   return <>{children}</>
+}
+
+const ROUTE_TITLES: Record<string, string> = {
+  '/': 'Rifav — Share your vibe',
+  '/login': 'Log in · Rifav',
+  '/signup': 'Join Rifav',
+  '/discover': 'Discover · Rifav',
+  '/reels': 'Reels · Rifav',
+  '/milr': 'Milr AI · Rifav',
+  '/trending': 'Trending · Rifav',
+  '/join': 'Join Rifav',
+  '/invite': 'Invite friends · Rifav',
+  '/messages': 'Messages · Rifav',
+  '/calls': 'Calls · Rifav',
+  '/groups': 'Groups · Rifav',
+  '/notifications': 'Notifications · Rifav',
+  '/search': 'Search · Rifav',
+  '/bookmarks': 'Bookmarks · Rifav',
+  '/settings': 'Settings · Rifav',
+  '/admin': 'Moderation · Rifav',
+  '/privacy': 'Privacy Policy · Rifav',
+  '/terms': 'Terms of Service · Rifav',
+  '/guidelines': 'Community Guidelines · Rifav',
+  '/delete-account': 'Delete your account · Rifav',
+  '/copyright': 'Copyright & takedown · Rifav',
+}
+
+/** Every route gets its own document title (screen-reader page
+ *  identification, browser history/tabs, share sheets) instead of the
+ *  static index.html title on all routes. */
+function RouteTitle() {
+  const { pathname } = useLocation()
+  useEffect(() => {
+    const profile = pathname.match(/^\/profile\/([^/]+)/)
+    const tag = pathname.match(/^\/tag\/([^/]+)/)
+    document.title = ROUTE_TITLES[pathname]
+      ?? (pathname.startsWith('/messages/') ? 'Messages · Rifav'
+        : profile ? `@${decodeURIComponent(profile[1])} · Rifav`
+        : tag ? `#${decodeURIComponent(tag[1])} · Rifav`
+        : 'Page not found · Rifav')
+  }, [pathname])
+  return null
 }
 
 export default function App() {
   return (
     <GuestGateProvider>
+      <RouteTitle />
       <CallProvider>
-      <GroupCallProvider>
       <PageErrorBoundary>
       <Suspense fallback={<div className="mx-auto w-full max-w-2xl px-3 pt-4"><PageSkeleton /></div>}>
         <Routes>
@@ -236,14 +276,20 @@ export default function App() {
           <Route path="/guidelines" element={<CommunityGuidelines />} />
           <Route path="/delete-account" element={<DeleteAccountPage />} />
           <Route path="/copyright" element={<CopyrightPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={(
+            <PublicShell>
+              <div className="card mx-auto mt-4 max-w-md p-6 sm:p-8 text-center">
+                <p className="text-lg font-extrabold">Page not found</p>
+                <p className="mt-1 text-sm text-zinc-500">That link may be old or mistyped.</p>
+                <Link to="/" className="btn-brand mt-5 w-full">Back to Rifav home</Link>
+              </div>
+            </PublicShell>
+          )} />
         </Routes>
       </Suspense>
       </PageErrorBoundary>
       <AutoScrollPill />
       <CallOverlay />
-      <GroupCallOverlay />
-      </GroupCallProvider>
       </CallProvider>
     </GuestGateProvider>
   )

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Music2 } from 'lucide-react'
 
 /**
@@ -11,9 +12,13 @@ export default function MusicCover({ coverUrl, title, size = 40, rounded = 'roun
   size?: number
   rounded?: string
 }) {
-  if (coverUrl) {
+  // A dead cover URL falls back to the generated tile instead of a
+  // broken-image icon (keyed by URL so a new cover is not hidden).
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  if (coverUrl && failedUrl !== coverUrl) {
     return (
-      <img src={coverUrl} alt={`Cover of ${title}`} loading="lazy"
+      <img src={coverUrl} alt={`Cover of ${title}`} loading="lazy" decoding="async"
+        onError={() => setFailedUrl(coverUrl)}
         className={`${rounded} shrink-0 object-cover`} style={{ width: size, height: size }} />
     )
   }

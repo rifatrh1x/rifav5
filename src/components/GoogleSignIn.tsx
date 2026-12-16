@@ -32,7 +32,7 @@ function loadGis(): Promise<boolean> {
     s.src = 'https://accounts.google.com/gsi/client'
     s.async = true
     s.onload = () => resolve(!!window.google?.accounts?.id)
-    s.onerror = () => resolve(false)
+    s.onerror = () => { gisPromise = null; resolve(false) }
     document.head.appendChild(s)
   })
   return gisPromise
@@ -58,6 +58,7 @@ export default function GoogleSignIn({ redirectTo, onError, onSuccess }: {
     if (!CLIENT_ID) return
     let cancelled = false
     void (async () => {
+      try {
       if (!(await loadGis()) || cancelled || !window.google) return
       const rawNonce = crypto.randomUUID()
       const hashedNonce = await sha256Hex(rawNonce)
@@ -91,19 +92,31 @@ export default function GoogleSignIn({ redirectTo, onError, onSuccess }: {
           width: Math.min(btnRef.current.clientWidth || 320, 400),
         })
       }
-      setGisReady(true)
+      // Only hide the fallback once Google actually rendered a button;
+      // a blank GIS container used to leave no way to sign in at all.
+      if (btnRef.current && btnRef.current.childElementCount > 0) setGisReady(true)
       // One Tap prompt: the in-app account chooser sheet.
       window.google.accounts.id.prompt()
+      } catch { /* fallback button stays visible */ }
     })()
     return () => { cancelled = true; window.google?.accounts.id.cancel() }
   }, [])
 
   async function oauthFallback() {
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: `${window.location.origin}${redirectTo}` },
-    })
-    if (error) onError(error.message)
+    if (busy) return
+    setBusy(true)
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}${redirectTo}` },
+      })
+      if (error) { setBusy(false); onError(error.message) }
+      // On success the browser navigates away; keep busy so a second
+      // tap cannot start a competing redirect.
+    } catch {
+      setBusy(false)
+      onError('Google sign-in could not start. Check your connection and try again.')
+    }
   }
 
   return (

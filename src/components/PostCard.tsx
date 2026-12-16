@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -18,6 +18,7 @@ import MediaLightbox from './MediaLightbox'
 import VideoFeed, { type VideoFeedItem } from './VideoFeed'
 import ReportDialog, { type ReportTarget } from './ReportDialog'
 import AnchoredMenu from './AnchoredMenu'
+import { useConfirm } from './ConfirmDialog'
 import { blockUser, useBlockedIds } from '../lib/moderation'
 import { loadMyBookmark, loadMyLike, loadMyReaction, loadMyRepost } from '../lib/postState'
 
@@ -195,6 +196,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     setBrokenMedia((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
   const [reportTarget, setReportTarget] = useState<{ target: ReportTarget; label: string } | null>(null)
   const blockedIds = useBlockedIds()
+  const { ask, confirmDialog } = useConfirm()
   const [repostBusy, setRepostBusy] = useState(false)
   // Synchronous busy keys for double-tap-prone actions (like, bookmark,
   // comment like/delete, react, vote, block) — state alone updates too late.
@@ -229,17 +231,17 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     else setShowComments(true)
   }
 
-  const { data: myLike } = useQuery({
+  const { data: myLike, isError: myLikeError, refetch: refetchMyLike } = useQuery({
     queryKey: ['post-like', post.id, user?.id],
     enabled: !!user,
     queryFn: () => loadMyLike(user!.id, post.id),
   })
-  const { data: myReaction } = useQuery({
+  const { data: myReaction, isError: myReactionError, refetch: refetchMyReaction } = useQuery({
     queryKey: ['post-reaction', post.id, user?.id],
     enabled: !!user,
     queryFn: () => loadMyReaction(user!.id, post.id),
   })
-  const { data: bookmarked } = useQuery({
+  const { data: bookmarked, isError: bookmarkedError, refetch: refetchBookmarked } = useQuery({
     queryKey: ['post-bookmark', post.id, user?.id],
     enabled: !!user,
     queryFn: () => loadMyBookmark(user!.id, post.id),
@@ -247,7 +249,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   // Repost-once: the signed-in user's repost of this post, if any (its id,
   // so tapping again can undo it). Reposting a repost targets the original.
   const repostTargetId = post.kind === 'repost' && post.original_post_id ? post.original_post_id : post.id
-  const { data: myRepost } = useQuery({
+  const { data: myRepost, isError: myRepostError, refetch: refetchMyRepost } = useQuery({
     queryKey: ['post-repost', repostTargetId, user?.id],
     enabled: !!user,
     queryFn: () => loadMyRepost(user!.id, repostTargetId),
@@ -274,10 +276,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     queryKey: ['post-reposters', post.id],
     enabled: post.kind !== 'repost' && post.repost_count > 0 && post.reposted_by === undefined,
     queryFn: async () => {
-      const { data } = await supabase.from('posts')
+      const { data, error } = await supabase.from('posts')
         .select('author:profiles!posts_author_id_fkey(id, display_name, username, is_private)')
         .eq('kind', 'repost').eq('original_post_id', post.id)
         .order('created_at', { ascending: false }).limit(10)
+      if (error) throw error
       const seen = new Set<string>()
       const out: { id: string; display_name: string; username: string }[] = []
       for (const row of (data ?? []) as unknown as {
@@ -296,12 +299,13 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   // A stray kind='repost' row (shared link, old bookmark, a page that
   // doesn't filter yet) renders its ORIGINAL post with attribution —
   // never the near-empty repost row itself.
-  const { data: repostOriginal, isLoading: repostOriginalLoading } = useQuery({
+  const { data: repostOriginal, isLoading: repostOriginalLoading, isError: repostOriginalError, refetch: refetchRepostOriginal } = useQuery({
     queryKey: ['repost-original', post.original_post_id],
     enabled: post.kind === 'repost' && !!post.original_post_id,
     queryFn: async () => {
-      const { data } = await supabase.from('posts').select(POST_SELECT)
+      const { data, error } = await supabase.from('posts').select(POST_SELECT)
         .eq('id', post.original_post_id!).maybeSingle()
+      if (error) throw error
       return (data as unknown as PostWithAuthor | null) ?? null
     },
   })
@@ -309,13 +313,14 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   // Which of the loaded comments have I liked? (likes table, comment_id
   // set — the same table as post likes; no separate comment_likes table.)
   const flatComments = useMemo(() => flattenComments(comments ?? []), [comments])
-  const { data: myCommentLikes } = useQuery({
+  const { data: myCommentLikes, isError: myCommentLikesError, refetch: refetchMyCommentLikes } = useQuery({
     queryKey: ['comment-likes', post.id, user?.id, flatComments.map((c) => c.id).join(',')],
     enabled: !!user && showComments && flatComments.length > 0,
     queryFn: async () => {
-      const { data } = await supabase.from('likes').select('comment_id')
+      const { data, error } = await supabase.from('likes').select('comment_id')
         .eq('user_id', user!.id)
         .in('comment_id', flatComments.map((c) => c.id))
+      if (error) throw error
       return new Set(((data ?? []) as { comment_id: string }[]).map((r) => r.comment_id))
     },
   })
@@ -328,56 +333,69 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     [post.media],
   )
   const { data: moreVideos } = useQuery({
-    queryKey: ['video-feed-more', post.id],
+    queryKey: ['video-feed-more', post.id, [...blockedIds].sort().join(',')],
     enabled: videoFeedAt !== null,
     queryFn: async () => {
-      const { data } = await supabase.from('post_media')
-        .select('id, url, post:posts!inner(id, content, like_count, comment_count, visibility, author:profiles!posts_author_id_fkey(display_name, username, avatar_url))')
+      const { data, error } = await supabase.from('post_media')
+        .select('id, url, post:posts!inner(id, content, like_count, comment_count, visibility, group_id, is_anonymous, author_id, published_at, author:profiles!posts_author_id_fkey(display_name, username, avatar_url))')
         .eq('media_type', 'video')
         .eq('post.visibility', 'public')
+        .is('post.group_id', null)
+        .eq('post.is_anonymous', false)
+        .lte('post.published_at', new Date().toISOString())
         .neq('post.id', post.id)
         .order('created_at', { ascending: false })
         .limit(20)
+      if (error) throw error
       return ((data ?? []) as unknown as {
         id: string
         url: string
         post: {
           id: string; content: string; like_count: number; comment_count: number
+          author_id: string
           author: { display_name: string; username: string; avatar_url: string | null } | null
         } | null
-      }[]).filter((r) => r.post)
+      }[]).filter((r) => r.post && !blockedIds.has(r.post.author_id))
     },
   })
 
-  const { data: myVote } = useQuery({
+  const { data: myVote, isError: myVoteError, refetch: refetchMyVote } = useQuery({
     queryKey: ['poll-vote', post.poll?.id, user?.id],
     enabled: !!user && !!post.poll,
     queryFn: async () => {
-      const { data } = await supabase.from('poll_votes').select('option_index').eq('poll_id', post.poll!.id).eq('user_id', user!.id).maybeSingle()
+      const { data, error } = await supabase.from('poll_votes').select('option_index').eq('poll_id', post.poll!.id).eq('user_id', user!.id).maybeSingle()
+      if (error) throw error
       return (data?.option_index as number | undefined) ?? null
     },
   })
-  const { data: voteCounts } = useQuery({
+  const { data: voteCounts, isError: voteCountsError } = useQuery({
     queryKey: ['poll-counts', post.poll?.id],
     enabled: !!post.poll,
     queryFn: async () => {
-      const { data } = await supabase.from('poll_votes').select('option_index').eq('poll_id', post.poll!.id)
+      const { data, error } = await supabase.from('poll_votes').select('option_index').eq('poll_id', post.poll!.id)
+      if (error) throw error
       const counts = new Array(post.poll!.options.length).fill(0) as number[]
-      ;(data ?? []).forEach((v) => { counts[v.option_index as number] += 1 })
+      ;(data ?? []).forEach((v) => { const i = v.option_index as number; if (i >= 0 && i < counts.length) counts[i] += 1 })
       return counts
     },
   })
 
   const invalidatePost = () => {
-    void queryClient.invalidateQueries({ queryKey: ['feed'] })
-    void queryClient.invalidateQueries({ queryKey: ['discover'] })
-    void queryClient.invalidateQueries({ queryKey: ['profile-posts'] })
+    // Every list that can render this post — a delete/edit used to stay
+    // visible in Search, hashtag, group, bookmark and Reels lists until
+    // a full reload because only feed/discover/profile were invalidated.
+    for (const key of [
+      'feed', 'discover', 'profile-posts', 'profile-reposts', 'profile-photos',
+      'profile-videos', 'search-posts', 'tag-posts', 'group-posts', 'bookmarks',
+      'reels', 'shared-post', 'trending-tags',
+    ]) void queryClient.invalidateQueries({ queryKey: [key] })
   }
 
   const likeMutation = useMutation({
     retry: false,
     mutationFn: async () => {
       if (!user) return
+      if (myLikeError) { void refetchMyLike(); throw new Error('your like could not load — please try again') }
       const { error } = myLike
         ? await supabase.from('likes').delete().eq('post_id', post.id).eq('user_id', user.id)
         : await supabase.from('likes').insert({ post_id: post.id, user_id: user.id })
@@ -427,6 +445,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   }
   async function toggleCommentLikeInner(c: CommentWithAuthor) {
     if (!user) return
+    if (myCommentLikesError) { setActionError('Your comment likes could not load — please try again.'); void refetchMyCommentLikes(); return }
     const current = commentLikeState(c)
     const next = { liked: !current.liked, count: Math.max(0, current.count + (current.liked ? -1 : 1)) }
     setCommentLikeOverrides((prev) => ({ ...prev, [c.id]: next }))
@@ -447,6 +466,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     retry: false,
     mutationFn: async () => {
       if (!user) return
+      if (bookmarkedError) { void refetchBookmarked(); throw new Error('your bookmark could not load — please try again') }
       const { error } = bookmarked
         ? await supabase.from('bookmarks').delete().eq('post_id', post.id).eq('user_id', user.id)
         : await supabase.from('bookmarks').insert({ post_id: post.id, user_id: user.id })
@@ -461,14 +481,16 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   })
 
   const deleteMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       const { error } = await supabase.from('posts').delete().eq('id', post.id)
       if (error) throw error
     },
-    onSuccess: invalidatePost,
+    onSuccess: () => { setConfirmingDelete(false); setShowMenu(false); invalidatePost() },
   })
 
   const editMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       const { error } = await supabase.from('posts')
         .update({ content: editText.trim(), edited_at: new Date().toISOString() })
@@ -477,6 +499,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     },
     onSuccess: () => {
       setEditingPost(false)
+      setTranslated(null)
       invalidatePost()
     },
   })
@@ -506,6 +529,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   async function reactInner(emoji: string) {
     if (!user) return
     setShowReactions(false)
+    if (myReactionError) { setActionError('Your reaction could not load — please try again.'); void refetchMyReaction(); return }
     const { error } = myReaction === emoji
       ? await supabase.from('reactions').delete().eq('post_id', post.id).eq('user_id', user.id)
       : await supabase.from('reactions').upsert({ post_id: post.id, user_id: user.id, emoji })
@@ -521,6 +545,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   }
   async function voteInner(index: number) {
     if (!user || !post.poll) return
+    if (myVoteError) { setActionError('Your vote could not load — please try again.'); void refetchMyVote(); return }
     const { error } = myVote === null || myVote === undefined
       ? await supabase.from('poll_votes').insert({ poll_id: post.poll.id, user_id: user.id, option_index: index })
       : await supabase.from('poll_votes').update({ option_index: index }).eq('poll_id', post.poll.id).eq('user_id', user.id)
@@ -535,7 +560,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     if (!post.content.trim() || translating) return
     const fromBangla = isBanglaText(post.content)
     const from = fromBangla ? 'Bangla' : 'English'
-    const cacheKey = `${post.id}:${fromBangla ? 'bn-en' : 'en-bn'}:${post.content.length}:${post.content.slice(0, 40)}`
+    const cacheKey = `${post.id}:${fromBangla ? 'bn-en' : 'en-bn'}:${post.content}`
     const cached = translationCache.get(cacheKey)
     if (cached) { setTranslated({ text: cached, from }); return }
     setTranslating(true)
@@ -581,6 +606,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   async function repost() {
     if (!requireAuth()) return
     if (!user || repostBusy) return // guard against double-tap races
+    if (myRepostError) { setActionError('Your repost state could not load — please try again.'); void refetchMyRepost(); return }
     setRepostBusy(true)
     try {
       if (myRepost) {
@@ -621,7 +647,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
 
   async function blockAuthor() {
     if (!user) return
-    if (!window.confirm(`Block ${post.author.display_name}? Their posts will be hidden from you.`)) return
+    if (!(await ask({
+      title: `Block ${post.author.display_name}?`,
+      message: 'Their posts will be hidden from you.',
+      confirmLabel: 'Block', danger: true,
+    }))) return
     await runOnce('block', async () => {
     const err = await blockUser(user.id, post.author_id)
     if (err) { setActionError(`Could not block: ${err}`); return }
@@ -633,7 +663,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
 
   async function deleteComment(c: CommentWithAuthor) {
     if (!user || c.author_id !== user.id) return
-    if (!window.confirm('Delete this comment? This cannot be undone.')) return
+    if (!(await ask({
+      title: 'Delete this comment?',
+      message: 'This cannot be undone.',
+      confirmLabel: 'Delete', danger: true,
+    }))) return
     await runOnce(`comment-delete-${c.id}`, async () => {
       const { error } = await supabase.from('comments').delete().eq('id', c.id).eq('author_id', user.id)
       if (error) { setActionError(`Could not delete your comment: ${error.message}`); return }
@@ -643,8 +677,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
     })
   }
 
-  const renderComment = (c: CommentWithAuthor, depth: number) => {
-    if (blockedIds.has(c.author_id) && c.author_id !== user?.id) return null
+  const renderComment = (c: CommentWithAuthor, depth: number): ReactNode => {
+    if (blockedIds.has(c.author_id) && c.author_id !== user?.id) {
+      // Hide the blocked comment itself, not everyone who replied to it.
+      return <>{c.replies?.map((r) => renderComment(r, depth))}</>
+    }
     const like = commentLikeState(c)
     const replyCount = c.replies?.length ?? 0
     return (
@@ -654,10 +691,10 @@ function PostCard({ post }: { post: PostWithAuthor }) {
       <div className="flex gap-2 py-2">
         <Avatar profile={c.author} size="sm" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm">
-            <Link to={`/profile/${c.author.username}`} className="font-semibold hover:underline">{c.author.display_name}</Link>
+          <p className="break-words text-sm">
+            <Link to={`/profile/${c.author.username}`} className="break-words font-semibold hover:underline">{c.author.display_name}</Link>
             <VerifiedBadge profile={c.author} className="ml-1 h-3.5 w-3.5" />{' '}
-            <span className="text-xs text-zinc-500">@{c.author.username} · {timeAgo(c.created_at)}</span>
+            <span className="break-all text-xs text-zinc-500">@{c.author.username} · {timeAgo(c.created_at)}</span>
           </p>
           <RichText text={c.content} className="whitespace-pre-wrap break-words text-sm" />
           <div className="-ml-2 flex flex-wrap items-center gap-1">
@@ -708,7 +745,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
               className="mt-2 flex items-center gap-2"
               onSubmit={(e) => {
                 e.preventDefault()
-                if (!requireAuth()) return
+                if (!requireAuth() || commentMutation.isPending || !replyText.trim()) return
                 commentMutation.mutate({ content: replyText, parentId: c.id })
               }}
             >
@@ -751,6 +788,16 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   if (post.kind === 'repost') {
     if (repostOriginalLoading) {
       return <div className="card px-3.5 py-3" aria-label="Loading reposted post"><div className="skeleton h-24 w-full" aria-hidden /></div>
+    }
+    if (repostOriginalError) {
+      return (
+        <div className="card px-3.5 py-3 text-sm text-zinc-500" role="alert">
+          <span className="flex flex-wrap items-center gap-2">
+            <Repeat2 className="h-4 w-4" /> This reposted post couldn't load.
+            <button type="button" className="font-semibold text-brand-pink hover:underline" onClick={() => void refetchRepostOriginal()}>Retry</button>
+          </span>
+        </div>
+      )
     }
     if (!repostOriginal || repostOriginal.kind === 'repost') {
       return (
@@ -803,7 +850,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
   return (
     <article
       className="card post-enter px-3.5 py-3"
-      aria-label={`Post by ${post.author.display_name}`}
+      aria-label={post.is_anonymous ? 'Anonymous post' : `Post by ${post.author.display_name}`}
     >
       {reposters.length > 0 && (
         <p className="mb-2 flex flex-wrap items-center gap-1 text-xs font-medium text-zinc-500">
@@ -812,7 +859,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           {reposters.slice(0, 2).map((r, i) => (
             <span key={r.id}>
               {i > 0 && ', '}
-              <Link to={`/profile/${r.username}`} className="font-semibold hover:underline">{r.display_name}</Link>
+              <Link to={`/profile/${r.username}`} className="break-words font-semibold hover:underline">{r.display_name}</Link>
             </span>
           ))}
           {post.repost_count > Math.min(reposters.length, 2) && (
@@ -821,14 +868,22 @@ function PostCard({ post }: { post: PostWithAuthor }) {
         </p>
       )}
       <header className="mb-2 flex items-start gap-3">
-        <Link to={`/profile/${post.author.username}`}>
-          <Avatar profile={post.is_anonymous ? null : post.author} />
-        </Link>
+        {post.is_anonymous ? (
+          <Avatar profile={null} />
+        ) : (
+          <Link to={`/profile/${post.author.username}`}>
+            <Avatar profile={post.author} />
+          </Link>
+        )}
         <div className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1">
-            <Link to={`/profile/${post.author.username}`} className="truncate font-semibold hover:underline">
-              {post.is_anonymous ? 'Anonymous' : post.author.display_name}
-            </Link>
+            {post.is_anonymous ? (
+              <span className="truncate font-semibold">Anonymous</span>
+            ) : (
+              <Link to={`/profile/${post.author.username}`} className="truncate font-semibold hover:underline">
+                {post.author.display_name}
+              </Link>
+            )}
             {!post.is_anonymous && <VerifiedBadge profile={post.author} className="h-4 w-4" />}
           </span>
           <p className="truncate text-sm text-zinc-500">
@@ -953,11 +1008,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             value={editText}
             onChange={(e) => setEditText(e.target.value)}
           />
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               className="btn-brand !px-4 !py-1.5 text-xs"
-              disabled={editMutation.isPending || !editText.trim()}
+              disabled={editMutation.isPending || (!editText.trim() && media.length === 0 && !post.audio_url && !post.music_url && !post.poll)}
               onClick={() => editMutation.mutate()}
             >
               {editMutation.isPending ? 'Saving…' : 'Save'}
@@ -965,7 +1020,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => setEditingPost(false)}>
               Cancel
             </button>
-            {editMutation.isError && <span role="alert" className="text-xs text-red-500">Could not save — please try again.</span>}
+            {editMutation.isError && <span role="alert" className="min-w-0 break-words text-xs text-red-500">Could not save — please try again.</span>}
           </div>
         </div>
       ) : (
@@ -1025,14 +1080,14 @@ function PostCard({ post }: { post: PostWithAuthor }) {
               <button
                 key={m.id}
                 type="button"
-                className="relative block w-full bg-black text-left"
+                className={`relative block w-full bg-black text-left ${media.length > 1 ? 'aspect-[4/3]' : ''}`}
                 aria-label="Play video full screen"
                 onClick={() => {
                   recordVideoView()
                   setVideoFeedAt(Math.max(0, ownVideos.findIndex((v) => v.id === m.id)))
                 }}
               >
-                <video src={m.url} preload="metadata" muted playsInline onError={() => markMediaBroken(m.id)} className="max-h-[32rem] w-full bg-black object-cover" />
+                <video src={m.url} preload="metadata" muted playsInline onError={() => markMediaBroken(m.id)} className={`${media.length > 1 ? 'h-full' : 'max-h-[32rem]'} w-full bg-black object-cover`} />
                 <span className="absolute inset-0 flex items-center justify-center" aria-hidden>
                   <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur transition hover:scale-105">
                     <Play className="ml-0.5 h-7 w-7 fill-white" />
@@ -1045,11 +1100,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
               <button
                 key={m.id}
                 type="button"
-                className="block w-full cursor-zoom-in"
+                className={`block w-full cursor-zoom-in ${media.length > 1 ? 'aspect-[4/3]' : ''}`}
                 aria-label="View photo full screen"
                 onClick={() => setLightboxAt(i)}
               >
-                <img src={m.url} alt="" loading="lazy" decoding="async" onError={() => markMediaBroken(m.id)} className="img-fade max-h-[32rem] w-full bg-zinc-200/70 object-cover dark:bg-zinc-800" />
+                <img src={m.url} alt="" loading="lazy" decoding="async" onError={() => markMediaBroken(m.id)} className={`img-fade ${media.length > 1 ? 'h-full' : 'max-h-[32rem]'} w-full bg-zinc-200/70 object-cover dark:bg-zinc-800`} />
               </button>
             ),
           )}
@@ -1058,7 +1113,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
 
       {post.poll && (
         <div className="mt-3 space-y-2" role="group" aria-label={`Poll: ${post.poll.question}`}>
-          <p className="font-medium">{post.poll.question}</p>
+          <p className="break-words font-medium">{post.poll.question}</p>
           {post.poll.options.map((option, i) => {
             const count = voteCounts?.[i] ?? 0
             const pct = pollTotal > 0 ? Math.round((count / pollTotal) * 100) : 0
@@ -1080,7 +1135,9 @@ function PostCard({ post }: { post: PostWithAuthor }) {
               </button>
             )
           })}
-          {!focusMode && <p className="text-xs text-zinc-500">{pollTotal} votes</p>}
+          {!focusMode && (voteCountsError
+            ? <p className="text-xs text-zinc-500">Vote counts couldn't load right now.</p>
+            : <p className="text-xs text-zinc-500">{pollTotal} votes</p>)}
         </div>
       )}
 
@@ -1091,7 +1148,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           moved into the ⋯ menu so the bar stays uncluttered. */}
       <div className={media.length > 0 ? 'mt-2' : 'mt-3'}>
         {!focusMode && (post.like_count > 0 || post.comment_count > 0 || post.repost_count > 0 || hasVideo || !!myReaction) && (
-          <div className="flex items-center gap-2 pb-2 text-sm text-zinc-500">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0 pb-2 text-sm text-zinc-500">
             <span className="flex items-center gap-1.5">
               {(post.like_count > 0 || !!myReaction) && (
                 <span className="flex h-[18px] w-[18px] items-center justify-center rounded-full bg-brand-gradient" aria-hidden>
@@ -1104,11 +1161,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             <span className="flex-1" />
             {post.comment_count > 0 && (
               <button type="button" className="flex min-h-[40px] items-center px-1 hover:underline" onClick={openComments}>
-                {post.comment_count} {post.comment_count === 1 ? 'comment' : 'comments'}
+                {formatCount(post.comment_count)} {post.comment_count === 1 ? 'comment' : 'comments'}
               </button>
             )}
             {post.repost_count > 0 && (
-              <span>{post.repost_count} {post.repost_count === 1 ? 'share' : 'shares'}</span>
+              <span>{formatCount(post.repost_count)} {post.repost_count === 1 ? 'share' : 'shares'}</span>
             )}
             {hasVideo && (
               <span className="flex items-center gap-1" title={`${viewCount} views`}>
@@ -1117,20 +1174,20 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             )}
           </div>
         )}
-        <footer className="relative flex items-center gap-1 border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800">
+        <footer className="relative flex items-center gap-0.5 border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800">
           <button
             type="button"
             aria-label={myLike ? 'Unlike this post' : 'Like this post'}
             aria-pressed={!!myLike}
-            className={`btn-ghost flex-1 !px-2 ${myLike ? 'text-brand-pink' : ''}`}
+            className={`btn-ghost min-w-0 flex-1 !gap-1 !px-1 ${myLike ? 'text-brand-pink' : ''}`}
             disabled={busyKeys.has('like')}
             onClick={() => { if (!requireAuth()) return; setLikeBurst(true); void runOnce('like', async () => { await likeMutation.mutateAsync().catch(() => undefined) }); setTimeout(() => setLikeBurst(false), 500) }}
           >
-            <Heart className={`h-5 w-5 ${myLike ? 'fill-brand-pink' : ''} ${likeBurst ? 'animate-heart-pop' : ''}`} />
-            <span className="text-sm font-medium">Like</span>
+            <Heart className={`h-5 w-5 shrink-0 ${myLike ? 'fill-brand-pink' : ''} ${likeBurst ? 'animate-heart-pop' : ''}`} />
+            <span className="hidden text-[13px] font-medium min-[400px]:inline">Like</span>
           </button>
           <div className="relative">
-            <button ref={reactionBtnRef} type="button" className="btn-ghost h-11 w-11 !p-0" aria-label="React with an emoji" aria-expanded={showReactions} onClick={() => setShowReactions(!showReactions)}>
+            <button ref={reactionBtnRef} type="button" className="btn-ghost h-11 w-10 shrink-0 !p-0" aria-label="React with an emoji" aria-expanded={showReactions} onClick={() => setShowReactions(!showReactions)}>
               <span aria-hidden>{myReaction ?? '😊'}</span>
             </button>
             {/* Portalled via AnchoredMenu: an absolute picker inside the
@@ -1148,26 +1205,26 @@ function PostCard({ post }: { post: PostWithAuthor }) {
           </div>
           <button
             type="button"
-            className="btn-ghost flex-1 !px-2"
+            className="btn-ghost min-w-0 flex-1 !gap-1 !px-1"
             aria-label="Comment on this post"
             aria-expanded={showComments}
             onClick={openComments}
           >
-            <MessageCircle className="h-5 w-5" />
-            <span className="text-sm font-medium">Comment</span>
+            <MessageCircle className="h-5 w-5 shrink-0" />
+            <span className="hidden text-[13px] font-medium min-[400px]:inline">Comment</span>
           </button>
           <button
             type="button"
-            className="btn-ghost flex-1 !px-2"
+            className="btn-ghost min-w-0 flex-1 !gap-1 !px-1"
             aria-label="Share this post"
             onClick={() => void share()}
           >
-            <Share2 className="h-5 w-5" />
-            <span className="text-sm font-medium">Share</span>
+            <Share2 className="h-5 w-5 shrink-0" />
+            <span className="hidden text-[13px] font-medium min-[400px]:inline">Share</span>
           </button>
           <button
             type="button"
-            className={`btn-ghost min-w-[44px] !px-2.5 ${myRepost ? 'text-emerald-500' : ''}`}
+            className={`btn-ghost min-w-[40px] shrink-0 !gap-1 !px-1.5 ${myRepost ? 'text-emerald-500' : ''}`}
             aria-label={myRepost ? 'Undo repost' : 'Repost'}
             aria-pressed={!!myRepost}
             title={myRepost ? 'Undo repost' : 'Repost'}
@@ -1175,11 +1232,11 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             onClick={() => void repost()}
           >
             <Repeat2 className="h-5 w-5" />
-            {!focusMode && post.repost_count > 0 && <span className="text-sm">{post.repost_count}</span>}
+            {!focusMode && post.repost_count > 0 && <span className="hidden text-[13px] min-[400px]:inline">{formatCount(post.repost_count)}</span>}
           </button>
           <button
             type="button"
-            className={`btn-ghost min-w-[44px] !px-2.5 ${bookmarked ? 'text-brand-orange' : ''}`}
+            className={`btn-ghost min-w-[40px] shrink-0 !px-1.5 ${bookmarked ? 'text-brand-orange' : ''}`}
             aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this post'}
             aria-pressed={!!bookmarked}
             disabled={busyKeys.has('bookmark')}
@@ -1194,7 +1251,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
         <p className="mt-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">Share link copied ✓</p>
       )}
       {actionError && (
-        <p role="alert" className="mt-1 text-xs font-medium text-red-500">{actionError}</p>
+        <p role="alert" className="mt-1 break-words text-xs font-medium text-red-500">{actionError}</p>
       )}
 
       {showComments && (
@@ -1211,7 +1268,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
             className="mt-2 flex items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault()
-              if (!requireAuth()) return
+              if (!requireAuth() || commentMutation.isPending || !commentText.trim()) return
               commentMutation.mutate({ content: commentText, parentId: null })
             }}
           >
@@ -1248,6 +1305,7 @@ function PostCard({ post }: { post: PostWithAuthor }) {
         caption={post.content || null}
         onClose={() => setLightboxAt(null)}
       />
+      {confirmDialog}
       <VideoFeed
         open={videoFeedAt !== null}
         items={videoFeedItems}
